@@ -12,6 +12,8 @@
     devices: 'iPhone 同步',
   };
 
+  const DEVICE_POLL_MS = 4000;
+
   const VIDEO_EXTENSIONS = new Set(['mov', 'mp4', 'm4v']);
 
   // =========================================================================
@@ -45,7 +47,7 @@
       {
         id: '00008140-001A45283C84001C',
         name: 'iPhone 16 Pro',
-        model: 'iPhone (USB 已连接)',
+        model: 'iPhone',
         connection: 'USB',
         serial: '00008140-001A45283C84001C',
         vendor_id: '0x05ac',
@@ -1094,8 +1096,10 @@
   async function refreshDevices(showFeedback = true) {
     try {
       const devices = await invokeCommand('list_connected_iphones');
-      state.devices = Array.isArray(devices) ? devices : [];
-      renderDevices();
+      const next = Array.isArray(devices) ? devices : [];
+      const changed = JSON.stringify(next) !== JSON.stringify(state.devices);
+      state.devices = next;
+      if (changed || showFeedback) renderDevices();
       if (showFeedback) {
         showToast(
           state.devices.length > 0
@@ -1158,7 +1162,7 @@
         </div>
         <div class="device-info">
           <div class="device-name">${escapeHtml(dev.name)}</div>
-          <div class="device-detail mono">${escapeHtml(dev.model)} · ${escapeHtml(dev.serial || dev.product_id)}</div>
+          <div class="device-detail mono">${escapeHtml(dev.model)}${dev.serial ? ` · ••••${escapeHtml(dev.serial.slice(-4))}` : ''}</div>
         </div>
         <span class="badge badge-green">${escapeHtml(dev.connection || 'USB')}</span>
       </div>
@@ -1370,7 +1374,12 @@
 
     updateTitleBarActions();
     loadHistory();
+    renderDevices();
     refreshDevices(false);
+    // Notices a phone being plugged in or unplugged without a manual refresh.
+    setInterval(() => {
+      if (!document.hidden) refreshDevices(false);
+    }, DEVICE_POLL_MS);
   }
 
   document.addEventListener('DOMContentLoaded', init);

@@ -19,7 +19,7 @@
   - 内置 **iPhone 锁屏实况壁纸实时预览**（含动态岛与锁屏时间排版）。
 
 ### 2. 连接 iPhone 并导入实况照片
-- **实时 USB 设备检测**：通过 macOS `system_profiler SPUSBDataType` 自动识别已通过数据线连接的 iPhone / iPad，展示设备名称、连接状态与序列号。
+- **实时 USB 设备检测**：通过 macOS `system_profiler`（兼容新旧两种 USB 数据格式）自动识别已通过数据线连接的 iPhone / iPad，展示设备名称、连接状态与序列号。
 - **三种符合 Apple 规范的原画导入通道**：
   1. **一键写入 macOS 照片图库（PhotoKit）+ iCloud 自动同步**：通过 `PHAssetCreationRequest` 以标准 `.photo` + `.pairedVideo` 写入系统相册，开启 iCloud 照片后秒级原画同步至 iPhone。
   2. **隔空投送（AirDrop）直传 iPhone**：调用 macOS 原生 `NSSharingService(named: .sendViaAirDrop)` 将实况照片直传至 iPhone 相册。

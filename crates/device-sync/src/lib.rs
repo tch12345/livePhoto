@@ -14,64 +14,69 @@ pub enum DeviceSyncError {
     Bridge(#[from] macos_bridge::BridgeError),
 }
 
-/// Detects connected iPhones / iPads over USB using macOS `system_profiler SPUSBDataType -json`.
+/// macOS 26 moved USB devices from `SPUSBDataType` to `SPUSBHostDataType`, with new field names.
+/// Whichever type a macOS version does not use comes back empty or missing, so both are read.
+const USB_DATA_TYPES: [&str; 2] = ["SPUSBHostDataType", "SPUSBDataType"];
+
+/// Lists iPhones and iPads connected over USB.
 pub fn list_connected_iphones() -> Result<Vec<ConnectedDevice>, DeviceSyncError> {
-    let output = Command::new("/usr/sbin/system_profiler")
-        .args(["SPUSBDataType", "-json"])
-        .output()?;
-
-    if !output.status.success() {
-        return Ok(Vec::new());
-    }
-
-    let root: Value = serde_json::from_slice(&output.stdout)?;
-    let mut devices = Vec::new();
-    if let Some(buses) = root.get("SPUSBDataType").and_then(|v| v.as_array()) {
-        for bus in buses {
-            collect_ios_devices(bus, &mut devices);
+    let mut devices: Vec<ConnectedDevice> = Vec::new();
+    for data_type in USB_DATA_TYPES {
+        let output = Command::new("/usr/sbin/system_profiler")
+            .args([data_type, "-json"])
+            .output()?;
+        if !output.status.success() || output.stdout.is_empty() {
+            continue;
+        }
+        let report: Value = serde_json::from_slice(&output.stdout)?;
+        collect_from_report(&report, &mut devices);
+        if !devices.is_empty() {
+            break;
         }
     }
     Ok(devices)
 }
 
+fn collect_from_report(report: &Value, out: &mut Vec<ConnectedDevice>) {
+    for data_type in USB_DATA_TYPES {
+        for bus in report.get(data_type).and_then(Value::as_array).into_iter().flatten() {
+            collect_ios_devices(bus, out);
+        }
+    }
+}
+
+/// Reads the first of `keys` that the device reports.
+fn field<'a>(node: &'a Value, keys: [&str; 2]) -> &'a str {
+    keys.iter().find_map(|key| node.get(key)?.as_str()).unwrap_or("")
+}
+
 fn collect_ios_devices(node: &Value, out: &mut Vec<ConnectedDevice>) {
-    if let Some(obj) = node.as_object() {
-        let name = obj.get("_name").and_then(|v| v.as_str()).unwrap_or("");
-        let vendor = obj.get("vendor_id").and_then(|v| v.as_str()).unwrap_or("");
-        let product = obj.get("product_id").and_then(|v| v.as_str()).unwrap_or("");
-        let serial = obj.get("serial_num").and_then(|v| v.as_str()).unwrap_or("");
+    let name = node.get("_name").and_then(Value::as_str).unwrap_or("");
+    let vendor = field(node, ["USBDeviceKeyVendorID", "vendor_id"]);
+    let product = field(node, ["USBDeviceKeyProductID", "product_id"]);
+    let serial = field(node, ["USBDeviceKeySerialNumber", "serial_num"]);
 
-        let is_apple = vendor.to_lowercase().contains("0x05ac")
-            || vendor.to_lowercase().contains("apple");
-        let lower_name = name.to_lowercase();
-        let is_ios = lower_name.contains("iphone") || lower_name.contains("ipad");
+    let vendor_lower = vendor.to_lowercase();
+    let is_apple = vendor_lower.contains("0x05ac") || vendor_lower.contains("apple");
+    let name_lower = name.to_lowercase();
+    let model = ["iPhone", "iPad"]
+        .into_iter()
+        .find(|model| name_lower.contains(&model.to_lowercase()));
 
-        if is_apple && is_ios {
-            let id = if serial.is_empty() {
-                format!("{}:{}", name, product)
-            } else {
-                serial.to_string()
-            };
-            out.push(ConnectedDevice {
-                id,
-                name: name.to_string(),
-                model: if lower_name.contains("iphone") {
-                    "iPhone (USB 已连接)".to_string()
-                } else {
-                    "iPad (USB 已连接)".to_string()
-                },
-                connection: "USB".to_string(),
-                serial: serial.to_string(),
-                vendor_id: vendor.to_string(),
-                product_id: product.to_string(),
-            });
-        }
+    if let (true, Some(model)) = (is_apple, model) {
+        out.push(ConnectedDevice {
+            id: if serial.is_empty() { format!("{name}:{product}") } else { serial.to_string() },
+            name: name.to_string(),
+            model: model.to_string(),
+            connection: "USB".to_string(),
+            serial: serial.to_string(),
+            vendor_id: vendor.to_string(),
+            product_id: product.to_string(),
+        });
+    }
 
-        if let Some(children) = obj.get("_items").and_then(|v| v.as_array()) {
-            for child in children {
-                collect_ios_devices(child, out);
-            }
-        }
+    for child in node.get("_items").and_then(Value::as_array).into_iter().flatten() {
+        collect_ios_devices(child, out);
     }
 }
 
@@ -100,34 +105,47 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    #[test]
-    fn detects_nested_apple_iphone_in_usb_tree() {
-        let tree = json!({
-            "_name": "USB31Bus",
-            "_items": [
-                {
-                    "_name": "USB Hub",
-                    "_items": [
-                        {
-                            "_name": "iPhone",
-                            "vendor_id": "0x05ac (Apple Inc.)",
-                            "product_id": "0x12a8",
-                            "serial_num": "00008130-TEST"
-                        },
-                        {
-                            "_name": "External SSD",
-                            "vendor_id": "0x0781",
-                            "product_id": "0x55af"
-                        }
-                    ]
-                }
-            ]
-        });
-
+    fn devices_in(report: Value) -> Vec<ConnectedDevice> {
         let mut devices = Vec::new();
-        collect_ios_devices(&tree, &mut devices);
+        collect_from_report(&report, &mut devices);
+        devices
+    }
+
+    #[test]
+    fn detects_iphone_behind_hub_on_older_macos() {
+        let devices = devices_in(json!({ "SPUSBDataType": [{ "_name": "USB31Bus", "_items": [{
+            "_name": "USB Hub",
+            "_items": [
+                { "_name": "iPhone", "vendor_id": "0x05ac (Apple Inc.)", "product_id": "0x12a8", "serial_num": "00008130-TEST" },
+                { "_name": "External SSD", "vendor_id": "0x0781", "product_id": "0x55af" },
+            ],
+        }] }] }));
         assert_eq!(devices.len(), 1);
         assert_eq!(devices[0].id, "00008130-TEST");
         assert_eq!(devices[0].connection, "USB");
+    }
+
+    #[test]
+    fn detects_iphone_on_newer_macos() {
+        let devices = devices_in(json!({ "SPUSBHostDataType": [{ "_name": "USB 3.1 Bus", "_items": [
+            {
+                "_name": "iPhone",
+                "USBDeviceKeyVendorID": "0x05ac",
+                "USBDeviceKeyVendorName": "Apple Inc.",
+                "USBDeviceKeyProductID": "0x12a8",
+                "USBDeviceKeySerialNumber": "00008150TEST",
+            },
+            { "_name": "USB Storage", "USBDeviceKeyVendorID": "0x05e3" },
+        ] }] }));
+        assert_eq!(devices.len(), 1);
+        assert_eq!(devices[0].serial, "00008150TEST");
+        assert_eq!(devices[0].model, "iPhone");
+    }
+
+    /// Needs an unlocked iPhone on a cable: `cargo test -p device-sync -- --ignored`.
+    #[test]
+    #[ignore = "needs a connected iPhone"]
+    fn detects_the_real_connected_iphone() {
+        assert!(!list_connected_iphones().expect("query USB").is_empty());
     }
 }
