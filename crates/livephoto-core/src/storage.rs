@@ -9,6 +9,7 @@ use uuid::Uuid;
 use crate::models::{AppSettings, CacheSummary, HistoryRecord};
 
 const HISTORY_SCHEMA_VERSION: u32 = 1;
+#[cfg(not(target_os = "windows"))]
 const BUNDLE_ID: &str = "com.livephotostudio.app";
 
 #[derive(Debug, Error)]
