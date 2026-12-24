@@ -225,6 +225,7 @@
           width: state.metadata?.width || 2160,
           height: state.metadata?.height || 3840,
           fps: state.metadata?.fps || 60,
+          frame_count: Math.round(req.duration_sec * (state.metadata?.fps || 60)),
           dropped_frames: 0,
         };
         const record = {

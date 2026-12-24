@@ -294,6 +294,7 @@ private struct ConversionPayload: Encodable {
     let width: UInt32
     let height: UInt32
     let fps: Double
+    let frame_count: UInt32
     let dropped_frames: UInt32
 }
 
@@ -354,7 +355,7 @@ private func writePairedMovie(
     assetIdentifier: String,
     usePassthrough: Bool,
     outputURL: URL
-) throws -> (mode: String, actualDuration: Double) {
+) throws -> (mode: String, actualDuration: Double, framesAppended: Int) {
     if FileManager.default.fileExists(atPath: outputURL.path) {
         try FileManager.default.removeItem(at: outputURL)
     }
@@ -478,9 +479,14 @@ private func writePairedMovie(
     metaAdaptor.append(AVTimedMetadataGroup(items: [stillItem], timeRange: stillRange))
     metaWriterInput.markAsFinished()
 
+    let incompleteError = NSError(
+        domain: "LivePhotoBridge", code: 208,
+        userInfo: [NSLocalizedDescriptionKey: "源视频未能完整读取"]
+    )
     let group = DispatchGroup()
     let queue = DispatchQueue(label: "com.livephotostudio.remux", qos: .userInitiated)
     var lastVideoEnd: CMTime = timeRange.start
+    var framesAppended = 0
     var writeError: Error?
 
     // Pump video samples directly in source timeline (preserves B-frame DTS/PTS order & preroll GOP frames)
@@ -497,11 +503,12 @@ private func writePairedMovie(
                     }
                 }
                 if !videoWriterInput.append(sample) {
-                    writeError = writer.error
+                    writeError = writer.error ?? incompleteError
                     videoWriterInput.markAsFinished()
                     group.leave()
                     return
                 }
+                framesAppended += CMSampleBufferGetNumSamples(sample)
             } else {
                 videoWriterInput.markAsFinished()
                 group.leave()
@@ -512,12 +519,12 @@ private func writePairedMovie(
 
     // Pump audio samples if present (same source timeline as video)
     if let aOut = audioReaderOutput, let aIn = audioWriterInput {
-        let audioQueue = DispatchQueue(label: "com.livephotostudio.remux.audio", qos: .userInitiated)
         group.enter()
-        aIn.requestMediaDataWhenReady(on: audioQueue) {
+        aIn.requestMediaDataWhenReady(on: queue) {
             while aIn.isReadyForMoreMediaData {
                 if let sample = aOut.copyNextSampleBuffer() {
                     if !aIn.append(sample) {
+                        writeError = writer.error ?? incompleteError
                         aIn.markAsFinished()
                         group.leave()
                         return
@@ -531,10 +538,17 @@ private func writePairedMovie(
         }
     }
 
-    group.wait()
+    // A failed writer stops asking for data, so waiting on the group alone could hang forever.
+    while group.wait(timeout: .now() + 0.25) == .timedOut {
+        if writer.status == .failed { break }
+    }
 
-    if let err = writeError {
-        throw err
+    // copyNextSampleBuffer() returns nil both at the end and on failure; only the status tells them apart.
+    if writer.status == .failed || writeError != nil || reader.status != .completed {
+        let failure = writer.error ?? writeError ?? reader.error ?? incompleteError
+        reader.cancelReading()
+        writer.cancelWriting()
+        throw failure
     }
 
     let finishSemaphore = DispatchSemaphore(value: 0)
@@ -549,7 +563,34 @@ private func writePairedMovie(
 
     let measuredDur = CMTimeSubtract(lastVideoEnd, timeRange.start).seconds
     let actualDur = (measuredDur.isFinite && measuredDur > 0) ? measuredDur : clampedDur
-    return (mode: canPassthrough ? "passthrough" : "hevc", actualDuration: actualDur)
+    return (mode: canPassthrough ? "passthrough" : "hevc", actualDuration: actualDur, framesAppended: framesAppended)
+}
+
+/// Reopens the finished movie, checks its Live Photo metadata and returns how many video frames it holds.
+private func verifyPairedMovie(at url: URL, assetIdentifier: String) throws -> Int {
+    try runBlocking {
+        func invalid(_ reason: String) -> NSError {
+            NSError(domain: "LivePhotoBridge", code: 209, userInfo: [NSLocalizedDescriptionKey: reason])
+        }
+        let movie = AVURLAsset(url: url)
+        let identifiers = AVMetadataItem.metadataItems(
+            from: try await movie.load(.metadata),
+            filteredByIdentifier: .quickTimeMetadataContentIdentifier
+        )
+        guard try await identifiers.first?.load(.stringValue) == assetIdentifier else {
+            throw invalid("输出视频缺少实况照片标识")
+        }
+        guard try await !movie.loadTracks(withMediaType: .metadata).isEmpty else {
+            throw invalid("输出视频缺少封面帧时间")
+        }
+        guard let track = try await movie.loadTracks(withMediaType: .video).first,
+              let cursor = track.makeSampleCursorAtFirstSampleInDecodeOrder() else {
+            throw invalid("输出视频没有画面")
+        }
+        var frames = 1
+        while cursor.stepInDecodeOrder(byCount: 1) == 1 { frames += 1 }
+        return frames
+    }
 }
 
 private func writePvtBundle(imageURL: URL, videoURL: URL, pvtURL: URL) throws {
@@ -613,7 +654,7 @@ public func lp_convert_video_to_live_photo(
 
         // 2. Write lossless passthrough MOV with ContentIdentifier + still-image-time
         let keyframeOffset = max(0.0, keyframeSec - startSec)
-        let (mode, actualDur) = try writePairedMovie(
+        let (mode, actualDur, framesAppended) = try writePairedMovie(
             asset: asset,
             loaded: loaded,
             startSec: startSec,
@@ -623,6 +664,8 @@ public func lp_convert_video_to_live_photo(
             usePassthrough: losslessPassthrough,
             outputURL: movieURL
         )
+
+        let frameCount = try verifyPairedMovie(at: movieURL, assetIdentifier: assetId)
 
         // 3. Create .pvt Live Photo bundle for Finder / AirDrop convenience
         try writePvtBundle(imageURL: imageURL, videoURL: movieURL, pvtURL: pvtURL)
@@ -643,7 +686,8 @@ public func lp_convert_video_to_live_photo(
             width: width,
             height: height,
             fps: fps > 0 ? fps : 30.0,
-            dropped_frames: 0
+            frame_count: UInt32(frameCount),
+            dropped_frames: UInt32(max(0, framesAppended - frameCount))
         ))
     } catch {
         return jsonError("生成实况照片失败: \(error.localizedDescription)")

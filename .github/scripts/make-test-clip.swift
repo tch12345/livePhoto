@@ -1,0 +1,92 @@
+// Writes a 3.5 s, 1080x1920, 30 fps H.264 clip with AAC audio for the end-to-end conversion test.
+// Usage: swift make-test-clip.swift <output.mov>
+import AVFoundation
+import CoreVideo
+
+guard CommandLine.arguments.count == 2 else { fatalError("usage: make-test-clip.swift <output.mov>") }
+let url = URL(fileURLWithPath: CommandLine.arguments[1])
+let (width, height, fps, frames) = (1080, 1920, 30, 105)
+try? FileManager.default.removeItem(at: url)
+
+let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
+// Index first, so a file cut short still opens and then fails partway through.
+writer.shouldOptimizeForNetworkUse = true
+let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
+    AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: width, AVVideoHeightKey: height,
+])
+let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [
+    kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+    kCVPixelBufferWidthKey as String: width, kCVPixelBufferHeightKey as String: height,
+])
+writer.add(input)
+let audio = AVAssetWriterInput(mediaType: .audio, outputSettings: [
+    AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 44_100, AVNumberOfChannelsKey: 1,
+])
+writer.add(audio)
+let pcm = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 44_100, channels: 1, interleaved: true)!
+
+/// One video frame's worth (1470 samples) of a quiet 440 Hz tone.
+func tone(_ frame: Int) -> CMSampleBuffer {
+    let count = 44_100 / fps
+    let samples = (0..<count).map { Int16(2000 * sin(Double(frame * count + $0) * 2 * .pi * 440 / 44_100)) }
+    var block: CMBlockBuffer?
+    CMBlockBufferCreateWithMemoryBlock(allocator: nil, memoryBlock: nil, blockLength: count * 2, blockAllocator: nil,
+                                       customBlockSource: nil, offsetToData: 0, dataLength: count * 2,
+                                       flags: kCMBlockBufferAssureMemoryNowFlag, blockBufferOut: &block)
+    CMBlockBufferReplaceDataBytes(with: samples, blockBuffer: block!, offsetIntoDestination: 0, dataLength: count * 2)
+    var sample: CMSampleBuffer?
+    CMAudioSampleBufferCreateReadyWithPacketDescriptions(
+        allocator: nil, dataBuffer: block!, formatDescription: pcm.formatDescription, sampleCount: count,
+        presentationTimeStamp: CMTime(value: Int64(frame * count), timescale: 44_100),
+        packetDescriptions: nil, sampleBufferOut: &sample)
+    return sample!
+}
+guard writer.startWriting() else { fatalError("start failed: \(String(describing: writer.error))") }
+writer.startSession(atSourceTime: .zero)
+
+func picture(_ frame: Int) -> CVPixelBuffer {
+    var buffer: CVPixelBuffer?
+    CVPixelBufferPoolCreatePixelBuffer(nil, adaptor.pixelBufferPool!, &buffer)
+    let pixels = buffer!
+    CVPixelBufferLockBaseAddress(pixels, [])
+    // Noise over a changing grey level: every frame is distinct and the file is a realistic size.
+    let bytes = CVPixelBufferGetBaseAddress(pixels)!.assumingMemoryBound(to: UInt32.self)
+    var seed = UInt32(frame + 1)
+    var grey: UInt32 = 0
+    for i in 0..<(CVPixelBufferGetDataSize(pixels) / 4) {
+        if i % 16 == 0 {
+            seed = seed &* 1_664_525 &+ 1_013_904_223
+            grey = 0xFF00_0000 | (UInt32(40 + frame) + (seed >> 27)) * 0x0001_0101
+        }
+        bytes[i] = grey
+    }
+    CVPixelBufferUnlockBaseAddress(pixels, [])
+    return pixels
+}
+
+// Each input asks for data at its own pace; waiting for both at once can stall the writer.
+var (videoFrame, audioFrame) = (0, 0)
+let deadline = Date().addingTimeInterval(60)
+while videoFrame < frames || audioFrame < frames {
+    guard writer.status == .writing, Date() < deadline else {
+        fatalError("writer stopped: \(String(describing: writer.error))")
+    }
+    if videoFrame < frames, input.isReadyForMoreMediaData {
+        let time = CMTime(value: Int64(videoFrame), timescale: Int32(fps))
+        guard adaptor.append(picture(videoFrame), withPresentationTime: time) else { continue }
+        videoFrame += 1
+        if videoFrame == frames { input.markAsFinished() }
+    } else if audioFrame < frames, audio.isReadyForMoreMediaData {
+        guard audio.append(tone(audioFrame)) else { continue }
+        audioFrame += 1
+        if audioFrame == frames { audio.markAsFinished() }
+    } else {
+        usleep(1000)
+    }
+}
+writer.endSession(atSourceTime: CMTime(value: Int64(frames), timescale: Int32(fps)))
+let done = DispatchSemaphore(value: 0)
+writer.finishWriting { done.signal() }
+done.wait()
+guard writer.status == .completed else { fatalError("finish failed: \(String(describing: writer.error))") }
+print("wrote \(url.path)")

@@ -65,6 +65,9 @@ pub struct ConversionResult {
     pub width: u32,
     pub height: u32,
     pub fps: f64,
+    /// Video frames counted in the finished file.
+    pub frame_count: u32,
+    /// Frames read from the source that are missing from the finished file.
     pub dropped_frames: u32,
 }
 
