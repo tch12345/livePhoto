@@ -27,6 +27,8 @@
 
 ### 3. 现代化 macOS 原生体验
 - 严格遵循 `macos-design` 与 Apple Human Interface Guidelines：毛玻璃侧边栏、融合红绿灯标题栏（`titleBarStyle: Overlay`）、独立设计的深浅色模式、原生拖拽导入、完整快捷键支持（`⌘O` / `⌘E` / `⌘I` / `⌘⇧A` / `⌘R` / `⌘/`）。
+- **中文 / English 双语界面**：左下角随时切换并记住选择；新增语言见 [`docs/i18n.md`](docs/i18n.md)。
+- **实况预览**：导出前点按 LIVE 或空格键即可播放所选片段。
 - 原子持久化历史记录（`~/Library/Application Support/com.livephotostudio.app/history.json`）与启动自动清理临时缓存。
 
 ---
