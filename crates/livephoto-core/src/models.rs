@@ -132,6 +132,9 @@ pub struct HistoryRecord {
     pub imported_to_photos: bool,
     #[serde(default)]
     pub files_missing: bool,
+    /// The video it was made from is gone, so it cannot be edited again.
+    #[serde(default)]
+    pub source_missing: bool,
 }
 
 /// What the user chose in Settings.

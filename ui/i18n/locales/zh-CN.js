@@ -102,6 +102,8 @@ I18n.register('zh-CN', '简体中文', {
   'library.emptyHint': '在实况工作台生成的实况照片会自动归档在这里，方便随时导入相册或隔空投送。',
   'library.goToStudio': '前往实况工作台',
   'library.import': '导入相册',
+  'library.openInStudio': '在工作台打开',
+  'library.sourceMissing': '原视频已被移动或删除',
   'library.finder': '访达',
   'library.delete': '删除',
 

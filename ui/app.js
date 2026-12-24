@@ -44,6 +44,7 @@
         wallpaper_ready: true,
         imported_to_photos: true,
         files_missing: false,
+        source_missing: false,
       },
     ],
     settings: { schema_version: 1, export_dir: null, default_export_dir: '/Users/demo/Pictures/LivePhoto Studio' },
@@ -222,6 +223,7 @@
           wallpaper_ready: Boolean(state.readiness?.ready),
           imported_to_photos: false,
           files_missing: false,
+          source_missing: false,
         };
         mockStore.history.unshift(record);
         return { result, history_record: record };
@@ -265,6 +267,8 @@
       case 'delete_history_record':
         mockStore.history = mockStore.history.filter((r) => r.id !== args.id);
         return [...mockStore.history];
+      case 'get_history_thumbnail':
+        return renderMockFrameDataUrl(1);
       case 'get_settings':
         return { ...mockStore.settings };
       case 'pick_export_dir':
@@ -301,6 +305,7 @@
     lastResult: null,
     history: [],
     historyQuery: '',
+    thumbnails: new Map(), // history ID -> data URL, or null when it could not be read
     settings: null,
     cache: null,
     isClearingCache: false,
@@ -1284,9 +1289,39 @@
       const records = await invokeCommand('get_history');
       state.history = Array.isArray(records) ? records : [];
       renderHistory();
+      loadThumbnails();
     } catch (err) {
       showToast(t('error.loadHistory', { error: describeError(err) }), 'error');
     }
+  }
+
+  /** Reads the missing covers one at a time, so a long list never blocks the rest of the app. */
+  async function loadThumbnails() {
+    if (state.isLoadingThumbnails) return;
+    state.isLoadingThumbnails = true;
+    const next = () => state.history.find((rec) => !rec.files_missing && !state.thumbnails.has(rec.id));
+    for (let rec = next(); rec; rec = next()) {
+      let url = null;
+      try {
+        url = await invokeCommand('get_history_thumbnail', { id: rec.id });
+      } catch (err) {
+        console.warn('get_history_thumbnail failed:', err);
+      }
+      state.thumbnails.set(rec.id, url);
+      const holder = dom.libraryList.querySelector(`[data-thumb="${CSS.escape(rec.id)}"]`);
+      if (url && holder) holder.innerHTML = thumbnailHtml(rec);
+    }
+    state.isLoadingThumbnails = false;
+  }
+
+  function thumbnailHtml(rec) {
+    const url = rec.files_missing ? null : state.thumbnails.get(rec.id);
+    if (url) return `<img src="${escapeHtml(url)}" alt="" draggable="false" />`;
+    return `<svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <rect x="4" y="3" width="16" height="18" rx="3" stroke="currentColor" stroke-width="1.5" />
+      <circle cx="9.5" cy="9" r="1.6" fill="currentColor" />
+      <path d="M5 17.5L10 13L13 15.6L15.5 13.4L19 16.8" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" />
+    </svg>`;
   }
 
   function renderHistory() {
@@ -1316,22 +1351,23 @@
       return `
         <article class="history-card" data-id="${escapeHtml(rec.id)}">
           <div class="history-card-top">
+            <div class="history-thumb" data-thumb="${escapeHtml(rec.id)}">${thumbnailHtml(rec)}</div>
             <div class="history-title-wrap">
               <div class="history-name" title="${escapeHtml(rec.source_name)}">${escapeHtml(rec.source_name)}</div>
               <div class="history-meta mono">
                 ${rec.width}×${rec.height} · ${Number(rec.fps).toFixed(0)}fps · ${Number(rec.duration_sec).toFixed(2)}s · ${escapeHtml(rec.created_at)}
               </div>
-            </div>
-          </div>
-
-          <div class="history-badges">
+              <div class="history-badges">
             ${isPassthrough ? `<span class="badge badge-green">${t('badge.passthrough')}</span>` : `<span class="badge badge-neutral">${t('badge.reencoded')}</span>`}
             ${rec.wallpaper_ready ? `<span class="badge badge-gold">${t('badge.wallpaperReady')}</span>` : ''}
             ${rec.imported_to_photos ? `<span class="badge badge-blue">${t('badge.imported')}</span>` : ''}
             ${rec.files_missing ? `<span class="badge badge-red">${t('badge.filesMissing')}</span>` : ''}
+              </div>
+            </div>
           </div>
 
           <div class="history-actions">
+            <button class="btn-secondary" data-action="edit" data-id="${escapeHtml(rec.id)}" type="button" ${rec.source_missing ? `disabled title="${escapeHtml(t('library.sourceMissing'))}"` : ''}>${t('library.openInStudio')}</button>
             <button class="btn-secondary" data-action="photos" data-id="${escapeHtml(rec.id)}" type="button" ${disabledAttr}>${t('library.import')}</button>
             <button class="btn-secondary" data-action="airdrop" data-id="${escapeHtml(rec.id)}" type="button" ${disabledAttr}>AirDrop</button>
             <button class="btn-secondary" data-action="finder" data-id="${escapeHtml(rec.id)}" type="button" ${disabledAttr}>${t('library.finder')}</button>
@@ -1350,7 +1386,9 @@
     const rec = state.history.find((item) => item.id === id);
     if (!rec) return;
 
-    if (action === 'photos') {
+    if (action === 'edit') {
+      await loadVideoPath(rec.source_path);
+    } else if (action === 'photos') {
       await runImportToPhotos(rec.image_path, rec.video_path, rec.asset_id);
     } else if (action === 'airdrop') {
       await runAirDrop(rec.image_path, rec.video_path, rec.pvt_path);

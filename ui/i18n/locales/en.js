@@ -102,6 +102,8 @@ I18n.register('en', 'English', {
   'library.emptyHint': 'Live Photos you create in the Studio are kept here, ready to add to Photos or AirDrop.',
   'library.goToStudio': 'Go to Studio',
   'library.import': 'Add to Photos',
+  'library.openInStudio': 'Open in Studio',
+  'library.sourceMissing': 'The original video was moved or deleted',
   'library.finder': 'Finder',
   'library.delete': 'Delete',
 

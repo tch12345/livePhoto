@@ -30,6 +30,7 @@ pub fn run() {
             commands::pull_iphone_video,
             commands::get_history,
             commands::delete_history_record,
+            commands::get_history_thumbnail,
             commands::get_settings,
             commands::pick_export_dir,
             commands::reset_export_dir,

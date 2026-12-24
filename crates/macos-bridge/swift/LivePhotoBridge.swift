@@ -273,20 +273,48 @@ public func lp_extract_frame_data_url(
 
     do {
         let cgImage = try generator.copyCGImage(at: targetTime, actualTime: &actualTime)
-        let data = NSMutableData()
-        guard let dest = CGImageDestinationCreateWithData(data, UTType.jpeg.identifier as CFString, 1, nil) else {
-            return jsonError("frame_failed", "Could not create the preview encoder")
-        }
-        let opts: [CFString: Any] = [kCGImageDestinationLossyCompressionQuality: 0.85]
-        CGImageDestinationAddImage(dest, cgImage, opts as CFDictionary)
-        guard CGImageDestinationFinalize(dest) else {
-            return jsonError("frame_failed", "Could not encode the preview")
-        }
-        let base64 = (data as Data).base64EncodedString()
         return jsonSuccess(FramePreviewPayload(
-            data_url: "data:image/jpeg;base64,\(base64)",
+            data_url: try jpegDataURL(cgImage),
             actual_time_sec: CMTimeGetSeconds(actualTime)
         ))
+    } catch {
+        return jsonError(error, fallback: "frame_failed")
+    }
+}
+
+private func jpegDataURL(_ image: CGImage) throws -> String {
+    let data = NSMutableData()
+    guard let dest = CGImageDestinationCreateWithData(data, UTType.jpeg.identifier as CFString, 1, nil) else {
+        throw BridgeFailure(code: "frame_failed", detail: "Could not create the preview encoder")
+    }
+    let opts: [CFString: Any] = [kCGImageDestinationLossyCompressionQuality: 0.85]
+    CGImageDestinationAddImage(dest, image, opts as CFDictionary)
+    guard CGImageDestinationFinalize(dest) else {
+        throw BridgeFailure(code: "frame_failed", detail: "Could not encode the preview")
+    }
+    return "data:image/jpeg;base64,\((data as Data).base64EncodedString())"
+}
+
+/// A small JPEG of a finished cover photo, no longer than `maxSize` on its long side.
+@_cdecl("lp_image_thumbnail_data_url")
+public func lp_image_thumbnail_data_url(
+    _ pathPtr: UnsafePointer<CChar>?,
+    _ maxSize: UInt32
+) -> UnsafeMutablePointer<CChar> {
+    guard let pathPtr else { return jsonError("internal", "Image path pointer is null") }
+    let path = String(cString: pathPtr)
+    guard FileManager.default.fileExists(atPath: path) else { return jsonError("file_missing", path) }
+    let options: [CFString: Any] = [
+        kCGImageSourceCreateThumbnailFromImageAlways: true,
+        kCGImageSourceCreateThumbnailWithTransform: true,
+        kCGImageSourceThumbnailMaxPixelSize: Int(maxSize),
+    ]
+    guard let source = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil),
+          let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
+        return jsonError("frame_failed", "Could not read the cover photo")
+    }
+    do {
+        return jsonSuccess(try jpegDataURL(image))
     } catch {
         return jsonError(error, fallback: "frame_failed")
     }

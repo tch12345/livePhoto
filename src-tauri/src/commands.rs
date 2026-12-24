@@ -293,6 +293,7 @@ pub async fn convert_video(
             wallpaper_ready,
             imported_to_photos: false,
             files_missing: false,
+            source_missing: false,
         };
 
         {
@@ -452,6 +453,24 @@ pub async fn get_history(state: State<'_, AppState>) -> Result<Vec<HistoryRecord
     tauri::async_runtime::spawn_blocking(move || {
         let store = history.lock().map_err(CommandError::internal)?;
         store.load().map_err(CommandError::from)
+    })
+    .await
+    .map_err(CommandError::internal)?
+}
+
+/// A small JPEG of an exported cover, as a data URL. WebKit on macOS 13 cannot show HEIC itself.
+/// It takes a history ID, not a path, so the page cannot ask for other files.
+#[tauri::command]
+pub async fn get_history_thumbnail(id: String, state: State<'_, AppState>) -> Result<String, CommandError> {
+    let history = state.history.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let records = history.lock().map_err(CommandError::internal)?.load()?;
+        let record = records
+            .iter()
+            .find(|record| record.id == id)
+            .ok_or_else(|| CommandError::new("file_missing", &id))?;
+        // Twice the size it is shown at, for Retina screens.
+        Ok(platform::image_thumbnail(&record.image_path, 148)?)
     })
     .await
     .map_err(CommandError::internal)?

@@ -238,6 +238,7 @@ impl HistoryStore {
         };
         for rec in &mut parsed.records {
             rec.files_missing = !Path::new(&rec.image_path).exists() || !Path::new(&rec.video_path).exists();
+            rec.source_missing = !Path::new(&rec.source_path).is_file();
         }
         Ok(parsed.records)
     }
@@ -383,6 +384,21 @@ mod tests {
         fs::remove_dir_all(dir).unwrap();
         assert!(matches!(first, Err(StorageError::HistoryDamaged { .. })));
         assert!(second.unwrap().is_empty());
+    }
+
+    #[test]
+    fn records_whose_source_video_is_gone_are_marked() {
+        let (dir, store) = store();
+        let video = dir.join("source.mov");
+        fs::write(&video, "video").unwrap();
+        let mut kept = record("kept");
+        kept.source_path = video.to_string_lossy().into_owned();
+        store.append(kept).unwrap();
+        let before = store.load().unwrap()[0].source_missing;
+        fs::remove_file(&video).unwrap();
+        let after = store.load().unwrap()[0].source_missing;
+        fs::remove_dir_all(dir).unwrap();
+        assert!(!before && after);
     }
 
     #[test]

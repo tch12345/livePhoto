@@ -50,6 +50,7 @@ extern "C" {
         keyframe_sec: f64,
         lossless_passthrough: bool,
     ) -> *mut c_char;
+    fn lp_image_thumbnail_data_url(path: *const c_char, max_size: u32) -> *mut c_char;
     fn lp_render_wallpaper_edit(
         video_path: *const c_char,
         output_path: *const c_char,
@@ -124,6 +125,13 @@ pub fn extract_frame_preview(
     let c_path = CString::new(path).map_err(|_| BridgeError::InvalidString)?;
     // SAFETY: c_path is valid for the duration of the FFI call.
     unsafe { consume_c_json(lp_extract_frame_data_url(c_path.as_ptr(), time_sec, max_width)) }
+}
+
+/// A small JPEG data URL of an image file, no longer than `max_size` pixels on its long side.
+pub fn image_thumbnail(path: &str, max_size: u32) -> Result<String, BridgeError> {
+    let c_path = CString::new(path).map_err(|_| BridgeError::InvalidString)?;
+    // SAFETY: c_path is valid for the duration of the FFI call.
+    unsafe { consume_c_json(lp_image_thumbnail_data_url(c_path.as_ptr(), max_size)) }
 }
 
 pub fn convert_video_to_live_photo(

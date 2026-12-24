@@ -2,7 +2,7 @@ use std::path::Path;
 
 use livephoto_core::{evaluate_wallpaper_readiness, CheckStatus, ClipEdit};
 use macos_bridge::{
-    convert_video_to_live_photo, extract_frame_preview, probe_video, render_wallpaper_edit,
+    convert_video_to_live_photo, extract_frame_preview, image_thumbnail, probe_video, render_wallpaper_edit,
 };
 
 /// End-to-end black-box integration test for the Live Photo conversion pipeline.
@@ -225,6 +225,9 @@ fn blackbox_framing_and_settling_give_a_phone_shaped_live_photo() {
         )
         .expect("convert the edited movie");
         assert_eq!(result.mode, "passthrough", "{name}: must not be encoded twice");
+        let thumbnail = image_thumbnail(&result.image_path, 148).expect("thumbnail of the cover");
+        assert!(thumbnail.starts_with("data:image/jpeg;base64,/9j/"), "{name}: not a JPEG");
+        assert!(thumbnail.len() < 40_000, "{name}: {} bytes is not a thumbnail", thumbnail.len());
         assert_eq!((result.width, result.height), ClipEdit::CANVAS);
         assert!((frames - 2..=frames + 2).contains(&result.frame_count), "{name}: {} frames", result.frame_count);
         assert!((result.duration_sec - 2.5).abs() < 0.1, "{name}: {}s", result.duration_sec);
