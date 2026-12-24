@@ -1,0 +1,576 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>LivePhoto Studio</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-shell" id="app-shell">
+    <!-- Left Translucent macOS Sidebar -->
+    <aside class="sidebar" aria-label="主导航">
+      <div class="sidebar-drag-inset" data-tauri-drag-region></div>
+
+      <div class="sidebar-brand" data-tauri-drag-region>
+        <div class="brand-glyph" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+            <circle cx="12" cy="12" r="9.5" stroke="currentColor" stroke-width="1.4" stroke-dasharray="2.2 2.2" />
+            <circle cx="12" cy="12" r="6" stroke="currentColor" stroke-width="1.5" />
+            <circle cx="12" cy="12" r="2.2" fill="currentColor" />
+          </svg>
+        </div>
+        <div class="brand-meta">
+          <span class="brand-name">LivePhoto Studio</span>
+          <span class="brand-sub">无损实况工作台</span>
+        </div>
+      </div>
+
+      <nav class="sidebar-nav">
+        <div class="nav-section-label">工作区</div>
+        <button class="nav-item active" data-view="studio" type="button">
+          <span class="nav-icon" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 20 20" fill="none">
+              <circle cx="10" cy="10" r="7.5" stroke="currentColor" stroke-width="1.5" stroke-dasharray="2 2" />
+              <circle cx="10" cy="10" r="4.3" stroke="currentColor" stroke-width="1.5" />
+              <circle cx="10" cy="10" r="1.5" fill="currentColor" />
+            </svg>
+          </span>
+          <span class="nav-label">实况工作台</span>
+        </button>
+
+        <button class="nav-item" data-view="library" type="button">
+          <span class="nav-icon" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 20 20" fill="none">
+              <rect x="2.5" y="3.5" width="15" height="13" rx="2.5" stroke="currentColor" stroke-width="1.5" />
+              <circle cx="7" cy="8" r="1.3" fill="currentColor" />
+              <path d="M3.5 14L7.8 10.2L10.8 12.8L13.4 10.5L16.5 13.8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+          </span>
+          <span class="nav-label">历史记录</span>
+          <span class="nav-badge" id="nav-history-count" hidden>0</span>
+        </button>
+
+        <button class="nav-item" data-view="devices" type="button">
+          <span class="nav-icon" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 20 20" fill="none">
+              <rect x="5.5" y="2" width="9" height="16" rx="2.2" stroke="currentColor" stroke-width="1.5" />
+              <path d="M8.5 4.2H11.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" />
+              <circle cx="10" cy="15.3" r="0.8" fill="currentColor" />
+            </svg>
+          </span>
+          <span class="nav-label">iPhone 同步</span>
+          <span class="nav-status-dot" id="nav-device-dot" title="未检测到 USB iPhone"></span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <button class="shortcuts-trigger" id="btn-shortcuts-popover" type="button" title="查看快捷键">
+          <svg width="14" height="14" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+            <rect x="2" y="4.5" width="16" height="11" rx="2" stroke="currentColor" stroke-width="1.5" />
+            <path d="M5 8H6.5M8.5 8H10M12 8H13.5M5 11.5H15" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+          </svg>
+          <span>快捷键</span>
+          <kbd class="kbd">⌘/</kbd>
+        </button>
+      </div>
+    </aside>
+
+    <!-- Main Right Column -->
+    <div class="main-column">
+      <!-- 52px Draggable macOS Title Bar -->
+      <header class="titlebar" data-tauri-drag-region>
+        <div class="titlebar-left" data-tauri-drag-region>
+          <h1 class="view-title" id="view-title" data-tauri-drag-region>实况工作台</h1>
+          <span class="title-file-pill" id="title-file-pill" hidden></span>
+        </div>
+
+        <div class="titlebar-right">
+          <!-- Inline search (only visible in Library view) -->
+          <div class="title-search" id="library-search-wrap" hidden>
+            <svg class="search-icon" width="13" height="13" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+              <circle cx="9" cy="9" r="6" stroke="currentColor" stroke-width="1.7" />
+              <path d="M13.5 13.5L17.5 17.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
+            </svg>
+            <input
+              type="search"
+              id="library-search-input"
+              class="search-input"
+              placeholder="搜索历史记录…"
+              autocomplete="off"
+              spellcheck="false"
+            />
+          </div>
+
+          <!-- Connected iPhone status pill -->
+          <button class="device-pill" id="title-device-pill" type="button" title="查看 iPhone 连接与同步通道">
+            <span class="status-dot" id="title-device-dot"></span>
+            <span id="title-device-text">未连接 USB iPhone</span>
+          </button>
+
+          <!-- Contextual primary toolbar action (Progressive Disclosure) -->
+          <button class="toolbar-btn" id="title-action-open" type="button" hidden>
+            <svg width="14" height="14" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+              <path d="M3 6.5A2 2 0 015 4.5H8.2L9.8 6.3H15A2 2 0 0117 8.3V14A2 2 0 0115 16H5A2 2 0 013 14V6.5Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" />
+            </svg>
+            <span>更换视频</span>
+            <kbd class="kbd">⌘O</kbd>
+          </button>
+
+          <button class="toolbar-btn" id="title-action-refresh" type="button" hidden>
+            <svg width="14" height="14" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+              <path d="M16 10A6 6 0 1114.2 5.7M16 3.5V6.5H13" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+            <span>刷新设备</span>
+            <kbd class="kbd">⌘R</kbd>
+          </button>
+        </div>
+      </header>
+
+      <!-- View Stack -->
+      <main class="content-area">
+        <!-- ==================== VIEW 1: STUDIO ==================== -->
+        <section class="view active" id="view-studio" aria-label="实况工作台">
+          <!-- Empty State (Shown before any video is loaded) -->
+          <div class="studio-empty" id="studio-empty">
+            <div class="dropzone" id="studio-dropzone" role="button" tabindex="0" aria-label="拖入视频或点击选择视频">
+              <div class="dropzone-glyph" aria-hidden="true">
+                <svg width="48" height="48" viewBox="0 0 48 48" fill="none">
+                  <circle cx="24" cy="24" r="20" stroke="currentColor" stroke-width="1.5" stroke-dasharray="3.5 3.5" opacity="0.55" />
+                  <circle cx="24" cy="24" r="13.5" stroke="currentColor" stroke-width="1.6" opacity="0.85" />
+                  <circle cx="24" cy="24" r="5" fill="currentColor" />
+                </svg>
+              </div>
+              <h2 class="empty-title">拖入视频，生成无损实况照片</h2>
+              <p class="empty-desc">
+                采用 AVFoundation 直通封装，0 丢帧保留原始画质与 HDR 色彩，自动校准 iOS 17+ 锁屏实况壁纸时长与封面帧。
+              </p>
+              <div class="empty-actions">
+                <button class="btn-primary btn-lg" id="btn-empty-open" type="button">
+                  <span>选择视频</span>
+                  <kbd class="kbd kbd-on-accent">⌘O</kbd>
+                </button>
+              </div>
+              <div class="format-hints" aria-label="支持格式">
+                <span class="format-tag">MOV</span>
+                <span class="format-tag">MP4</span>
+                <span class="format-tag">HEVC / H.265</span>
+                <span class="format-tag">H.264</span>
+                <span class="format-tag">10-bit HDR</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Active Workspace (Progressively disclosed once a video is loaded) -->
+          <div class="studio-workspace" id="studio-workspace" hidden>
+            <!-- Center Stage + Timeline -->
+            <div class="studio-stage-column">
+              <div class="stage-viewport" id="stage-viewport">
+                <!-- Top floating controls inside stage -->
+                <div class="stage-overlay-top">
+                  <div class="live-badge" id="stage-live-badge">
+                    <svg width="13" height="13" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                      <circle cx="10" cy="10" r="7.5" stroke="currentColor" stroke-width="1.6" stroke-dasharray="2 2" />
+                      <circle cx="10" cy="10" r="4.2" stroke="currentColor" stroke-width="1.6" />
+                      <circle cx="10" cy="10" r="1.5" fill="currentColor" />
+                    </svg>
+                    <span>LIVE</span>
+                    <span class="live-badge-sep"></span>
+                    <span class="mono" id="stage-timecode">00:00.00</span>
+                  </div>
+
+                  <div class="segmented-control" role="tablist" aria-label="预览模式">
+                    <button class="seg-btn active" id="btn-mode-original" type="button" role="tab" aria-selected="true">
+                      原始画幅
+                    </button>
+                    <button class="seg-btn" id="btn-mode-lockscreen" type="button" role="tab" aria-selected="false">
+                      iPhone 锁屏预览
+                    </button>
+                  </div>
+                </div>
+
+                <!-- Preview Canvas -->
+                <div class="preview-frame-host" id="preview-frame-host">
+                  <div class="preview-media-wrap" id="preview-media-wrap">
+                    <img id="preview-image" class="preview-image" alt="封面帧预览" />
+                    <div class="preview-loading" id="preview-loading" hidden>
+                      <span class="spinner"></span>
+                      <span>提取高精度封面帧…</span>
+                    </div>
+
+                    <!-- Realistic iPhone Lock Screen Overlay (toggled) -->
+                    <div class="lockscreen-overlay" id="lockscreen-overlay" hidden aria-hidden="true">
+                      <div class="ls-dynamic-island"></div>
+                      <div class="ls-header">
+                        <div class="ls-date" id="ls-date">12月24日 星期四</div>
+                        <div class="ls-time" id="ls-time">09:41</div>
+                      </div>
+                      <div class="ls-bottom">
+                        <div class="ls-action-circle">
+                          <svg width="16" height="16" viewBox="0 0 24 24" fill="none">
+                            <path d="M9 3h6l1 4-2 3v11h-4V10L8 7l1-4z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" />
+                          </svg>
+                        </div>
+                        <div class="ls-home-indicator"></div>
+                        <div class="ls-action-circle">
+                          <svg width="16" height="16" viewBox="0 0 24 24" fill="none">
+                            <rect x="4" y="7" width="16" height="12" rx="2.5" stroke="currentColor" stroke-width="1.7" />
+                            <circle cx="12" cy="13" r="3" stroke="currentColor" stroke-width="1.7" />
+                            <path d="M9 7l1.2-2h3.6L15 7" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" />
+                          </svg>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Interactive Timeline Bar -->
+              <div class="timeline-panel">
+                <div class="timeline-header">
+                  <div class="timeline-readouts">
+                    <div class="readout-item">
+                      <span class="readout-label">起点</span>
+                      <span class="readout-value mono" id="val-start-sec">0.00s</span>
+                    </div>
+                    <div class="readout-item">
+                      <span class="readout-label">实况时长</span>
+                      <span class="readout-value mono" id="val-duration-sec">2.40s</span>
+                      <span class="sweet-spot-tag" id="val-duration-tag">锁屏黄金时长</span>
+                    </div>
+                    <div class="readout-item">
+                      <span class="readout-label">封面帧</span>
+                      <span class="readout-value mono accent-gold" id="val-keyframe-sec">1.20s</span>
+                    </div>
+                  </div>
+
+                  <button class="btn-ghost btn-sm" id="btn-apply-recommended" type="button" hidden>
+                    应用推荐区间
+                  </button>
+                </div>
+
+                <!-- Interactive Scrubber Track -->
+                <div class="timeline-track-wrap">
+                  <div class="timeline-track" id="timeline-track">
+                    <!-- Sweet spot visual hint inside active clip -->
+                    <div class="timeline-clip" id="timeline-clip" title="拖动调整实况起点">
+                      <div class="clip-sweet-band" id="clip-sweet-band"></div>
+                      <div class="clip-handle clip-handle-left" id="handle-start" title="拖动调整起点"></div>
+                      <div class="clip-handle clip-handle-right" id="handle-end" title="拖动调整时长 (1.5s–3.0s 最佳)"></div>
+                    </div>
+
+                    <!-- Keyframe Pin -->
+                    <div class="keyframe-pin" id="handle-keyframe" title="拖动选择实况封面帧 (Still Photo)">
+                      <div class="keyframe-diamond"></div>
+                      <div class="keyframe-stem"></div>
+                    </div>
+                  </div>
+                  <div class="timeline-ruler">
+                    <span class="mono">0.0s</span>
+                    <span class="ruler-hint">绿色区间为 iOS 锁屏壁纸 1.5s–3.0s 黄金时长 · 金色标尺为封面帧</span>
+                    <span class="mono" id="val-total-duration">0.0s</span>
+                  </div>
+                </div>
+
+                <!-- Fine Numeric Sliders / Steppers for precision -->
+                <div class="timeline-controls-row">
+                  <label class="fine-control">
+                    <span>起点</span>
+                    <input type="range" id="range-start" min="0" max="10" step="0.05" value="0" />
+                  </label>
+                  <label class="fine-control">
+                    <span>时长</span>
+                    <input type="range" id="range-duration" min="1.0" max="3.0" step="0.05" value="2.4" />
+                  </label>
+                  <label class="fine-control">
+                    <span>封面帧</span>
+                    <input type="range" id="range-keyframe" min="0" max="10" step="0.05" value="1.2" />
+                  </label>
+                </div>
+              </div>
+            </div>
+
+            <!-- Right Inspector (296px) -->
+            <aside class="inspector" aria-label="参数与合规检查器">
+              <!-- Source Video Specs -->
+              <section class="inspector-section">
+                <div class="section-head">
+                  <h3 class="section-title">视频规格</h3>
+                  <div class="spec-badges" id="spec-badges"></div>
+                </div>
+                <div class="specs-grid">
+                  <div class="spec-cell">
+                    <span class="spec-label">分辨率</span>
+                    <span class="spec-val mono" id="spec-resolution">—</span>
+                  </div>
+                  <div class="spec-cell">
+                    <span class="spec-label">帧率</span>
+                    <span class="spec-val mono" id="spec-fps">—</span>
+                  </div>
+                  <div class="spec-cell">
+                    <span class="spec-label">视频编码</span>
+                    <span class="spec-val mono" id="spec-codec">—</span>
+                  </div>
+                  <div class="spec-cell">
+                    <span class="spec-label">文件大小</span>
+                    <span class="spec-val mono" id="spec-size">—</span>
+                  </div>
+                </div>
+              </section>
+
+              <!-- iOS Lock Screen Live Wallpaper Readiness -->
+              <section class="inspector-section">
+                <div class="section-head">
+                  <h3 class="section-title">iOS 锁屏实况壁纸合规检测</h3>
+                  <span class="score-pill" id="readiness-score">—</span>
+                </div>
+                <p class="readiness-summary" id="readiness-summary">正在分析视频参数…</p>
+                <ul class="check-list" id="readiness-checks"></ul>
+              </section>
+
+              <!-- Export Settings -->
+              <section class="inspector-section">
+                <div class="toggle-row">
+                  <div class="toggle-copy">
+                    <div class="toggle-title">无损直通封装</div>
+                    <div class="toggle-desc">保持原始码流，0 丢帧、不二次压缩</div>
+                  </div>
+                  <label class="mac-switch">
+                    <input type="checkbox" id="toggle-passthrough" checked />
+                    <span class="mac-switch-track"></span>
+                  </label>
+                </div>
+              </section>
+
+              <!-- Primary CTA -->
+              <section class="inspector-section inspector-cta-section">
+                <button class="btn-primary btn-block" id="btn-convert" type="button">
+                  <span id="btn-convert-label">生成实况照片</span>
+                  <kbd class="kbd kbd-on-accent">⌘E</kbd>
+                </button>
+              </section>
+
+              <!-- Post-Conversion Delivery Cards (Progressively Disclosed) -->
+              <section class="inspector-section delivery-section" id="delivery-section" hidden>
+                <div class="delivery-banner">
+                  <div class="delivery-banner-icon" aria-hidden="true">
+                    <svg width="16" height="16" viewBox="0 0 20 20" fill="none">
+                      <circle cx="10" cy="10" r="8" fill="currentColor" opacity="0.16" />
+                      <path d="M6.5 10.2L8.9 12.6L13.8 7.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+                    </svg>
+                  </div>
+                  <div class="delivery-banner-text">
+                    <div class="delivery-banner-title">实况照片已生成</div>
+                    <div class="delivery-banner-meta mono" id="result-meta">—</div>
+                  </div>
+                </div>
+
+                <div class="delivery-actions">
+                  <button class="delivery-card" id="btn-import-photos" type="button">
+                    <span class="delivery-icon icon-photos" aria-hidden="true">
+                      <svg width="16" height="16" viewBox="0 0 20 20" fill="none">
+                        <circle cx="10" cy="6.5" r="2.7" stroke="currentColor" stroke-width="1.5" />
+                        <circle cx="13.5" cy="10" r="2.7" stroke="currentColor" stroke-width="1.5" />
+                        <circle cx="10" cy="13.5" r="2.7" stroke="currentColor" stroke-width="1.5" />
+                        <circle cx="6.5" cy="10" r="2.7" stroke="currentColor" stroke-width="1.5" />
+                      </svg>
+                    </span>
+                    <span class="delivery-copy">
+                      <span class="delivery-title">导入系统相册</span>
+                      <span class="delivery-sub">通过 iCloud 照片自动同步到 iPhone</span>
+                    </span>
+                    <kbd class="kbd">⌘I</kbd>
+                  </button>
+
+                  <button class="delivery-card" id="btn-airdrop" type="button">
+                    <span class="delivery-icon icon-airdrop" aria-hidden="true">
+                      <svg width="16" height="16" viewBox="0 0 20 20" fill="none">
+                        <path d="M4.5 14.5A7.5 7.5 0 1115.5 14.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+                        <path d="M7 12.2A4.3 4.3 0 1113 12.2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+                        <circle cx="10" cy="10.2" r="1.4" fill="currentColor" />
+                      </svg>
+                    </span>
+                    <span class="delivery-copy">
+                      <span class="delivery-title">隔空投送 AirDrop 到 iPhone</span>
+                      <span class="delivery-sub">无线直传实况照片，免数据线</span>
+                    </span>
+                    <kbd class="kbd">⌘⇧A</kbd>
+                  </button>
+
+                  <button class="delivery-card" id="btn-reveal-finder" type="button">
+                    <span class="delivery-icon icon-finder" aria-hidden="true">
+                      <svg width="16" height="16" viewBox="0 0 20 20" fill="none">
+                        <path d="M3 6.5A2 2 0 015 4.5H8.2L9.8 6.3H15A2 2 0 0117 8.3V14A2 2 0 0115 16H5A2 2 0 013 14V6.5Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" />
+                      </svg>
+                    </span>
+                    <span class="delivery-copy">
+                      <span class="delivery-title">在访达中显示</span>
+                      <span class="delivery-sub">查看 .pvt 实况包 / .heic / .mov</span>
+                    </span>
+                  </button>
+                </div>
+              </section>
+            </aside>
+          </div>
+        </section>
+
+        <!-- ==================== VIEW 2: LIBRARY ==================== -->
+        <section class="view" id="view-library" aria-label="历史记录" hidden>
+          <div class="library-container">
+            <div class="library-empty" id="library-empty" hidden>
+              <div class="empty-icon-sm" aria-hidden="true">
+                <svg width="36" height="36" viewBox="0 0 24 24" fill="none">
+                  <rect x="3" y="4.5" width="18" height="15" rx="3" stroke="currentColor" stroke-width="1.5" />
+                  <circle cx="8.5" cy="9.5" r="1.5" fill="currentColor" />
+                  <path d="M4.5 16.5L9.5 12L13 15L16 12.2L19.5 16" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+              </div>
+              <h2 class="empty-title-sm">暂无转换记录</h2>
+              <p class="empty-desc-sm">在实况工作台生成的实况照片会自动归档在这里，方便随时导入相册或隔空投送。</p>
+              <button class="btn-primary" id="btn-library-goto-studio" type="button">前往实况工作台</button>
+            </div>
+
+            <div class="library-list" id="library-list"></div>
+          </div>
+        </section>
+
+        <!-- ==================== VIEW 3: DEVICES ==================== -->
+        <section class="view" id="view-devices" aria-label="iPhone 同步" hidden>
+          <div class="devices-container">
+            <section class="devices-block">
+              <div class="block-header">
+                <div>
+                  <h2 class="block-title">已连接的 iPhone / iPad</h2>
+                  <p class="block-subtitle">实时检测通过 USB 数据线连接的 Apple 设备，无线同步无需连接数据线。</p>
+                </div>
+                <button class="btn-secondary" id="btn-open-photos-app" type="button">
+                  <span>打开照片 App</span>
+                </button>
+              </div>
+
+              <div class="device-list" id="device-list"></div>
+            </section>
+
+            <section class="devices-block">
+              <div class="block-header">
+                <div>
+                  <h2 class="block-title">3 种无损同步到 iPhone 的方式</h2>
+                  <p class="block-subtitle">iOS 17+ 锁屏实况壁纸要求保持完整的实况元数据与帧率，以下通道均支持 100% 原画质同步。</p>
+                </div>
+              </div>
+
+              <div class="channels-grid">
+                <article class="channel-card">
+                  <div class="channel-head">
+                    <span class="delivery-icon icon-photos" aria-hidden="true">
+                      <svg width="18" height="18" viewBox="0 0 20 20" fill="none">
+                        <circle cx="10" cy="6.5" r="2.7" stroke="currentColor" stroke-width="1.5" />
+                        <circle cx="13.5" cy="10" r="2.7" stroke="currentColor" stroke-width="1.5" />
+                        <circle cx="10" cy="13.5" r="2.7" stroke="currentColor" stroke-width="1.5" />
+                        <circle cx="6.5" cy="10" r="2.7" stroke="currentColor" stroke-width="1.5" />
+                      </svg>
+                    </span>
+                    <span class="badge badge-green">推荐 · 自动同步</span>
+                  </div>
+                  <h3 class="channel-title">PhotoKit + iCloud 照片</h3>
+                  <p class="channel-desc">
+                    通过原生 PhotoKit 将配对的 HEIC 与 MOV 作为单张实况照片写入 macOS 照片库。只要登录同一 Apple ID 并开启 iCloud 照片，几秒内即无损同步至 iPhone。
+                  </p>
+                </article>
+
+                <article class="channel-card">
+                  <div class="channel-head">
+                    <span class="delivery-icon icon-airdrop" aria-hidden="true">
+                      <svg width="18" height="18" viewBox="0 0 20 20" fill="none">
+                        <path d="M4.5 14.5A7.5 7.5 0 1115.5 14.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+                        <path d="M7 12.2A4.3 4.3 0 1113 12.2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+                        <circle cx="10" cy="10.2" r="1.4" fill="currentColor" />
+                      </svg>
+                    </span>
+                    <span class="badge badge-blue">无线直传</span>
+                  </div>
+                  <h3 class="channel-title">隔空投送 AirDrop</h3>
+                  <p class="channel-desc">
+                    无需开启 iCloud，直接唤起 macOS 原生共享表单，将 `.pvt` 实况包投送到身边的 iPhone，接收后自动识别为可设为锁屏壁纸的实况照片。
+                  </p>
+                </article>
+
+                <article class="channel-card">
+                  <div class="channel-head">
+                    <span class="delivery-icon icon-finder" aria-hidden="true">
+                      <svg width="18" height="18" viewBox="0 0 20 20" fill="none">
+                        <path d="M3 6.5A2 2 0 015 4.5H8.2L9.8 6.3H15A2 2 0 0117 8.3V14A2 2 0 0115 16H5A2 2 0 013 14V6.5Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" />
+                      </svg>
+                    </span>
+                    <span class="badge badge-neutral">本地归档</span>
+                  </div>
+                  <h3 class="channel-title">.pvt 实况包导出</h3>
+                  <p class="channel-desc">
+                    同时保留 Apple 标准 `.pvt` 实况包与配对 `.heic` / `.mov` 文件，可在访达中拖入照片 App、备份至外置硬盘或分享给其他 Mac。
+                  </p>
+                </article>
+              </div>
+            </section>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- Global Drag Overlay -->
+  <div class="drag-overlay" id="drag-overlay" hidden>
+    <div class="drag-overlay-card">
+      <div class="drag-overlay-icon" aria-hidden="true">
+        <svg width="40" height="40" viewBox="0 0 48 48" fill="none">
+          <circle cx="24" cy="24" r="19" stroke="currentColor" stroke-width="1.8" stroke-dasharray="3.5 3.5" />
+          <circle cx="24" cy="24" r="12" stroke="currentColor" stroke-width="1.8" />
+          <circle cx="24" cy="24" r="4.5" fill="currentColor" />
+        </svg>
+      </div>
+      <div class="drag-overlay-title">松开以载入视频</div>
+      <div class="drag-overlay-sub">将自动检测帧率、HDR 与 iOS 锁屏实况壁纸合规性</div>
+    </div>
+  </div>
+
+  <!-- Keyboard Shortcuts Popover -->
+  <div class="popover-backdrop" id="shortcuts-modal" hidden>
+    <div class="shortcuts-popover" role="dialog" aria-label="快捷键一览">
+      <div class="popover-header">
+        <h3>快捷键</h3>
+        <button class="icon-close-btn" id="btn-close-shortcuts" type="button" aria-label="关闭">✕</button>
+      </div>
+      <div class="shortcuts-list">
+        <div class="shortcut-row">
+          <span>打开视频文件</span>
+          <kbd class="kbd">⌘O</kbd>
+        </div>
+        <div class="shortcut-row">
+          <span>生成实况照片</span>
+          <kbd class="kbd">⌘E</kbd>
+        </div>
+        <div class="shortcut-row">
+          <span>导入系统相册（同步 iPhone）</span>
+          <kbd class="kbd">⌘I</kbd>
+        </div>
+        <div class="shortcut-row">
+          <span>隔空投送 AirDrop 到 iPhone</span>
+          <kbd class="kbd">⌘⇧A</kbd>
+        </div>
+        <div class="shortcut-row">
+          <span>刷新 USB iPhone 设备</span>
+          <kbd class="kbd">⌘R</kbd>
+        </div>
+        <div class="shortcut-row">
+          <span>显示 / 隐藏快捷键</span>
+          <kbd class="kbd">⌘/</kbd>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Container -->
+  <div class="toast-container" id="toast-container" aria-live="polite"></div>
+
+  <script src="app.js" defer></script>
+</body>
+</html>

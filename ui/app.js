@@ -1,0 +1,1377 @@
+/* ==========================================================================
+   LivePhoto Studio — Frontend Controller (Vanilla ES2022, Zero Build Step)
+   Integrates with Tauri v2 IPC + graceful browser mock fallback.
+   ========================================================================== */
+
+(() => {
+  'use strict';
+
+  const VIEW_TITLES = {
+    studio: '实况工作台',
+    library: '历史记录',
+    devices: 'iPhone 同步',
+  };
+
+  const VIDEO_EXTENSIONS = new Set(['mov', 'mp4', 'm4v']);
+
+  // =========================================================================
+  // Tauri v2 IPC Bridge with Graceful Mock Fallback
+  // =========================================================================
+
+  const isTauri = () => Boolean(window.__TAURI__?.core?.invoke);
+
+  const mockStore = {
+    history: [
+      {
+        id: 'demo-rec-1',
+        asset_id: 'A7F2C91B-4E10-4D28-9B1A-84D2F019C812',
+        created_at: '2026-12-24 14:20',
+        source_name: 'Tokyo_Shibuya_Rain_4K60_HDR.mov',
+        source_path: '/Users/demo/Movies/Tokyo_Shibuya_Rain_4K60_HDR.mov',
+        image_path: '/Users/demo/Library/Application Support/LivePhotoStudio/outputs/demo-1.heic',
+        video_path: '/Users/demo/Library/Application Support/LivePhotoStudio/outputs/demo-1.mov',
+        pvt_path: '/Users/demo/Library/Application Support/LivePhotoStudio/outputs/demo-1.pvt',
+        mode: 'passthrough',
+        duration_sec: 2.4,
+        width: 2160,
+        height: 3840,
+        fps: 60,
+        wallpaper_ready: true,
+        imported_to_photos: true,
+        files_missing: false,
+      },
+    ],
+    devices: [
+      {
+        id: '00008140-001A45283C84001C',
+        name: 'iPhone 16 Pro',
+        model: 'iPhone (USB 已连接)',
+        connection: 'USB',
+        serial: '00008140-001A45283C84001C',
+        vendor_id: '0x05ac',
+        product_id: '0x12a8',
+      },
+    ],
+  };
+
+  function renderMockFrameDataUrl(timeSec) {
+    const canvas = document.createElement('canvas');
+    canvas.width = 540;
+    canvas.height = 960;
+    const ctx = canvas.getContext('2d');
+    const shift = (timeSec % 6) / 6;
+
+    const grad = ctx.createLinearGradient(0, 0, 540, 960);
+    grad.addColorStop(0, `hsl(${215 + shift * 24}, 58%, 22%)`);
+    grad.addColorStop(0.55, `hsl(${252 + shift * 20}, 48%, 34%)`);
+    grad.addColorStop(1, `hsl(${28 + shift * 18}, 74%, 52%)`);
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 540, 960);
+
+    // Soft atmospheric orb that shifts gently with timeSec so scrubbing is visibly responsive
+    const orbX = 270 + Math.sin(timeSec * 1.4) * 75;
+    const orbY = 470 + Math.cos(timeSec * 1.1) * 48;
+    const radial = ctx.createRadialGradient(orbX, orbY, 16, orbX, orbY, 220);
+    radial.addColorStop(0, 'rgba(255, 224, 150, 0.72)');
+    radial.addColorStop(0.5, 'rgba(255, 140, 120, 0.28)');
+    radial.addColorStop(1, 'rgba(255, 140, 120, 0)');
+    ctx.fillStyle = radial;
+    ctx.fillRect(0, 0, 540, 960);
+
+    // Horizon silhouette
+    ctx.fillStyle = 'rgba(12, 14, 22, 0.65)';
+    ctx.beginPath();
+    ctx.moveTo(0, 720);
+    ctx.quadraticCurveTo(160, 645 - Math.sin(timeSec) * 10, 320, 700);
+    ctx.quadraticCurveTo(440, 738, 540, 678);
+    ctx.lineTo(540, 960);
+    ctx.lineTo(0, 960);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.78)';
+    ctx.font = '600 18px -apple-system, BlinkMacSystemFont, sans-serif';
+    ctx.fillText(`Demo Preview · t = ${timeSec.toFixed(2)}s`, 28, 922);
+
+    return canvas.toDataURL('image/jpeg', 0.88);
+  }
+
+  function mockEvaluateWallpaper(metadata, startSec, durationSec, keyframeSec) {
+    const checks = [];
+    let score = 100;
+
+    const inSweetSpot = durationSec >= 1.5 && durationSec <= 3.0;
+    if (inSweetSpot) {
+      checks.push({
+        id: 'duration',
+        label: '锁屏时长符合黄金标准',
+        detail: `${durationSec.toFixed(2)}s 处于 iOS 17+ 锁屏壁纸 1.5s–3.0s 最佳区间`,
+        status: 'pass',
+      });
+    } else if (durationSec >= 1.0 && durationSec <= 3.5) {
+      score -= 15;
+      checks.push({
+        id: 'duration',
+        label: '时长偏离锁屏最佳区间',
+        detail: `当前 ${durationSec.toFixed(2)}s，建议调整至 1.5s–3.0s 以确保锁屏慢动作唤醒流畅`,
+        status: 'warn',
+      });
+    } else {
+      score -= 35;
+      checks.push({
+        id: 'duration',
+        label: '时长超出实况壁纸限制',
+        detail: `当前 ${durationSec.toFixed(2)}s，请缩短至 1.5s–3.0s`,
+        status: 'fail',
+      });
+    }
+
+    const isPortrait = metadata.height >= metadata.width;
+    checks.push({
+      id: 'aspect',
+      label: isPortrait ? '竖屏画幅适配 iPhone 锁屏' : '横屏画幅将被锁屏裁切',
+      detail: isPortrait
+        ? `${metadata.width}×${metadata.height} 竖屏比例，可直接铺满锁屏`
+        : `${metadata.width}×${metadata.height} 为横屏视频，设为锁屏时 iOS 会居中放大裁切`,
+      status: isPortrait ? 'pass' : 'warn',
+    });
+    if (!isPortrait) score -= 12;
+
+    const highFps = metadata.fps >= 24;
+    checks.push({
+      id: 'fps',
+      label: highFps ? '帧率满足锁屏流畅动画' : '帧率偏低',
+      detail: `${metadata.fps.toFixed(0)} fps · ${metadata.is_passthrough_compatible ? '支持 0 丢帧原码流直通' : '将采用高质量重编码'}`,
+      status: highFps ? 'pass' : 'warn',
+    });
+    if (!highFps) score -= 18;
+
+    const keyOffset = keyframeSec - startSec;
+    const keyValid = keyOffset >= 0 && keyOffset <= durationSec;
+    checks.push({
+      id: 'keyframe',
+      label: keyValid ? '封面帧位置有效' : '封面帧超出实况片段范围',
+      detail: keyValid
+        ? `封面帧位于片段内 +${keyOffset.toFixed(2)}s 处`
+        : '请将金色封面帧标尺拖入实况片段内',
+      status: keyValid ? 'pass' : 'fail',
+    });
+    if (!keyValid) score -= 25;
+
+    const ready = checks.every((c) => c.status !== 'fail') && score >= 75;
+    return {
+      ready,
+      score: Math.max(0, score),
+      summary: ready
+        ? '各项参数均符合 Apple 实况照片与 iOS 17+ 锁屏实况壁纸规范，可直接无损导出。'
+        : '部分参数建议微调，以获得最佳 iPhone 锁屏动态壁纸体验。',
+      recommended_start_sec: 0,
+      recommended_duration_sec: Math.min(2.4, Math.max(1.5, metadata.duration_sec)),
+      recommended_keyframe_sec: Math.min(1.2, metadata.duration_sec * 0.5),
+      checks,
+    };
+  }
+
+  async function invokeCommand(cmd, args = {}) {
+    if (isTauri()) {
+      return window.__TAURI__.core.invoke(cmd, args);
+    }
+
+    // Graceful browser mock mode for UI preview outside Tauri
+    await new Promise((r) => setTimeout(r, 120));
+    switch (cmd) {
+      case 'pick_video_file':
+        return '/Users/demo/Movies/Kyoto_Evening_4K60_HDR.mov';
+      case 'probe_video': {
+        const path = args.path || '/Users/demo/Movies/Kyoto_Evening_4K60_HDR.mov';
+        const fileName = path.split('/').pop() || 'Demo_Video.mov';
+        const metadata = {
+          path,
+          file_name: fileName,
+          file_size_bytes: 48_620_000,
+          duration_sec: 8.5,
+          width: 2160,
+          height: 3840,
+          fps: 60,
+          codec: 'HEVC (hvc1)',
+          is_passthrough_compatible: true,
+          is_hdr: true,
+          rotation_degrees: 0,
+          has_audio: true,
+        };
+        const readiness = mockEvaluateWallpaper(metadata, 0, 2.4, 1.2);
+        return { metadata, readiness };
+      }
+      case 'evaluate_wallpaper':
+        return mockEvaluateWallpaper(args.metadata, args.startSec, args.durationSec, args.keyframeSec);
+      case 'extract_frame_preview':
+        return {
+          data_url: renderMockFrameDataUrl(args.timeSec ?? 0),
+          actual_time_sec: args.timeSec ?? 0,
+        };
+      case 'convert_video': {
+        const req = args.request;
+        const assetId = crypto.randomUUID ? crypto.randomUUID().toUpperCase() : 'DEMO-ASSET-0001';
+        const result = {
+          asset_id: assetId,
+          image_path: `/tmp/LivePhoto_${assetId.slice(0, 8)}.heic`,
+          video_path: `/tmp/LivePhoto_${assetId.slice(0, 8)}.mov`,
+          pvt_path: `/tmp/LivePhoto_${assetId.slice(0, 8)}.pvt`,
+          mode: req.lossless_passthrough ? 'passthrough' : 'reencode',
+          duration_sec: req.duration_sec,
+          keyframe_offset_sec: Math.max(0, req.keyframe_sec - req.start_sec),
+          width: state.metadata?.width || 2160,
+          height: state.metadata?.height || 3840,
+          fps: state.metadata?.fps || 60,
+          dropped_frames: 0,
+        };
+        const record = {
+          id: `rec-${Date.now()}`,
+          asset_id: assetId,
+          created_at: new Date().toLocaleString('zh-CN', { hour12: false }),
+          source_name: state.metadata?.file_name || 'Demo_Video.mov',
+          source_path: req.video_path,
+          image_path: result.image_path,
+          video_path: result.video_path,
+          pvt_path: result.pvt_path,
+          mode: result.mode,
+          duration_sec: result.duration_sec,
+          width: result.width,
+          height: result.height,
+          fps: result.fps,
+          wallpaper_ready: Boolean(state.readiness?.ready),
+          imported_to_photos: false,
+          files_missing: false,
+        };
+        mockStore.history.unshift(record);
+        return { result, history_record: record };
+      }
+      case 'import_to_photos': {
+        const found = mockStore.history.find((h) => h.asset_id === args.assetId);
+        if (found) found.imported_to_photos = true;
+        return {
+          success: true,
+          channel: 'photos',
+          message: '已导入 macOS 照片库（模拟模式），开启 iCloud 照片后自动同步至 iPhone',
+        };
+      }
+      case 'airdrop_live_photo':
+        return {
+          success: true,
+          channel: 'airdrop',
+          message: '已唤起 macOS 隔空投送 AirDrop 面板（模拟模式）',
+        };
+      case 'reveal_in_finder':
+        return {
+          success: true,
+          channel: 'finder',
+          message: '已在访达中定位实况文件（模拟模式）',
+        };
+      case 'open_photos_app':
+        return null;
+      case 'list_connected_iphones':
+        return [...mockStore.devices];
+      case 'get_history':
+        return [...mockStore.history];
+      case 'delete_history_record':
+        mockStore.history = mockStore.history.filter((r) => r.id !== args.id);
+        return [...mockStore.history];
+      default:
+        throw new Error(`Unknown command: ${cmd}`);
+    }
+  }
+
+  // =========================================================================
+  // Application State
+  // =========================================================================
+
+  const state = {
+    view: 'studio',
+    metadata: null,
+    readiness: null,
+    startSec: 0,
+    durationSec: 2.4,
+    keyframeSec: 1.2,
+    losslessPassthrough: true,
+    lockscreenMode: false,
+    isConverting: false,
+    lastResult: null,
+    history: [],
+    historyQuery: '',
+    devices: [],
+    frameReqId: 0,
+    evalReqId: 0,
+  };
+
+  // =========================================================================
+  // DOM References
+  // =========================================================================
+
+  const $ = (id) => document.getElementById(id);
+
+  const dom = {
+    navItems: document.querySelectorAll('.nav-item'),
+    navHistoryCount: $('nav-history-count'),
+    navDeviceDot: $('nav-device-dot'),
+
+    viewTitle: $('view-title'),
+    titleFilePill: $('title-file-pill'),
+    librarySearchWrap: $('library-search-wrap'),
+    librarySearchInput: $('library-search-input'),
+    titleDevicePill: $('title-device-pill'),
+    titleDeviceDot: $('title-device-dot'),
+    titleDeviceText: $('title-device-text'),
+    titleActionOpen: $('title-action-open'),
+    titleActionRefresh: $('title-action-refresh'),
+
+    views: {
+      studio: $('view-studio'),
+      library: $('view-library'),
+      devices: $('view-devices'),
+    },
+
+    studioEmpty: $('studio-empty'),
+    studioDropzone: $('studio-dropzone'),
+    btnEmptyOpen: $('btn-empty-open'),
+    studioWorkspace: $('studio-workspace'),
+
+    stageTimecode: $('stage-timecode'),
+    btnModeOriginal: $('btn-mode-original'),
+    btnModeLockscreen: $('btn-mode-lockscreen'),
+    previewMediaWrap: $('preview-media-wrap'),
+    previewImage: $('preview-image'),
+    previewLoading: $('preview-loading'),
+    lockscreenOverlay: $('lockscreen-overlay'),
+    lsDate: $('ls-date'),
+    lsTime: $('ls-time'),
+
+    valStartSec: $('val-start-sec'),
+    valDurationSec: $('val-duration-sec'),
+    valDurationTag: $('val-duration-tag'),
+    valKeyframeSec: $('val-keyframe-sec'),
+    valTotalDuration: $('val-total-duration'),
+    btnApplyRecommended: $('btn-apply-recommended'),
+
+    timelineTrack: $('timeline-track'),
+    timelineClip: $('timeline-clip'),
+    handleStart: $('handle-start'),
+    handleEnd: $('handle-end'),
+    handleKeyframe: $('handle-keyframe'),
+    rangeStart: $('range-start'),
+    rangeDuration: $('range-duration'),
+    rangeKeyframe: $('range-keyframe'),
+
+    specBadges: $('spec-badges'),
+    specResolution: $('spec-resolution'),
+    specFps: $('spec-fps'),
+    specCodec: $('spec-codec'),
+    specSize: $('spec-size'),
+
+    readinessScore: $('readiness-score'),
+    readinessSummary: $('readiness-summary'),
+    readinessChecks: $('readiness-checks'),
+
+    togglePassthrough: $('toggle-passthrough'),
+    btnConvert: $('btn-convert'),
+    btnConvertLabel: $('btn-convert-label'),
+
+    deliverySection: $('delivery-section'),
+    resultMeta: $('result-meta'),
+    btnImportPhotos: $('btn-import-photos'),
+    btnAirdrop: $('btn-airdrop'),
+    btnRevealFinder: $('btn-reveal-finder'),
+
+    libraryEmpty: $('library-empty'),
+    libraryList: $('library-list'),
+    btnLibraryGotoStudio: $('btn-library-goto-studio'),
+
+    deviceList: $('device-list'),
+    btnOpenPhotosApp: $('btn-open-photos-app'),
+
+    dragOverlay: $('drag-overlay'),
+    btnShortcutsPopover: $('btn-shortcuts-popover'),
+    shortcutsModal: $('shortcuts-modal'),
+    btnCloseShortcuts: $('btn-close-shortcuts'),
+    toastContainer: $('toast-container'),
+  };
+
+  // =========================================================================
+  // Utilities
+  // =========================================================================
+
+  function escapeHtml(str) {
+    return String(str ?? '')
+      .replaceAll('&', '&amp;')
+      .replaceAll('<', '&lt;')
+      .replaceAll('>', '&gt;')
+      .replaceAll('"', '&quot;')
+      .replaceAll("'", '&#39;');
+  }
+
+  function formatBytes(bytes) {
+    if (!Number.isFinite(bytes) || bytes <= 0) return '—';
+    const units = ['B', 'KB', 'MB', 'GB'];
+    let val = bytes;
+    let idx = 0;
+    while (val >= 1024 && idx < units.length - 1) {
+      val /= 1024;
+      idx += 1;
+    }
+    return `${val.toFixed(idx >= 2 ? 1 : 0)} ${units[idx]}`;
+  }
+
+  function formatTimecode(sec) {
+    const safe = Math.max(0, Number(sec) || 0);
+    const mins = Math.floor(safe / 60);
+    const rem = safe - mins * 60;
+    const whole = Math.floor(rem);
+    const hundredths = Math.floor((rem - whole) * 100);
+    return `${String(mins).padStart(2, '0')}:${String(whole).padStart(2, '0')}.${String(hundredths).padStart(2, '0')}`;
+  }
+
+  function clamp(val, min, max) {
+    return Math.min(Math.max(val, min), max);
+  }
+
+  function round2(val) {
+    return Math.round(val * 100) / 100;
+  }
+
+  function debounce(fn, delayMs) {
+    let timer = null;
+    return (...args) => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => fn(...args), delayMs);
+    };
+  }
+
+  function showToast(message, type = 'info') {
+    const el = document.createElement('div');
+    el.className = `toast ${type}`;
+    el.innerHTML = `<span class="toast-dot"></span><span>${escapeHtml(message)}</span>`;
+    dom.toastContainer.appendChild(el);
+
+    setTimeout(() => {
+      el.classList.add('exiting');
+      setTimeout(() => el.remove(), 220);
+    }, 2800);
+  }
+
+  function updateLockScreenClock() {
+    const now = new Date();
+    const weekdays = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'];
+    dom.lsDate.textContent = `${now.getMonth() + 1}月${now.getDate()}日 ${weekdays[now.getDay()]}`;
+    const hh = String(now.getHours()).padStart(2, '0');
+    const mm = String(now.getMinutes()).padStart(2, '0');
+    dom.lsTime.textContent = `${hh}:${mm}`;
+  }
+
+  // =========================================================================
+  // Navigation & Top Bar Contextual Disclosure
+  // =========================================================================
+
+  function switchView(viewName) {
+    if (!VIEW_TITLES[viewName]) return;
+    state.view = viewName;
+
+    dom.navItems.forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.view === viewName);
+    });
+
+    Object.entries(dom.views).forEach(([key, section]) => {
+      const isTarget = key === viewName;
+      section.hidden = !isTarget;
+      section.classList.toggle('active', isTarget);
+    });
+
+    dom.viewTitle.textContent = VIEW_TITLES[viewName];
+    updateTitleBarActions();
+
+    if (viewName === 'library') {
+      loadHistory();
+    } else if (viewName === 'devices') {
+      refreshDevices(false);
+    }
+  }
+
+  function updateTitleBarActions() {
+    const hasVideo = Boolean(state.metadata);
+
+    dom.titleFilePill.hidden = !(state.view === 'studio' && hasVideo);
+    if (hasVideo) {
+      dom.titleFilePill.textContent = state.metadata.file_name;
+      dom.titleFilePill.title = state.metadata.path;
+    }
+
+    dom.librarySearchWrap.hidden = state.view !== 'library';
+    dom.titleActionOpen.hidden = !(state.view === 'studio' && hasVideo);
+    dom.titleActionRefresh.hidden = state.view !== 'devices';
+  }
+
+  // =========================================================================
+  // Video Loading, Probing & Preview Extraction
+  // =========================================================================
+
+  async function openVideoDialog() {
+    try {
+      const selectedPath = await invokeCommand('pick_video_file');
+      if (selectedPath) {
+        await loadVideoPath(selectedPath);
+      }
+    } catch (err) {
+      showToast(`打开视频失败：${err}`, 'error');
+    }
+  }
+
+  async function loadVideoPath(path) {
+    if (!path) return;
+    if (state.view !== 'studio') {
+      switchView('studio');
+    }
+
+    try {
+      dom.previewLoading.hidden = false;
+      const response = await invokeCommand('probe_video', { path });
+      const { metadata, readiness } = response;
+
+      state.metadata = metadata;
+      state.readiness = readiness;
+      state.lastResult = null;
+      state.losslessPassthrough = Boolean(metadata.is_passthrough_compatible);
+      dom.togglePassthrough.checked = state.losslessPassthrough;
+
+      // Apply recommended clip window & keyframe from backend
+      const total = Math.max(0.5, Number(metadata.duration_sec) || 0.5);
+      const recStart = clamp(Number(readiness?.recommended_start_sec) || 0, 0, Math.max(0, total - 0.5));
+      const maxDur = Math.min(3.0, total - recStart);
+      const recDur = clamp(Number(readiness?.recommended_duration_sec) || Math.min(2.4, total), Math.min(0.5, total), Math.max(0.5, maxDur));
+      const recKey = clamp(Number(readiness?.recommended_keyframe_sec) || recStart + recDur * 0.5, recStart, recStart + recDur);
+
+      state.startSec = round2(recStart);
+      state.durationSec = round2(recDur);
+      state.keyframeSec = round2(recKey);
+
+      dom.studioEmpty.hidden = true;
+      dom.studioWorkspace.hidden = false;
+      dom.deliverySection.hidden = true;
+
+      updateTitleBarActions();
+      renderSourceSpecs();
+      renderReadiness();
+      syncTimelineUI();
+      await requestFramePreview(state.keyframeSec);
+
+      showToast(`已载入 ${metadata.file_name}`, 'success');
+    } catch (err) {
+      dom.previewLoading.hidden = true;
+      showToast(`解析视频失败：${err}`, 'error');
+    }
+  }
+
+  async function requestFramePreview(timeSec) {
+    if (!state.metadata) return;
+    const reqId = ++state.frameReqId;
+    dom.previewLoading.hidden = false;
+
+    try {
+      const res = await invokeCommand('extract_frame_preview', {
+        path: state.metadata.path,
+        timeSec,
+        maxWidth: 1200,
+      });
+      if (reqId !== state.frameReqId) return;
+
+      dom.previewImage.src = res.data_url;
+      dom.stageTimecode.textContent = formatTimecode(res.actual_time_sec ?? timeSec);
+    } catch (err) {
+      if (reqId === state.frameReqId) {
+        showToast(`提取封面帧失败：${err}`, 'error');
+      }
+    } finally {
+      if (reqId === state.frameReqId) {
+        dom.previewLoading.hidden = true;
+      }
+    }
+  }
+
+  const debouncedFramePreview = debounce((timeSec) => {
+    requestFramePreview(timeSec);
+  }, 110);
+
+  const debouncedEvaluateWallpaper = debounce(async () => {
+    if (!state.metadata) return;
+    const reqId = ++state.evalReqId;
+    try {
+      const readiness = await invokeCommand('evaluate_wallpaper', {
+        metadata: state.metadata,
+        startSec: state.startSec,
+        durationSec: state.durationSec,
+        keyframeSec: state.keyframeSec,
+      });
+      if (reqId !== state.evalReqId) return;
+      state.readiness = readiness;
+      renderReadiness();
+      updateRecommendedButtonVisibility();
+    } catch (err) {
+      // Non-fatal during scrubbing
+      console.warn('evaluate_wallpaper failed:', err);
+    }
+  }, 90);
+
+  // =========================================================================
+  // Render Studio Inspector & Timeline
+  // =========================================================================
+
+  function renderSourceSpecs() {
+    const m = state.metadata;
+    if (!m) return;
+
+    dom.specResolution.textContent = `${m.width} × ${m.height}`;
+    dom.specFps.textContent = `${Number(m.fps).toFixed(m.fps % 1 === 0 ? 0 : 2)} fps`;
+    dom.specCodec.textContent = m.codec || 'HEVC';
+    dom.specSize.textContent = formatBytes(m.file_size_bytes);
+
+    const badges = [];
+    if (m.is_hdr) {
+      badges.push('<span class="badge badge-gold">HDR</span>');
+    }
+    if (m.is_passthrough_compatible) {
+      badges.push('<span class="badge badge-green">0 丢帧直通</span>');
+    } else {
+      badges.push('<span class="badge badge-orange">需重编码</span>');
+    }
+    dom.specBadges.innerHTML = badges.join('');
+  }
+
+  function checkIconSvg(status) {
+    if (status === 'pass') {
+      return `<svg width="15" height="15" viewBox="0 0 20 20" fill="none"><circle cx="10" cy="10" r="8" fill="currentColor" opacity="0.16"/><path d="M6.5 10.2L8.9 12.6L13.7 7.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+    }
+    if (status === 'warn') {
+      return `<svg width="15" height="15" viewBox="0 0 20 20" fill="none"><path d="M10 3.2L17.4 16H2.6L10 3.2Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M10 8V11.5M10 13.8V14" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>`;
+    }
+    return `<svg width="15" height="15" viewBox="0 0 20 20" fill="none"><circle cx="10" cy="10" r="7.5" stroke="currentColor" stroke-width="1.6"/><path d="M7.5 7.5L12.5 12.5M12.5 7.5L7.5 12.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>`;
+  }
+
+  function renderReadiness() {
+    const r = state.readiness;
+    if (!r) return;
+
+    dom.readinessScore.textContent = `${r.score} 分`;
+    dom.readinessScore.className = 'score-pill';
+    if (!r.ready || r.score < 60) {
+      dom.readinessScore.classList.add('fail');
+    } else if (r.score < 85) {
+      dom.readinessScore.classList.add('warn');
+    }
+
+    dom.readinessSummary.textContent = r.summary || '';
+
+    const items = (r.checks || []).map((item) => {
+      const status = item.status === 'pass' || item.status === 'warn' || item.status === 'fail'
+        ? item.status
+        : 'warn';
+      return `
+        <li class="check-item">
+          <span class="check-icon ${status}" aria-hidden="true">${checkIconSvg(status)}</span>
+          <div class="check-body">
+            <span class="check-label">${escapeHtml(item.label)}</span>
+            <span class="check-detail">${escapeHtml(item.detail)}</span>
+          </div>
+        </li>
+      `;
+    });
+    dom.readinessChecks.innerHTML = items.join('');
+    updateRecommendedButtonVisibility();
+  }
+
+  function updateRecommendedButtonVisibility() {
+    const r = state.readiness;
+    if (!r || !state.metadata) {
+      dom.btnApplyRecommended.hidden = true;
+      return;
+    }
+    const diff =
+      Math.abs(state.startSec - r.recommended_start_sec) > 0.08 ||
+      Math.abs(state.durationSec - r.recommended_duration_sec) > 0.08 ||
+      Math.abs(state.keyframeSec - r.recommended_keyframe_sec) > 0.08;
+    dom.btnApplyRecommended.hidden = !diff;
+  }
+
+  function syncTimelineUI() {
+    const m = state.metadata;
+    if (!m) return;
+
+    const total = Math.max(0.5, Number(m.duration_sec) || 0.5);
+    const maxClipDur = Math.min(3.5, total);
+    const minClipDur = Math.min(0.8, total);
+
+    state.durationSec = round2(clamp(state.durationSec, minClipDur, maxClipDur));
+    state.startSec = round2(clamp(state.startSec, 0, Math.max(0, total - state.durationSec)));
+    state.keyframeSec = round2(clamp(state.keyframeSec, state.startSec, state.startSec + state.durationSec));
+
+    const startPct = (state.startSec / total) * 100;
+    const widthPct = (state.durationSec / total) * 100;
+    const keyPct = (state.keyframeSec / total) * 100;
+
+    dom.timelineClip.style.left = `${startPct}%`;
+    dom.timelineClip.style.width = `${widthPct}%`;
+
+    const inSweetSpot = state.durationSec >= 1.5 && state.durationSec <= 3.0;
+    dom.timelineClip.classList.toggle('sweet-spot', inSweetSpot);
+    dom.valDurationTag.textContent = inSweetSpot ? '锁屏黄金时长' : '建议 1.5s–3.0s';
+    dom.valDurationTag.classList.toggle('warn', !inSweetSpot);
+
+    dom.handleKeyframe.style.left = `${keyPct}%`;
+
+    dom.valStartSec.textContent = `${state.startSec.toFixed(2)}s`;
+    dom.valDurationSec.textContent = `${state.durationSec.toFixed(2)}s`;
+    dom.valKeyframeSec.textContent = `${state.keyframeSec.toFixed(2)}s`;
+    dom.valTotalDuration.textContent = `${total.toFixed(1)}s`;
+    dom.stageTimecode.textContent = formatTimecode(state.keyframeSec);
+
+    dom.rangeStart.max = String(round2(Math.max(0, total - state.durationSec)));
+    dom.rangeStart.value = String(state.startSec);
+
+    dom.rangeDuration.min = String(round2(minClipDur));
+    dom.rangeDuration.max = String(round2(maxClipDur));
+    dom.rangeDuration.value = String(state.durationSec);
+
+    dom.rangeKeyframe.min = String(state.startSec);
+    dom.rangeKeyframe.max = String(round2(state.startSec + state.durationSec));
+    dom.rangeKeyframe.value = String(state.keyframeSec);
+
+    updateRecommendedButtonVisibility();
+  }
+
+  function setTimelineValues({ startSec, durationSec, keyframeSec }, refreshFrame = false) {
+    if (startSec !== undefined) state.startSec = startSec;
+    if (durationSec !== undefined) state.durationSec = durationSec;
+    if (keyframeSec !== undefined) state.keyframeSec = keyframeSec;
+
+    // Reset previous conversion card if user adjusts trim after converting
+    if (state.lastResult) {
+      state.lastResult = null;
+      dom.deliverySection.hidden = true;
+    }
+
+    syncTimelineUI();
+    debouncedEvaluateWallpaper();
+    if (refreshFrame) {
+      debouncedFramePreview(state.keyframeSec);
+    }
+  }
+
+  function setupTimelineInteractions() {
+    let dragMode = null; // 'clip' | 'start' | 'end' | 'keyframe'
+    let dragOriginX = 0;
+    let initStart = 0;
+    let initDuration = 0;
+
+    function clientXToSec(clientX) {
+      const rect = dom.timelineTrack.getBoundingClientRect();
+      const ratio = clamp((clientX - rect.left) / Math.max(1, rect.width), 0, 1);
+      const total = Math.max(0.5, state.metadata?.duration_sec || 0.5);
+      return ratio * total;
+    }
+
+    dom.handleKeyframe.addEventListener('pointerdown', (e) => {
+      e.stopPropagation();
+      dragMode = 'keyframe';
+      dom.handleKeyframe.setPointerCapture(e.pointerId);
+    });
+
+    dom.handleStart.addEventListener('pointerdown', (e) => {
+      e.stopPropagation();
+      dragMode = 'start';
+      initStart = state.startSec;
+      initDuration = state.durationSec;
+      dom.handleStart.setPointerCapture(e.pointerId);
+    });
+
+    dom.handleEnd.addEventListener('pointerdown', (e) => {
+      e.stopPropagation();
+      dragMode = 'end';
+      initStart = state.startSec;
+      initDuration = state.durationSec;
+      dom.handleEnd.setPointerCapture(e.pointerId);
+    });
+
+    dom.timelineClip.addEventListener('pointerdown', (e) => {
+      if (e.target === dom.handleStart || e.target === dom.handleEnd) return;
+      e.stopPropagation();
+      dragMode = 'clip';
+      dragOriginX = e.clientX;
+      initStart = state.startSec;
+      initDuration = state.durationSec;
+      dom.timelineClip.setPointerCapture(e.pointerId);
+    });
+
+    dom.timelineTrack.addEventListener('pointerdown', (e) => {
+      if (!state.metadata) return;
+      if (e.target !== dom.timelineTrack) return;
+      const sec = clientXToSec(e.clientX);
+      const total = Math.max(0.5, state.metadata.duration_sec);
+      // Move clip center or keyframe depending on whether click is inside clip
+      if (sec >= state.startSec && sec <= state.startSec + state.durationSec) {
+        setTimelineValues({ keyframeSec: round2(sec) }, true);
+      } else {
+        const nextStart = clamp(sec - state.durationSec * 0.5, 0, Math.max(0, total - state.durationSec));
+        const keyOffset = state.keyframeSec - state.startSec;
+        setTimelineValues({
+          startSec: round2(nextStart),
+          keyframeSec: round2(nextStart + keyOffset),
+        }, true);
+      }
+    });
+
+    window.addEventListener('pointermove', (e) => {
+      if (!dragMode || !state.metadata) return;
+      const total = Math.max(0.5, state.metadata.duration_sec);
+      const minDur = Math.min(0.8, total);
+      const maxDur = Math.min(3.5, total);
+
+      if (dragMode === 'keyframe') {
+        const sec = clamp(clientXToSec(e.clientX), state.startSec, state.startSec + state.durationSec);
+        setTimelineValues({ keyframeSec: round2(sec) }, true);
+      } else if (dragMode === 'clip') {
+        const rect = dom.timelineTrack.getBoundingClientRect();
+        const deltaSec = ((e.clientX - dragOriginX) / Math.max(1, rect.width)) * total;
+        const nextStart = clamp(initStart + deltaSec, 0, Math.max(0, total - initDuration));
+        const keyOffset = state.keyframeSec - state.startSec;
+        setTimelineValues({
+          startSec: round2(nextStart),
+          keyframeSec: round2(nextStart + keyOffset),
+        }, true);
+      } else if (dragMode === 'start') {
+        const endSec = initStart + initDuration;
+        const sec = clamp(clientXToSec(e.clientX), Math.max(0, endSec - maxDur), endSec - minDur);
+        const nextDur = endSec - sec;
+        const nextKey = clamp(state.keyframeSec, sec, endSec);
+        setTimelineValues({
+          startSec: round2(sec),
+          durationSec: round2(nextDur),
+          keyframeSec: round2(nextKey),
+        }, true);
+      } else if (dragMode === 'end') {
+        const sec = clamp(clientXToSec(e.clientX), initStart + minDur, Math.min(total, initStart + maxDur));
+        const nextDur = sec - initStart;
+        const nextKey = clamp(state.keyframeSec, initStart, sec);
+        setTimelineValues({
+          durationSec: round2(nextDur),
+          keyframeSec: round2(nextKey),
+        }, true);
+      }
+    });
+
+    window.addEventListener('pointerup', () => {
+      dragMode = null;
+    });
+
+    // Synced precision sliders
+    dom.rangeStart.addEventListener('input', () => {
+      const nextStart = Number(dom.rangeStart.value);
+      const keyOffset = state.keyframeSec - state.startSec;
+      setTimelineValues({
+        startSec: round2(nextStart),
+        keyframeSec: round2(nextStart + keyOffset),
+      }, true);
+    });
+
+    dom.rangeDuration.addEventListener('input', () => {
+      const nextDur = Number(dom.rangeDuration.value);
+      setTimelineValues({ durationSec: round2(nextDur) }, false);
+    });
+
+    dom.rangeKeyframe.addEventListener('input', () => {
+      const nextKey = Number(dom.rangeKeyframe.value);
+      setTimelineValues({ keyframeSec: round2(nextKey) }, true);
+    });
+
+    dom.btnApplyRecommended.addEventListener('click', () => {
+      if (!state.readiness) return;
+      setTimelineValues({
+        startSec: round2(state.readiness.recommended_start_sec),
+        durationSec: round2(state.readiness.recommended_duration_sec),
+        keyframeSec: round2(state.readiness.recommended_keyframe_sec),
+      }, true);
+      showToast('已应用 iOS 锁屏推荐区间', 'success');
+    });
+  }
+
+  // =========================================================================
+  // Lock Screen Preview Mode Toggle
+  // =========================================================================
+
+  function setLockscreenMode(enabled) {
+    state.lockscreenMode = enabled;
+    dom.btnModeOriginal.classList.toggle('active', !enabled);
+    dom.btnModeOriginal.setAttribute('aria-selected', String(!enabled));
+    dom.btnModeLockscreen.classList.toggle('active', enabled);
+    dom.btnModeLockscreen.setAttribute('aria-selected', String(enabled));
+
+    dom.previewMediaWrap.classList.toggle('lockscreen-mode', enabled);
+    dom.lockscreenOverlay.hidden = !enabled;
+    if (enabled) {
+      updateLockScreenClock();
+    }
+  }
+
+  // =========================================================================
+  // Conversion & Delivery Actions
+  // =========================================================================
+
+  async function convertCurrentVideo() {
+    if (!state.metadata || state.isConverting) return;
+
+    state.isConverting = true;
+    dom.btnConvert.disabled = true;
+    dom.btnConvertLabel.textContent = '正在无损封装实况照片…';
+
+    try {
+      const request = {
+        video_path: state.metadata.path,
+        start_sec: state.startSec,
+        duration_sec: state.durationSec,
+        keyframe_sec: state.keyframeSec,
+        lossless_passthrough: dom.togglePassthrough.checked,
+        output_dir: null,
+      };
+
+      const { result } = await invokeCommand('convert_video', { request });
+      state.lastResult = result;
+
+      const modeLabel = result.mode === 'passthrough' ? '无损直通' : '高保真重编码';
+      dom.resultMeta.textContent = `${modeLabel} · ${result.dropped_frames} 丢帧 · ${result.duration_sec.toFixed(2)}s`;
+      dom.deliverySection.hidden = false;
+
+      showToast('实况照片已生成，可一键同步到 iPhone', 'success');
+      loadHistory();
+    } catch (err) {
+      showToast(`生成实况照片失败：${err}`, 'error');
+    } finally {
+      state.isConverting = false;
+      dom.btnConvert.disabled = false;
+      dom.btnConvertLabel.textContent = '生成实况照片';
+    }
+  }
+
+  async function runImportToPhotos(imagePath, videoPath, assetId) {
+    try {
+      const outcome = await invokeCommand('import_to_photos', {
+        imagePath,
+        videoPath,
+        assetId,
+      });
+      showToast(outcome.message || '已导入系统照片库', outcome.success ? 'success' : 'warn');
+      loadHistory();
+    } catch (err) {
+      showToast(`导入相册失败：${err}`, 'error');
+    }
+  }
+
+  async function runAirDrop(imagePath, videoPath, pvtPath) {
+    try {
+      const outcome = await invokeCommand('airdrop_live_photo', {
+        imagePath,
+        videoPath,
+        pvtPath,
+      });
+      showToast(outcome.message || '已打开隔空投送 AirDrop', outcome.success ? 'success' : 'warn');
+    } catch (err) {
+      showToast(`唤起 AirDrop 失败：${err}`, 'error');
+    }
+  }
+
+  async function runRevealInFinder(path) {
+    try {
+      const outcome = await invokeCommand('reveal_in_finder', { path });
+      if (outcome?.message) {
+        showToast(outcome.message, outcome.success ? 'info' : 'warn');
+      }
+    } catch (err) {
+      showToast(`无法在访达中显示：${err}`, 'error');
+    }
+  }
+
+  // =========================================================================
+  // Library View (History)
+  // =========================================================================
+
+  async function loadHistory() {
+    try {
+      const records = await invokeCommand('get_history');
+      state.history = Array.isArray(records) ? records : [];
+      renderHistory();
+    } catch (err) {
+      console.warn('get_history failed:', err);
+    }
+  }
+
+  function renderHistory() {
+    const total = state.history.length;
+    dom.navHistoryCount.hidden = total === 0;
+    dom.navHistoryCount.textContent = String(total);
+
+    const q = state.historyQuery.trim().toLowerCase();
+    const filtered = q
+      ? state.history.filter((r) =>
+          (r.source_name || '').toLowerCase().includes(q) ||
+          (r.asset_id || '').toLowerCase().includes(q)
+        )
+      : state.history;
+
+    dom.libraryEmpty.hidden = filtered.length > 0;
+    dom.libraryList.hidden = filtered.length === 0;
+
+    if (filtered.length === 0) {
+      dom.libraryList.innerHTML = '';
+      return;
+    }
+
+    dom.libraryList.innerHTML = filtered.map((rec) => {
+      const isPassthrough = rec.mode === 'passthrough';
+      const disabledAttr = rec.files_missing ? 'disabled' : '';
+      return `
+        <article class="history-card" data-id="${escapeHtml(rec.id)}">
+          <div class="history-card-top">
+            <div class="history-title-wrap">
+              <div class="history-name" title="${escapeHtml(rec.source_name)}">${escapeHtml(rec.source_name)}</div>
+              <div class="history-meta mono">
+                ${rec.width}×${rec.height} · ${Number(rec.fps).toFixed(0)}fps · ${Number(rec.duration_sec).toFixed(2)}s · ${escapeHtml(rec.created_at)}
+              </div>
+            </div>
+          </div>
+
+          <div class="history-badges">
+            ${isPassthrough ? '<span class="badge badge-green">0 丢帧直通</span>' : '<span class="badge badge-neutral">重编码</span>'}
+            ${rec.wallpaper_ready ? '<span class="badge badge-gold">锁屏壁纸就绪</span>' : ''}
+            ${rec.imported_to_photos ? '<span class="badge badge-blue">已导入相册</span>' : ''}
+            ${rec.files_missing ? '<span class="badge badge-red">本地文件已缺失</span>' : ''}
+          </div>
+
+          <div class="history-actions">
+            <button class="btn-secondary" data-action="photos" data-id="${escapeHtml(rec.id)}" type="button" ${disabledAttr}>导入相册</button>
+            <button class="btn-secondary" data-action="airdrop" data-id="${escapeHtml(rec.id)}" type="button" ${disabledAttr}>AirDrop</button>
+            <button class="btn-secondary" data-action="finder" data-id="${escapeHtml(rec.id)}" type="button" ${disabledAttr}>访达</button>
+            <button class="btn-ghost btn-danger-ghost" data-action="delete" data-id="${escapeHtml(rec.id)}" type="button">删除</button>
+          </div>
+        </article>
+      `;
+    }).join('');
+  }
+
+  async function handleHistoryAction(e) {
+    const btn = e.target.closest('button[data-action]');
+    if (!btn) return;
+    const id = btn.dataset.id;
+    const action = btn.dataset.action;
+    const rec = state.history.find((item) => item.id === id);
+    if (!rec) return;
+
+    if (action === 'photos') {
+      await runImportToPhotos(rec.image_path, rec.video_path, rec.asset_id);
+    } else if (action === 'airdrop') {
+      await runAirDrop(rec.image_path, rec.video_path, rec.pvt_path);
+    } else if (action === 'finder') {
+      await runRevealInFinder(rec.pvt_path || rec.image_path);
+    } else if (action === 'delete') {
+      try {
+        const updated = await invokeCommand('delete_history_record', { id });
+        state.history = Array.isArray(updated) ? updated : state.history.filter((x) => x.id !== id);
+        renderHistory();
+        showToast('已删除该条历史记录', 'info');
+      } catch (err) {
+        showToast(`删除记录失败：${err}`, 'error');
+      }
+    }
+  }
+
+  // =========================================================================
+  // Devices View (USB iPhone Detection)
+  // =========================================================================
+
+  async function refreshDevices(showFeedback = true) {
+    try {
+      const devices = await invokeCommand('list_connected_iphones');
+      state.devices = Array.isArray(devices) ? devices : [];
+      renderDevices();
+      if (showFeedback) {
+        showToast(
+          state.devices.length > 0
+            ? `已检测到 ${state.devices.length} 台 Apple 设备`
+            : '未检测到 USB 连接的 iPhone（可直接使用 iCloud 或 AirDrop 无线同步）',
+          state.devices.length > 0 ? 'success' : 'info'
+        );
+      }
+    } catch (err) {
+      if (showFeedback) {
+        showToast(`检测设备失败：${err}`, 'error');
+      }
+    }
+  }
+
+  function renderDevices() {
+    const count = state.devices.length;
+    const connected = count > 0;
+
+    dom.navDeviceDot.classList.toggle('connected', connected);
+    dom.navDeviceDot.title = connected ? `已连接 ${state.devices[0].name}` : '未检测到 USB iPhone';
+    dom.titleDeviceDot.classList.toggle('connected', connected);
+    dom.titleDeviceText.textContent = connected
+      ? count === 1
+        ? state.devices[0].name
+        : `已连接 ${count} 台 iPhone`
+      : '未连接 USB iPhone';
+
+    if (!connected) {
+      dom.deviceList.innerHTML = `
+        <div class="device-card device-card-empty">
+          <div style="display:flex;align-items:center;gap:12px;">
+            <div class="device-icon-box" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 20 20" fill="none">
+                <rect x="5.5" y="2" width="9" height="16" rx="2.2" stroke="currentColor" stroke-width="1.5" />
+                <path d="M8.5 4.2H11.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" />
+              </svg>
+            </div>
+            <div class="device-info">
+              <div class="device-name">未检测到通过 USB 连接的 iPhone</div>
+              <div class="device-detail">无需连接数据线也可通过「导入系统相册 + iCloud」或「隔空投送 AirDrop」无损同步到 iPhone。</div>
+            </div>
+          </div>
+          <button class="btn-secondary" id="btn-empty-refresh-devices" type="button">重新检测</button>
+        </div>
+      `;
+      const btn = $('btn-empty-refresh-devices');
+      if (btn) btn.addEventListener('click', () => refreshDevices(true));
+      return;
+    }
+
+    dom.deviceList.innerHTML = state.devices.map((dev) => `
+      <div class="device-card">
+        <div class="device-icon-box" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 20 20" fill="none">
+            <rect x="5.5" y="2" width="9" height="16" rx="2.2" stroke="currentColor" stroke-width="1.5" />
+            <path d="M8.5 4.2H11.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" />
+            <circle cx="10" cy="15.3" r="0.8" fill="currentColor" />
+          </svg>
+        </div>
+        <div class="device-info">
+          <div class="device-name">${escapeHtml(dev.name)}</div>
+          <div class="device-detail mono">${escapeHtml(dev.model)} · ${escapeHtml(dev.serial || dev.product_id)}</div>
+        </div>
+        <span class="badge badge-green">${escapeHtml(dev.connection || 'USB')}</span>
+      </div>
+    `).join('');
+  }
+
+  // =========================================================================
+  // Native Tauri v2 Drag-and-Drop + HTML5 Drag Feedback
+  // =========================================================================
+
+  function extractFirstVideoPath(paths) {
+    if (!Array.isArray(paths) || paths.length === 0) return null;
+    for (const p of paths) {
+      const ext = String(p).split('.').pop()?.toLowerCase() || '';
+      if (VIDEO_EXTENSIONS.has(ext)) return p;
+    }
+    return paths[0];
+  }
+
+  async function setupDragAndDrop() {
+    // Tauri v2 native window drag-drop events
+    if (window.__TAURI__?.event?.listen) {
+      try {
+        await window.__TAURI__.event.listen('tauri://drag-enter', () => {
+          dom.dragOverlay.hidden = false;
+        });
+        await window.__TAURI__.event.listen('tauri://drag-leave', () => {
+          dom.dragOverlay.hidden = true;
+        });
+        await window.__TAURI__.event.listen('tauri://drag-drop', (event) => {
+          dom.dragOverlay.hidden = true;
+          const paths = event?.payload?.paths || event?.payload;
+          const videoPath = extractFirstVideoPath(paths);
+          if (videoPath) {
+            loadVideoPath(videoPath);
+          }
+        });
+      } catch (err) {
+        console.warn('Tauri drag-drop listener setup failed:', err);
+      }
+    }
+
+    // Standard browser drag-over fallback (also prevents WebKit from navigating to dropped file)
+    let dragDepth = 0;
+    window.addEventListener('dragenter', (e) => {
+      e.preventDefault();
+      dragDepth += 1;
+      dom.dragOverlay.hidden = false;
+    });
+    window.addEventListener('dragover', (e) => {
+      e.preventDefault();
+    });
+    window.addEventListener('dragleave', (e) => {
+      e.preventDefault();
+      dragDepth = Math.max(0, dragDepth - 1);
+      if (dragDepth === 0) {
+        dom.dragOverlay.hidden = true;
+      }
+    });
+    window.addEventListener('drop', (e) => {
+      e.preventDefault();
+      dragDepth = 0;
+      dom.dragOverlay.hidden = true;
+      if (!isTauri()) {
+        const file = e.dataTransfer?.files?.[0];
+        if (file) {
+          loadVideoPath(`/Users/demo/Movies/${file.name}`);
+        }
+      }
+    });
+  }
+
+  // =========================================================================
+  // Keyboard Shortcuts (⌘O, ⌘E, ⌘I, ⌘⇧A, ⌘R, ⌘/, Esc)
+  // =========================================================================
+
+  function toggleShortcutsModal(forceOpen) {
+    const shouldOpen = forceOpen !== undefined ? forceOpen : dom.shortcutsModal.hidden;
+    dom.shortcutsModal.hidden = !shouldOpen;
+  }
+
+  function setupKeyboardShortcuts() {
+    window.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && !dom.shortcutsModal.hidden) {
+        e.preventDefault();
+        toggleShortcutsModal(false);
+        return;
+      }
+
+      const mod = e.metaKey || e.ctrlKey;
+      if (!mod) return;
+
+      const key = e.key.toLowerCase();
+
+      if (key === 'o' && !e.shiftKey) {
+        e.preventDefault();
+        openVideoDialog();
+      } else if (key === 'e' && !e.shiftKey) {
+        e.preventDefault();
+        if (state.metadata) {
+          convertCurrentVideo();
+        } else {
+          showToast('请先选择或拖入视频文件 (⌘O)', 'info');
+        }
+      } else if (key === 'i' && !e.shiftKey) {
+        e.preventDefault();
+        if (state.lastResult) {
+          runImportToPhotos(state.lastResult.image_path, state.lastResult.video_path, state.lastResult.asset_id);
+        } else {
+          showToast('请先生成实况照片 (⌘E)，再导入系统相册', 'info');
+        }
+      } else if (key === 'a' && e.shiftKey) {
+        e.preventDefault();
+        if (state.lastResult) {
+          runAirDrop(state.lastResult.image_path, state.lastResult.video_path, state.lastResult.pvt_path);
+        } else {
+          showToast('请先生成实况照片 (⌘E)，再隔空投送 AirDrop', 'info');
+        }
+      } else if (key === 'r' && !e.shiftKey) {
+        e.preventDefault();
+        refreshDevices(true);
+      } else if (e.key === '/') {
+        e.preventDefault();
+        toggleShortcutsModal();
+      }
+    });
+  }
+
+  // =========================================================================
+  // Event Binding & Boot
+  // =========================================================================
+
+  function bindEvents() {
+    dom.navItems.forEach((btn) => {
+      btn.addEventListener('click', () => switchView(btn.dataset.view));
+    });
+
+    dom.titleDevicePill.addEventListener('click', () => switchView('devices'));
+    dom.titleActionOpen.addEventListener('click', openVideoDialog);
+    dom.titleActionRefresh.addEventListener('click', () => refreshDevices(true));
+
+    dom.btnEmptyOpen.addEventListener('click', (e) => {
+      e.stopPropagation();
+      openVideoDialog();
+    });
+    dom.studioDropzone.addEventListener('click', openVideoDialog);
+    dom.studioDropzone.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        openVideoDialog();
+      }
+    });
+
+    dom.btnModeOriginal.addEventListener('click', () => setLockscreenMode(false));
+    dom.btnModeLockscreen.addEventListener('click', () => setLockscreenMode(true));
+
+    dom.togglePassthrough.addEventListener('change', () => {
+      state.losslessPassthrough = dom.togglePassthrough.checked;
+    });
+
+    dom.btnConvert.addEventListener('click', convertCurrentVideo);
+
+    dom.btnImportPhotos.addEventListener('click', () => {
+      if (!state.lastResult) return;
+      runImportToPhotos(state.lastResult.image_path, state.lastResult.video_path, state.lastResult.asset_id);
+    });
+
+    dom.btnAirdrop.addEventListener('click', () => {
+      if (!state.lastResult) return;
+      runAirDrop(state.lastResult.image_path, state.lastResult.video_path, state.lastResult.pvt_path);
+    });
+
+    dom.btnRevealFinder.addEventListener('click', () => {
+      if (!state.lastResult) return;
+      runRevealInFinder(state.lastResult.pvt_path || state.lastResult.image_path);
+    });
+
+    dom.librarySearchInput.addEventListener('input', () => {
+      state.historyQuery = dom.librarySearchInput.value;
+      renderHistory();
+    });
+
+    dom.libraryList.addEventListener('click', handleHistoryAction);
+    dom.btnLibraryGotoStudio.addEventListener('click', () => switchView('studio'));
+
+    dom.btnOpenPhotosApp.addEventListener('click', async () => {
+      try {
+        await invokeCommand('open_photos_app');
+        showToast('正在打开 macOS 照片 App', 'info');
+      } catch (err) {
+        showToast(`无法打开照片 App：${err}`, 'error');
+      }
+    });
+
+    dom.btnShortcutsPopover.addEventListener('click', () => toggleShortcutsModal(true));
+    dom.btnCloseShortcuts.addEventListener('click', () => toggleShortcutsModal(false));
+    dom.shortcutsModal.addEventListener('click', (e) => {
+      if (e.target === dom.shortcutsModal) toggleShortcutsModal(false);
+    });
+  }
+
+  function init() {
+    bindEvents();
+    setupTimelineInteractions();
+    setupDragAndDrop();
+    setupKeyboardShortcuts();
+    updateLockScreenClock();
+    setInterval(updateLockScreenClock, 30_000);
+
+    updateTitleBarActions();
+    loadHistory();
+    refreshDevices(false);
+  }
+
+  document.addEventListener('DOMContentLoaded', init);
+})();
