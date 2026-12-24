@@ -1,0 +1,180 @@
+#![deny(unsafe_op_in_unsafe_fn)]
+
+use std::ffi::{c_char, CStr, CString};
+
+use livephoto_core::{ConversionResult, ImportOutcome, VideoMetadata};
+use serde::Deserialize;
+use thiserror::Error;
+
+#[derive(Debug, Error)]
+pub enum BridgeError {
+    #[error("invalid string argument containing interior NUL byte")]
+    InvalidString,
+    #[error("native bridge returned null pointer")]
+    NullResponse,
+    #[error("native bridge returned invalid UTF-8")]
+    InvalidUtf8,
+    #[error("failed to parse native bridge response: {0}")]
+    ParseError(#[from] serde_json::Error),
+    #[error("{0}")]
+    Native(String),
+}
+
+#[derive(Debug, Deserialize)]
+struct BridgeEnvelope<T> {
+    ok: bool,
+    data: Option<T>,
+    error: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct FramePreview {
+    pub data_url: String,
+    pub actual_time_sec: f64,
+}
+
+extern "C" {
+    fn lp_free_string(ptr: *mut c_char);
+    fn lp_probe_video(path: *const c_char) -> *mut c_char;
+    fn lp_extract_frame_data_url(path: *const c_char, time_sec: f64, max_width: u32) -> *mut c_char;
+    fn lp_convert_video_to_live_photo(
+        video_path: *const c_char,
+        output_dir: *const c_char,
+        start_sec: f64,
+        duration_sec: f64,
+        keyframe_sec: f64,
+        lossless_passthrough: bool,
+    ) -> *mut c_char;
+    fn lp_import_to_macos_photos(image_path: *const c_char, video_path: *const c_char) -> *mut c_char;
+    fn lp_airdrop_live_photo(
+        image_path: *const c_char,
+        video_path: *const c_char,
+        pvt_path: *const c_char,
+    ) -> *mut c_char;
+    fn lp_reveal_in_finder(path: *const c_char) -> *mut c_char;
+}
+
+/// Takes ownership of a C string allocated by Swift, copies it into Rust, and frees it via `lp_free_string`.
+///
+/// # Safety
+/// `ptr` must either be null or point to a valid, NUL-terminated C string allocated by
+/// Swift's `strdup` that can be freed with `lp_free_string` and is not aliased elsewhere.
+unsafe fn consume_c_json<T: for<'de> Deserialize<'de>>(ptr: *mut c_char) -> Result<T, BridgeError> {
+    if ptr.is_null() {
+        return Err(BridgeError::NullResponse);
+    }
+    // SAFETY: Caller guarantees `ptr` is non-null, NUL-terminated, and uniquely owned until freed below.
+    let raw = unsafe { CStr::from_ptr(ptr) }
+        .to_str()
+        .map_err(|_| BridgeError::InvalidUtf8)
+        .map(|s| s.to_owned());
+    // SAFETY: `ptr` was allocated in the Swift bridge via `strdup` and is freed exactly once here.
+    unsafe { lp_free_string(ptr) };
+
+    let json_str = raw?;
+    let env: BridgeEnvelope<T> = serde_json::from_str(&json_str)?;
+    if env.ok {
+        env.data.ok_or_else(|| BridgeError::Native("Missing data payload".into()))
+    } else {
+        Err(BridgeError::Native(
+            env.error.unwrap_or_else(|| "Unknown native error".into()),
+        ))
+    }
+}
+
+pub fn probe_video(path: &str) -> Result<VideoMetadata, BridgeError> {
+    let c_path = CString::new(path).map_err(|_| BridgeError::InvalidString)?;
+    // SAFETY: c_path is a valid NUL-terminated string; returned pointer is owned and freed by consume_c_json.
+    unsafe { consume_c_json(lp_probe_video(c_path.as_ptr())) }
+}
+
+pub fn extract_frame_preview(
+    path: &str,
+    time_sec: f64,
+    max_width: u32,
+) -> Result<FramePreview, BridgeError> {
+    let c_path = CString::new(path).map_err(|_| BridgeError::InvalidString)?;
+    // SAFETY: c_path is valid for the duration of the FFI call.
+    unsafe { consume_c_json(lp_extract_frame_data_url(c_path.as_ptr(), time_sec, max_width)) }
+}
+
+pub fn convert_video_to_live_photo(
+    video_path: &str,
+    output_dir: &str,
+    start_sec: f64,
+    duration_sec: f64,
+    keyframe_sec: f64,
+    lossless_passthrough: bool,
+) -> Result<ConversionResult, BridgeError> {
+    let c_video = CString::new(video_path).map_err(|_| BridgeError::InvalidString)?;
+    let c_out = CString::new(output_dir).map_err(|_| BridgeError::InvalidString)?;
+    // SAFETY: both C strings remain alive during the synchronous Swift call.
+    unsafe {
+        consume_c_json(lp_convert_video_to_live_photo(
+            c_video.as_ptr(),
+            c_out.as_ptr(),
+            start_sec,
+            duration_sec,
+            keyframe_sec,
+            lossless_passthrough,
+        ))
+    }
+}
+
+pub fn import_to_macos_photos(
+    image_path: &str,
+    video_path: &str,
+) -> Result<ImportOutcome, BridgeError> {
+    let c_img = CString::new(image_path).map_err(|_| BridgeError::InvalidString)?;
+    let c_vid = CString::new(video_path).map_err(|_| BridgeError::InvalidString)?;
+    // SAFETY: both C strings remain alive during the synchronous Swift call.
+    unsafe { consume_c_json(lp_import_to_macos_photos(c_img.as_ptr(), c_vid.as_ptr())) }
+}
+
+pub fn airdrop_live_photo(
+    image_path: &str,
+    video_path: &str,
+    pvt_path: &str,
+) -> Result<ImportOutcome, BridgeError> {
+    let c_img = CString::new(image_path).map_err(|_| BridgeError::InvalidString)?;
+    let c_vid = CString::new(video_path).map_err(|_| BridgeError::InvalidString)?;
+    let c_pvt = CString::new(pvt_path).map_err(|_| BridgeError::InvalidString)?;
+    // SAFETY: all C strings remain alive during the synchronous Swift call.
+    unsafe {
+        consume_c_json(lp_airdrop_live_photo(
+            c_img.as_ptr(),
+            c_vid.as_ptr(),
+            c_pvt.as_ptr(),
+        ))
+    }
+}
+
+pub fn reveal_in_finder(path: &str) -> Result<ImportOutcome, BridgeError> {
+    let c_path = CString::new(path).map_err(|_| BridgeError::InvalidString)?;
+    // SAFETY: c_path remains alive during the call.
+    unsafe { consume_c_json(lp_reveal_in_finder(c_path.as_ptr())) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reject_interior_nul_argument() {
+        let err = probe_video("/tmp/bad\0path.mov").unwrap_err();
+        assert!(matches!(err, BridgeError::InvalidString));
+    }
+
+    #[test]
+    fn consume_null_response_returns_error() {
+        // SAFETY: Passing a null pointer is explicitly permitted by `consume_c_json`.
+        let err = unsafe { consume_c_json::<VideoMetadata>(std::ptr::null_mut()) }.unwrap_err();
+        assert!(matches!(err, BridgeError::NullResponse));
+    }
+
+    #[test]
+    fn probe_missing_file_roundtrips_swift_ffi_error() {
+        let err = probe_video("/tmp/livephoto_nonexistent_test_file_12345.mov").unwrap_err();
+        assert!(matches!(err, BridgeError::Native(_)));
+    }
+}
