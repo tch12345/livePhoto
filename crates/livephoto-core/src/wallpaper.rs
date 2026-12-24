@@ -8,7 +8,7 @@ pub fn evaluate_wallpaper_readiness(
     duration_sec: f64,
     keyframe_sec: f64,
 ) -> WallpaperReadiness {
-    let mut checks = Vec::with_capacity(4);
+    let mut checks = Vec::with_capacity(5);
     let mut score: u8 = 100;
 
     // 1. Duration sweet spot: iOS Lock Screen Live Wallpaper works best at 1.5s - 3.0s
@@ -78,6 +78,16 @@ pub fn evaluate_wallpaper_readiness(
     };
     checks.push(kf_check);
 
+    // 5. The Lock Screen is portrait, so a landscape clip loses most of its width.
+    let is_portrait = meta.height >= meta.width;
+    if !is_portrait {
+        score = score.saturating_sub(10);
+    }
+    checks.push(WallpaperCheckItem {
+        id: "aspect".into(),
+        status: if is_portrait { CheckStatus::Pass } else { CheckStatus::Warn },
+    });
+
     let has_fail = checks.iter().any(|c| c.status == CheckStatus::Fail);
     let ready = !has_fail && score >= 70;
 
@@ -140,5 +150,28 @@ mod tests {
         };
         let report = evaluate_wallpaper_readiness(&meta, 0.0, 8.0, 4.0);
         assert!(!report.ready);
+    }
+
+    #[test]
+    fn landscape_clip_is_warned_about_but_still_usable() {
+        let meta = VideoMetadata {
+            path: "/tmp/wide.mp4".into(),
+            file_name: "wide.mp4".into(),
+            file_size_bytes: 2_700_000,
+            duration_sec: 5.7,
+            width: 1920,
+            height: 1080,
+            fps: 30.0,
+            codec: "h264".into(),
+            is_passthrough_compatible: true,
+            is_hdr: false,
+            rotation_degrees: 0,
+            has_audio: true,
+        };
+        let report = evaluate_wallpaper_readiness(&meta, 0.0, 2.5, 1.8);
+        let aspect = report.checks.iter().find(|c| c.id == "aspect").unwrap();
+        assert_eq!(aspect.status, CheckStatus::Warn);
+        assert!(report.ready);
+        assert_eq!(report.score, 90);
     }
 }

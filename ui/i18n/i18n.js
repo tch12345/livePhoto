@@ -134,6 +134,7 @@
       duration: Number(clip.durationSec).toFixed(2),
       fps: Number(metadata.fps).toFixed(1),
       codec: String(metadata.codec).toUpperCase(),
+      size: `${metadata.width}×${metadata.height}`,
       offset: (clip.keyframeSec - clip.startSec).toFixed(2),
     };
     const checks = readiness.checks.map((check) => {

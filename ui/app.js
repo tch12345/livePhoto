@@ -106,8 +106,9 @@
       { id: 'codec', status: metadata.is_passthrough_compatible ? 'pass' : 'warn' },
       { id: 'fps', status: metadata.fps >= 24 ? 'pass' : 'warn' },
       { id: 'keyframe', status: offset >= 0 && offset <= durationSec ? 'pass' : 'fail' },
+      { id: 'aspect', status: metadata.height >= metadata.width ? 'pass' : 'warn' },
     ];
-    const penalty = { duration: duration === 'warn' ? 15 : 40, codec: 10, fps: 25, keyframe: 35 };
+    const penalty = { duration: duration === 'warn' ? 15 : 40, codec: 10, fps: 25, keyframe: 35, aspect: 10 };
     const score = checks.reduce((sum, c) => (c.status === 'pass' ? sum : sum - penalty[c.id]), 100);
     const recommended = Math.min(2.5, Math.max(0.5, metadata.duration_sec));
     return {
@@ -954,6 +955,7 @@
 
       renderResult();
       dom.deliverySection.hidden = false;
+      dom.deliverySection.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 
       showToast(t('toast.converted'), 'success');
       loadHistory();
@@ -1388,6 +1390,7 @@
 
   /** Redraws everything this file writes itself; I18n.apply() handles the static page text. */
   function renderAll() {
+    dom.languageSelect.value = I18n.language;
     dom.viewTitle.textContent = t(`view.${state.view}`);
     updateLockScreenClock();
     renderSourceSpecs();

@@ -746,7 +746,7 @@ button {
   display: flex;
   align-items: center;
   justify-content: center;
-  color: var(--gold);
+  color: var(--accent);
   background: var(--bg-elevated);
   box-shadow: var(--shadow-card);
   margin-bottom: 18px;
@@ -1296,6 +1296,15 @@ button {
 .inspector-section {
   padding: 14px 16px;
   border-bottom: 0.5px solid var(--border);
+}
+
+/* Always reachable, however long the check list above it gets. */
+.inspector-cta-section {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  background: var(--bg-secondary);
+  border-top: 0.5px solid var(--border);
 }
 
 .inspector-section:last-child {
@@ -1947,12 +1956,14 @@ button {
 /* Toast Notifications */
 .toast-container {
   position: fixed;
-  right: 18px;
-  bottom: 18px;
+  /* Top centre, clear of the Create button and the timeline. */
+  top: 62px;
+  left: 50%;
+  transform: translateX(-50%);
   z-index: 80;
   display: flex;
   flex-direction: column;
-  align-items: flex-end;
+  align-items: center;
   gap: 8px;
   pointer-events: none;
 }
