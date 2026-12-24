@@ -1,278 +1,130 @@
-#!/usr/bin/env swift
-import CoreGraphics
-import Foundation
-import ImageIO
+// Draws the LivePhoto Studio icon: video frames sliding into one finished portrait photo.
+// Usage: swift generate-icon.swift <output folder>
+// Writes icon.png, 32x32.png, 128x128.png, 128x128@2x.png and icon.icns, the names Tauri expects.
+import AppKit
+import SwiftUI
 import UniformTypeIdentifiers
 
-// Generates a crisp macOS squircle app icon for LivePhoto Studio using pure CoreGraphics + ImageIO:
-// Deep obsidian-slate glass squircle with luminous amber-gold Apple Live Photo concentric rings.
+guard CommandLine.arguments.count == 2 else { fatalError("usage: generate-icon.swift <output folder>") }
+let out = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
+let srgb = CGColorSpace(name: CGColorSpace.sRGB)!
 
-let fileManager = FileManager.default
-let scriptURL = URL(fileURLWithPath: CommandLine.arguments[0]).standardizedFileURL
-let repoRoot = scriptURL.deletingLastPathComponent().deletingLastPathComponent()
-let iconsDir = repoRoot.appendingPathComponent("src-tauri/icons", isDirectory: true)
-let iconsetDir = iconsDir.appendingPathComponent("AppIcon.iconset", isDirectory: true)
-
-try fileManager.createDirectory(at: iconsDir, withIntermediateDirectories: true)
-if fileManager.fileExists(atPath: iconsetDir.path) {
-    try fileManager.removeItem(at: iconsetDir)
+func color(_ hex: UInt32, _ alpha: CGFloat = 1) -> CGColor {
+    CGColor(colorSpace: srgb, components: [
+        CGFloat(hex >> 16 & 255) / 255, CGFloat(hex >> 8 & 255) / 255, CGFloat(hex & 255) / 255, alpha,
+    ])!
 }
-try fileManager.createDirectory(at: iconsetDir, withIntermediateDirectories: true)
 
-func renderIconImage(size: Int) throws -> CGImage {
-    let dim = CGFloat(size)
-    let colorSpace = CGColorSpaceCreateDeviceRGB()
-    let bitmapInfo = CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue)
+func rounded(_ rect: CGRect, _ radius: CGFloat) -> CGPath {
+    RoundedRectangle(cornerRadius: radius, style: .continuous).path(in: rect).cgPath
+}
 
-    guard let ctx = CGContext(
-        data: nil,
-        width: size,
-        height: size,
-        bitsPerComponent: 8,
-        bytesPerRow: 0,
-        space: colorSpace,
-        bitmapInfo: bitmapInfo.rawValue
-    ) else {
-        throw NSError(domain: "IconGen", code: 1, userInfo: [NSLocalizedDescriptionKey: "Failed to create CGContext"])
+func fill(_ ctx: CGContext, _ path: CGPath, top: CGColor, bottom: CGColor) {
+    let box = path.boundingBox
+    ctx.saveGState()
+    ctx.addPath(path)
+    ctx.clip()
+    let gradient = CGGradient(colorsSpace: srgb, colors: [top, bottom] as CFArray, locations: [0, 1])!
+    ctx.drawLinearGradient(gradient, start: CGPoint(x: box.midX, y: box.minY),
+                           end: CGPoint(x: box.midX, y: box.maxY), options: [])
+    ctx.restoreGState()
+}
+
+/// All coordinates are on a 1024 grid with the origin at the top left.
+func render(_ pixels: Int) -> CGImage {
+    let ctx = CGContext(data: nil, width: pixels, height: pixels, bitsPerComponent: 8, bytesPerRow: 0,
+                        space: srgb, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+    let scale = CGFloat(pixels) / 1024
+    ctx.translateBy(x: 0, y: CGFloat(pixels))
+    ctx.scaleBy(x: scale, y: -scale)
+    let small = pixels <= 32
+
+    // Base plate, on Apple's 824-point macOS icon grid.
+    let plate = rounded(CGRect(x: 100, y: 100, width: 824, height: 824), 186)
+    ctx.saveGState()
+    ctx.setShadow(offset: CGSize(width: 0, height: -10 * scale), blur: 22 * scale, color: color(0x000000, 0.28))
+    ctx.addPath(plate)
+    ctx.setFillColor(color(0x007AFF))
+    ctx.fillPath()
+    ctx.restoreGState()
+    fill(ctx, plate, top: color(0x47B0FF), bottom: color(0x0059DB))
+    ctx.addPath(plate)
+    ctx.clip()
+
+    // Earlier video frames, fading out to the left. Tiny sizes keep only one.
+    let photo = small ? CGRect(x: 400, y: 212, width: 400, height: 600)
+                      : CGRect(x: 430, y: 232, width: 372, height: 560)
+    let radius: CGFloat = 74
+    let trail: [(shift: CGFloat, inset: CGFloat, tint: UInt32)] =
+        small ? [(-170, 60, 0x9CCEFF)] : [(-208, 84, 0x5CABFA), (-108, 42, 0x9CCEFF)]
+    for frame in trail {
+        let rect = photo.offsetBy(dx: frame.shift, dy: 0).insetBy(dx: frame.inset / 3, dy: frame.inset)
+        ctx.addPath(rounded(rect, radius - frame.inset / 4))
+        ctx.setFillColor(color(frame.tint))
+        ctx.fillPath()
     }
 
-    ctx.setAllowsAntialiasing(true)
-    ctx.setShouldAntialias(true)
-    ctx.interpolationQuality = .high
-
-    // Standard macOS squircle inset (~9.8% margin for Big Sur / Sonoma / Sequoia grid)
-    let inset = dim * 0.09765625
-    let cardRect = CGRect(x: inset, y: inset, width: dim - inset * 2, height: dim - inset * 2)
-    let cornerRadius = cardRect.width * 0.225
-    let cardPath = CGPath(roundedRect: cardRect, cornerWidth: cornerRadius, cornerHeight: cornerRadius, transform: nil)
-
-    // Soft ambient shadow beneath squircle
+    // The finished photo.
     ctx.saveGState()
-    ctx.setShadow(
-        offset: CGSize(width: 0, height: -dim * 0.018),
-        blur: dim * 0.042,
-        color: CGColor(colorSpace: colorSpace, components: [0.0, 0.0, 0.0, 0.42])!
-    )
-    ctx.addPath(cardPath)
-    ctx.setFillColor(CGColor(colorSpace: colorSpace, components: [0.07, 0.08, 0.12, 1.0])!)
+    ctx.setShadow(offset: CGSize(width: 0, height: -14 * scale), blur: 44 * scale, color: color(0x002A6B, 0.45))
+    ctx.addPath(rounded(photo, radius))
+    ctx.setFillColor(color(0xFFFFFF))
     ctx.fillPath()
     ctx.restoreGState()
 
-    // Clip to squircle for layered glass background
+    let border: CGFloat = small ? 0 : 22
+    let scene = photo.insetBy(dx: border, dy: border)
+    let scenePath = rounded(scene, radius - border)
+    fill(ctx, scenePath, top: color(0xFFF6DC), bottom: color(0xFFE0A0))
     ctx.saveGState()
-    ctx.addPath(cardPath)
+    ctx.addPath(scenePath)
     ctx.clip()
 
-    // Deep slate-obsidian vertical gradient
-    let bgColors = [
-        CGColor(colorSpace: colorSpace, components: [0.13, 0.15, 0.22, 1.0])!,
-        CGColor(colorSpace: colorSpace, components: [0.08, 0.09, 0.14, 1.0])!,
-        CGColor(colorSpace: colorSpace, components: [0.05, 0.06, 0.09, 1.0])!,
-    ] as CFArray
-    if let bgGrad = CGGradient(colorsSpace: colorSpace, colors: bgColors, locations: [0.0, 0.55, 1.0]) {
-        ctx.drawLinearGradient(
-            bgGrad,
-            start: CGPoint(x: dim * 0.5, y: cardRect.maxY),
-            end: CGPoint(x: dim * 0.5, y: cardRect.minY),
-            options: []
-        )
+    let sun: CGFloat = small ? 190 : 146
+    let sunRect = CGRect(x: scene.midX - sun / 2, y: scene.minY + scene.height * 0.2, width: sun, height: sun)
+    fill(ctx, CGPath(ellipseIn: sunRect, transform: nil), top: color(0xFFCC00), bottom: color(0xFF9F0A))
+
+    func hill(_ left: CGFloat, _ c1: CGFloat, _ c2: CGFloat, _ right: CGFloat, _ top: UInt32, _ bottom: UInt32) {
+        let y = { (f: CGFloat) in scene.minY + scene.height * f }
+        let path = CGMutablePath()
+        path.move(to: CGPoint(x: scene.minX, y: y(left)))
+        path.addCurve(to: CGPoint(x: scene.maxX, y: y(right)),
+                      control1: CGPoint(x: scene.minX + scene.width * 0.35, y: y(c1)),
+                      control2: CGPoint(x: scene.minX + scene.width * 0.65, y: y(c2)))
+        path.addLine(to: CGPoint(x: scene.maxX, y: scene.maxY))
+        path.addLine(to: CGPoint(x: scene.minX, y: scene.maxY))
+        path.closeSubpath()
+        fill(ctx, path, top: color(top), bottom: color(bottom))
     }
-
-    // Warm golden ambient radial glow behind concentric rings
-    let center = CGPoint(x: dim * 0.5, y: dim * 0.5)
-    let glowColors = [
-        CGColor(colorSpace: colorSpace, components: [1.0, 0.72, 0.18, 0.28])!,
-        CGColor(colorSpace: colorSpace, components: [0.96, 0.58, 0.12, 0.08])!,
-        CGColor(colorSpace: colorSpace, components: [0.96, 0.58, 0.12, 0.0])!,
-    ] as CFArray
-    if let glowGrad = CGGradient(colorsSpace: colorSpace, colors: glowColors, locations: [0.0, 0.48, 1.0]) {
-        ctx.drawRadialGradient(
-            glowGrad,
-            startCenter: center,
-            startRadius: 0,
-            endCenter: center,
-            endRadius: cardRect.width * 0.52,
-            options: []
-        )
-    }
-
-    // Subtle top liquid-glass specular sheen
-    let sheenRect = CGRect(
-        x: cardRect.minX - cardRect.width * 0.1,
-        y: cardRect.midY + cardRect.height * 0.04,
-        width: cardRect.width * 1.2,
-        height: cardRect.height * 0.6
-    )
-    let sheenColors = [
-        CGColor(colorSpace: colorSpace, components: [1.0, 1.0, 1.0, 0.11])!,
-        CGColor(colorSpace: colorSpace, components: [1.0, 1.0, 1.0, 0.0])!,
-    ] as CFArray
-    if let sheenGrad = CGGradient(colorsSpace: colorSpace, colors: sheenColors, locations: [0.0, 1.0]) {
-        ctx.saveGState()
-        ctx.addEllipse(in: sheenRect)
-        ctx.clip()
-        ctx.drawLinearGradient(
-            sheenGrad,
-            start: CGPoint(x: dim * 0.5, y: cardRect.maxY),
-            end: CGPoint(x: dim * 0.5, y: cardRect.midY),
-            options: []
-        )
-        ctx.restoreGState()
-    }
-
-    // Apple Live Photo concentric rings motif in luminous amber-gold
-    let goldBright = CGColor(colorSpace: colorSpace, components: [1.0, 0.85, 0.38, 1.0])!
-    let goldCore = CGColor(colorSpace: colorSpace, components: [0.98, 0.71, 0.16, 1.0])!
-    let goldDeep = CGColor(colorSpace: colorSpace, components: [0.94, 0.54, 0.08, 1.0])!
-
-    func strokeWithGold(_ path: CGPath, lineWidth: CGFloat, alpha: CGFloat = 1.0) {
-        ctx.saveGState()
-        ctx.setAlpha(alpha)
-        ctx.setShadow(
-            offset: .zero,
-            blur: dim * 0.018,
-            color: CGColor(colorSpace: colorSpace, components: [1.0, 0.72, 0.18, 0.45])!
-        )
-        ctx.addPath(path)
-        ctx.setLineWidth(lineWidth)
-        ctx.setLineCap(.round)
-        ctx.replacePathWithStrokedPath()
-        ctx.clip()
-        let ringColors = [goldBright, goldCore, goldDeep] as CFArray
-        if let grad = CGGradient(colorsSpace: colorSpace, colors: ringColors, locations: [0.0, 0.52, 1.0]) {
-            ctx.drawLinearGradient(
-                grad,
-                start: CGPoint(x: dim * 0.3, y: dim * 0.8),
-                end: CGPoint(x: dim * 0.7, y: dim * 0.2),
-                options: []
-            )
-        }
-        ctx.restoreGState()
-    }
-
-    // 1. Outer dashed ring (24 crisp rounded dashes)
-    let outerRadius = cardRect.width * 0.335
-    let outerLineWidth = max(1.0, cardRect.width * 0.030)
-    let dashCount = 24
-    let step = (2.0 * CGFloat.pi) / CGFloat(dashCount)
-    let dashArc = step * 0.44
-    let cleanOuterPath = CGMutablePath()
-    for i in 0..<dashCount {
-        let startAngle = CGFloat(i) * step - dashArc * 0.5
-        let endAngle = startAngle + dashArc
-        let sub = CGMutablePath()
-        sub.addArc(center: center, radius: outerRadius, startAngle: startAngle, endAngle: endAngle, clockwise: false)
-        cleanOuterPath.addPath(sub)
-    }
-    strokeWithGold(cleanOuterPath, lineWidth: outerLineWidth, alpha: 0.92)
-
-    // 2. Middle solid ring
-    let midRadius = cardRect.width * 0.228
-    let midLineWidth = max(1.2, cardRect.width * 0.036)
-    let midPath = CGMutablePath()
-    midPath.addEllipse(in: CGRect(x: center.x - midRadius, y: center.y - midRadius, width: midRadius * 2, height: midRadius * 2))
-    strokeWithGold(midPath, lineWidth: midLineWidth, alpha: 1.0)
-
-    // 3. Inner solid ring
-    let innerRadius = cardRect.width * 0.132
-    let innerLineWidth = max(1.0, cardRect.width * 0.028)
-    let innerPath = CGMutablePath()
-    innerPath.addEllipse(in: CGRect(x: center.x - innerRadius, y: center.y - innerRadius, width: innerRadius * 2, height: innerRadius * 2))
-    strokeWithGold(innerPath, lineWidth: innerLineWidth, alpha: 0.95)
-
-    // 4. Center radiant core
-    let dotRadius = cardRect.width * 0.056
-    let dotRect = CGRect(x: center.x - dotRadius, y: center.y - dotRadius, width: dotRadius * 2, height: dotRadius * 2)
-    ctx.saveGState()
-    ctx.setShadow(
-        offset: .zero,
-        blur: dim * 0.022,
-        color: CGColor(colorSpace: colorSpace, components: [1.0, 0.80, 0.25, 0.65])!
-    )
-    ctx.addEllipse(in: dotRect)
-    ctx.clip()
-    let dotColors = [
-        CGColor(colorSpace: colorSpace, components: [1.0, 0.95, 0.72, 1.0])!,
-        goldBright,
-        goldCore,
-    ] as CFArray
-    if let dotGrad = CGGradient(colorsSpace: colorSpace, colors: dotColors, locations: [0.0, 0.45, 1.0]) {
-        ctx.drawRadialGradient(
-            dotGrad,
-            startCenter: CGPoint(x: center.x - dotRadius * 0.2, y: center.y + dotRadius * 0.2),
-            startRadius: 0,
-            endCenter: center,
-            endRadius: dotRadius,
-            options: []
-        )
-    }
+    if !small { hill(0.70, 0.52, 0.56, 0.62, 0x7CC4FF, 0x4AA3FF) }
+    hill(0.66, 0.66, 0.86, 0.74, 0x1E8BFF, 0x0059DB)
     ctx.restoreGState()
-
-    // Hairline glass border around squircle
-    ctx.restoreGState()
-    ctx.saveGState()
-    ctx.addPath(cardPath)
-    ctx.setStrokeColor(CGColor(colorSpace: colorSpace, components: [1.0, 1.0, 1.0, 0.16])!)
-    ctx.setLineWidth(max(1.0, dim * 0.0025))
-    ctx.strokePath()
-    ctx.restoreGState()
-
-    guard let cgImage = ctx.makeImage() else {
-        throw NSError(domain: "IconGen", code: 2, userInfo: [NSLocalizedDescriptionKey: "Failed to snapshot CGImage"])
-    }
-    return cgImage
+    return ctx.makeImage()!
 }
 
-func writePNG(_ image: CGImage, to url: URL) throws {
-    guard let dest = CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil) else {
-        throw NSError(domain: "IconGen", code: 3, userInfo: [NSLocalizedDescriptionKey: "Failed to create PNG destination"])
-    }
+func write(_ image: CGImage, _ url: URL) {
+    let dest = CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil)!
     CGImageDestinationAddImage(dest, image, nil)
-    if !CGImageDestinationFinalize(dest) {
-        throw NSError(domain: "IconGen", code: 4, userInfo: [NSLocalizedDescriptionKey: "Failed to finalize PNG"])
-    }
+    guard CGImageDestinationFinalize(dest) else { fatalError("could not write \(url.path)") }
 }
 
-let iconsetEntries: [(String, Int)] = [
-    ("icon_16x16.png", 16),
-    ("icon_16x16@2x.png", 32),
-    ("icon_32x32.png", 32),
-    ("icon_32x32@2x.png", 64),
-    ("icon_128x128.png", 128),
-    ("icon_128x128@2x.png", 256),
-    ("icon_256x256.png", 256),
-    ("icon_256x256@2x.png", 512),
-    ("icon_512x512.png", 512),
-    ("icon_512x512@2x.png", 1024),
-]
+let files = FileManager.default
+let iconset = files.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).iconset")
+try files.createDirectory(at: out, withIntermediateDirectories: true)
+try files.createDirectory(at: iconset, withIntermediateDirectories: true)
+defer { try? files.removeItem(at: iconset) }
 
-var renderedBySize: [Int: CGImage] = [:]
-for px in Set(iconsetEntries.map { $0.1 }) {
-    renderedBySize[px] = try renderIconImage(size: px)
+for points in [16, 32, 128, 256, 512] {
+    write(render(points), iconset.appendingPathComponent("icon_\(points)x\(points).png"))
+    write(render(points * 2), iconset.appendingPathComponent("icon_\(points)x\(points)@2x.png"))
 }
-
-for (name, px) in iconsetEntries {
-    try writePNG(renderedBySize[px]!, to: iconsetDir.appendingPathComponent(name))
+for (name, pixels) in [("icon.png", 1024), ("32x32.png", 32), ("128x128.png", 128), ("128x128@2x.png", 256)] {
+    write(render(pixels), out.appendingPathComponent(name))
 }
-
-// Emit Tauri icons
-try writePNG(renderedBySize[1024]!, to: iconsDir.appendingPathComponent("icon.png"))
-try writePNG(renderedBySize[32]!, to: iconsDir.appendingPathComponent("32x32.png"))
-try writePNG(renderedBySize[128]!, to: iconsDir.appendingPathComponent("128x128.png"))
-try writePNG(renderedBySize[256]!, to: iconsDir.appendingPathComponent("128x128@2x.png"))
-
-// Pack .iconset into .icns via macOS iconutil
-let icnsURL = iconsDir.appendingPathComponent("icon.icns")
-let proc = Process()
-proc.executableURL = URL(fileURLWithPath: "/usr/bin/iconutil")
-proc.arguments = ["-c", "icns", iconsetDir.path, "-o", icnsURL.path]
-try proc.run()
-proc.waitUntilExit()
-
-if proc.terminationStatus != 0 {
-    fputs("iconutil failed with status \(proc.terminationStatus)\n", stderr)
-    exit(proc.terminationStatus)
-}
-
-try fileManager.removeItem(at: iconsetDir)
-print("Generated LivePhoto Studio icons at \(iconsDir.path)")
+let iconutil = Process()
+iconutil.executableURL = URL(fileURLWithPath: "/usr/bin/iconutil")
+iconutil.arguments = ["-c", "icns", iconset.path, "-o", out.appendingPathComponent("icon.icns").path]
+try iconutil.run()
+iconutil.waitUntilExit()
+guard iconutil.terminationStatus == 0 else { fatalError("iconutil failed") }
+print("wrote icons to \(out.path)")

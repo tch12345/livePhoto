@@ -20,7 +20,7 @@ done
 echo "==> [1/5] Ensuring macOS app icons exist..."
 if [[ ! -f "$REPO_ROOT/src-tauri/icons/icon.icns" || ! -f "$REPO_ROOT/src-tauri/icons/icon.png" ]]; then
   mkdir -p /tmp/swift-module-cache
-  swift -module-cache-path /tmp/swift-module-cache "$REPO_ROOT/packaging/generate-icon.swift"
+  swift -module-cache-path /tmp/swift-module-cache "$REPO_ROOT/packaging/generate-icon.swift" "$REPO_ROOT/src-tauri/icons"
 fi
 
 echo "==> [2/5] Building release binary (${BINARY_NAME})..."

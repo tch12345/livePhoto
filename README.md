@@ -1,4 +1,4 @@
-<p align="center"><img src="design/icon/output/128x128@2x.png" width="128" alt="LivePhoto Studio"></p>
+<p align="center"><img src="src-tauri/icons/128x128@2x.png" width="128" alt="LivePhoto Studio"></p>
 
 # LivePhoto Studio (macOS)
 
