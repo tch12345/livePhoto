@@ -1007,7 +1007,7 @@
       state.history = Array.isArray(records) ? records : [];
       renderHistory();
     } catch (err) {
-      console.warn('get_history failed:', err);
+      showToast(`读取历史记录失败：${err}`, 'error');
     }
   }
 
