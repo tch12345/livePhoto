@@ -73,6 +73,15 @@
           </svg>
           <select id="language-select" data-i18n-aria-label="nav.language"></select>
         </label>
+        <button class="shortcuts-trigger" id="btn-settings" type="button">
+          <svg width="14" height="14" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+            <path d="M3 6H9M15 6H17M3 14H5M11 14H17" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+            <circle cx="12" cy="6" r="2.4" stroke="currentColor" stroke-width="1.5" />
+            <circle cx="8" cy="14" r="2.4" stroke="currentColor" stroke-width="1.5" />
+          </svg>
+          <span data-i18n="settings.title"></span>
+          <kbd class="kbd">⌘,</kbd>
+        </button>
         <button class="shortcuts-trigger" id="btn-shortcuts-popover" type="button" data-i18n-title="shortcuts.view">
           <svg width="14" height="14" viewBox="0 0 20 20" fill="none" aria-hidden="true">
             <rect x="2" y="4.5" width="16" height="11" rx="2" stroke="currentColor" stroke-width="1.5" />
@@ -613,10 +622,52 @@
           <kbd class="kbd">⌘R</kbd>
         </div>
         <div class="shortcut-row">
+          <span data-i18n="settings.title"></span>
+          <kbd class="kbd">⌘,</kbd>
+        </div>
+        <div class="shortcut-row">
           <span data-i18n="shortcuts.toggle"></span>
           <kbd class="kbd">⌘/</kbd>
         </div>
       </div>
+    </div>
+  </div>
+
+  <!-- Settings -->
+  <div class="popover-backdrop" id="settings-modal" hidden>
+    <div class="shortcuts-popover settings-sheet" role="dialog" aria-modal="true" data-i18n-aria-label="settings.title">
+      <div class="popover-header">
+        <h3 data-i18n="settings.title"></h3>
+        <button class="icon-close-btn" id="btn-close-settings" type="button" data-i18n-aria-label="settings.close">✕</button>
+      </div>
+      <section class="settings-section">
+        <h4 class="settings-heading" data-i18n="settings.exportFolder"></h4>
+        <p class="settings-hint" data-i18n="settings.exportHint"></p>
+        <div class="settings-path" id="settings-export-path"></div>
+        <div class="settings-actions">
+          <button class="btn-secondary" id="btn-choose-export" type="button" data-i18n="settings.chooseFolder"></button>
+          <button class="btn-secondary" id="btn-open-export" type="button"></button>
+          <button class="btn-ghost" id="btn-reset-export" type="button" data-i18n="settings.resetFolder" hidden></button>
+        </div>
+      </section>
+      <section class="settings-section">
+        <div class="settings-row">
+          <h4 class="settings-heading" data-i18n="settings.cache"></h4>
+          <span class="settings-size mono" id="settings-cache-total"></span>
+        </div>
+        <p class="settings-hint" data-i18n="settings.cacheHint"></p>
+        <div class="settings-row settings-detail">
+          <span data-i18n="settings.cacheImports"></span>
+          <span class="mono" id="settings-cache-imports"></span>
+        </div>
+        <div class="settings-row settings-detail">
+          <span data-i18n="settings.cacheStaging"></span>
+          <span class="mono" id="settings-cache-staging"></span>
+        </div>
+        <div class="settings-actions">
+          <button class="btn-secondary" id="btn-clear-cache" type="button" data-i18n="settings.clearCache"></button>
+        </div>
+      </section>
     </div>
   </div>
 

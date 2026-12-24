@@ -1,16 +1,22 @@
-use std::sync::{Arc, Mutex};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, RwLock};
 
-use livephoto_core::{AppPaths, HistoryStore};
+use livephoto_core::{AppPaths, HistoryStore, SettingsStore};
 
 /// Shared application state managed by Tauri.
 ///
 /// Follows the macOS data-management rules:
 /// - Resolves standard macOS Application Support, Caches, and Pictures paths
 /// - Cleans up stale staging directories on startup
-/// - Wraps atomic `HistoryStore` behind an `Arc<Mutex<_>>` for safe concurrent access
+/// - Wraps the atomic stores behind an `Arc<Mutex<_>>` for safe concurrent access
 pub struct AppState {
     pub paths: AppPaths,
     pub history: Arc<Mutex<HistoryStore>>,
+    pub settings: Arc<Mutex<SettingsStore>>,
+    /// Held for reading by work that uses the cache, and for writing while it is cleared.
+    pub cache_use: Arc<RwLock<()>>,
+    /// The video in the Studio. Clearing the cache must not delete it.
+    pub open_video: Arc<Mutex<Option<PathBuf>>>,
 }
 
 impl AppState {
@@ -18,6 +24,13 @@ impl AppState {
         let paths = AppPaths::resolve().map_err(|e| format!("could not prepare the app folders: {e}"))?;
         paths.cleanup_stale_staging();
         let history = Arc::new(Mutex::new(HistoryStore::new(paths.history_file.clone())));
-        Ok(Self { paths, history })
+        let settings = Arc::new(Mutex::new(SettingsStore::new(paths.settings_file.clone())));
+        Ok(Self {
+            paths,
+            history,
+            settings,
+            cache_use: Arc::default(),
+            open_video: Arc::default(),
+        })
     }
 }

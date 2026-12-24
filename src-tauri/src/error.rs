@@ -49,6 +49,7 @@ impl From<StorageError> for CommandError {
     fn from(error: StorageError) -> Self {
         match error {
             StorageError::HistoryDamaged { backup } => Self::new("history_damaged", backup.display()),
+            StorageError::SettingsDamaged { backup } => Self::new("settings_damaged", backup.display()),
             other => Self::storage(other),
         }
     }

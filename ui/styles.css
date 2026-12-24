@@ -614,7 +614,12 @@ button {
   transition: background var(--duration-fast) var(--ease-out);
 }
 
-.btn-secondary:hover {
+.btn-secondary:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.btn-secondary:hover:not(:disabled) {
   background: var(--surface-hover);
 }
 
@@ -2029,6 +2034,72 @@ button {
   padding: 7px 6px;
   border-radius: 6px;
   font-size: 12.5px;
+}
+
+/* Settings */
+.settings-sheet {
+  width: min(460px, calc(100vw - 48px));
+  background: var(--bg-elevated);
+}
+
+
+.settings-section {
+  padding: 14px 16px 16px;
+}
+
+.settings-section + .settings-section {
+  border-top: 0.5px solid var(--border);
+}
+
+.settings-heading {
+  margin: 0;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.settings-hint {
+  margin: 3px 0 10px;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+}
+
+.settings-path {
+  padding: 7px 10px;
+  border-radius: 6px;
+  border: 0.5px solid var(--border);
+  background: var(--surface-hover);
+  font-size: 12px;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.settings-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.settings-size {
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.settings-detail {
+  padding: 3px 0;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.settings-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 10px;
 }
 
 /* Toast Notifications */

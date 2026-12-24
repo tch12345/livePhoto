@@ -134,6 +134,30 @@ pub struct HistoryRecord {
     pub files_missing: bool,
 }
 
+/// What the user chose in Settings.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppSettings {
+    pub schema_version: u32,
+    /// `None` means the standard folder in Pictures.
+    #[serde(default)]
+    pub export_dir: Option<String>,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self { schema_version: 1, export_dir: None }
+    }
+}
+
+/// Space used by temporary files. Exports and the user's own videos are never counted.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CacheSummary {
+    pub total_bytes: u64,
+    pub imports_bytes: u64,
+    pub staging_bytes: u64,
+    pub file_count: u64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ConnectedDevice {
     pub id: String,

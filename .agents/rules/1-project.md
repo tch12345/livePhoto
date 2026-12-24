@@ -38,7 +38,8 @@ native Mac feel in English and Simplified Chinese.
 Photos over USB. Never promise it or build a `/DCIM` copy.
 
 ## Fit and Motion (`ClipEdit`)
-Optional framing (zoom, position, background) and settling (slowing into the cover frame). macOS only.
+Optional framing (zoom, position, background) and settling (slowing into the cover frame).
+Windows does the same with FFmpeg (`edit_filter` in `crates/windows-bridge`). Change both together.
 - Without an edit the video is passed through untouched. With one it is encoded **once**: `WallpaperEdit.swift`
   renders 884×1920 HEVC, then the normal conversion copies that movie with passthrough.
 - `offset` is a share of the phone screen, positive is right and down. `zoom` 1 fills the screen.
@@ -61,7 +62,12 @@ Optional framing (zoom, position, background) and settling (slowing into the cov
 | -------------------------- | ---------------------------------------------------------------------- |
 | Exports                    | `~/Pictures/LivePhoto Studio/<name>_<date>_<time>/`                  |
 | History (newest 100)       | `~/Library/Application Support/com.livephotostudio.app/history.json` |
+| Settings                   | `~/Library/Application Support/com.livephotostudio.app/settings.json` |
+| Videos copied from iPhone  | `~/Library/Caches/com.livephotostudio.app/imports/`                  |
 | Staging, emptied at launch | `~/Library/Caches/com.livephotostudio.app/staging/`                  |
+
+The user can choose another export folder in Settings. If it is missing, exporting stops with an error instead of
+saving somewhere else. Work that uses the cache holds `AppState::cache_use`, so clearing it can never break a conversion.
 
 These are the user's real files. Do not delete or edit them while testing.
 

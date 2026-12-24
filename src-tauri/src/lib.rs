@@ -30,6 +30,11 @@ pub fn run() {
             commands::pull_iphone_video,
             commands::get_history,
             commands::delete_history_record,
+            commands::get_settings,
+            commands::pick_export_dir,
+            commands::reset_export_dir,
+            commands::get_cache_summary,
+            commands::clear_cache,
         ])
         .run(tauri::generate_context!())
         .expect("error while running LivePhoto Studio");

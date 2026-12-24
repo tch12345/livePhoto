@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use uuid::Uuid;
 
-use crate::models::HistoryRecord;
+use crate::models::{AppSettings, CacheSummary, HistoryRecord};
 
 const HISTORY_SCHEMA_VERSION: u32 = 1;
 const BUNDLE_ID: &str = "com.livephotostudio.app";
@@ -21,6 +21,69 @@ pub enum StorageError {
     Serde(#[from] serde_json::Error),
     #[error("history was damaged; the old file was kept at {}", backup.display())]
     HistoryDamaged { backup: PathBuf },
+    #[error("settings were damaged; the old file was kept at {}", backup.display())]
+    SettingsDamaged { backup: PathBuf },
+}
+
+/// Moves an unreadable JSON file out of the way so a later save cannot destroy it.
+fn set_damaged_file_aside(path: &Path) -> Result<PathBuf, StorageError> {
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    let stamp = chrono::Local::now().format("%Y%m%d_%H%M%S");
+    let backup = path.with_file_name(format!("{stem}.damaged-{stamp}-{}.json", Uuid::new_v4().simple()));
+    fs::rename(path, &backup)?;
+    Ok(backup)
+}
+
+/// Writes a temporary file, syncs it, then renames it, so a crash never leaves half a file.
+fn write_json_atomic(path: &Path, value: &impl Serialize) -> Result<(), StorageError> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let bytes = serde_json::to_vec_pretty(value)?;
+    let tmp_path = path.with_extension("json.tmp");
+    {
+        let mut file = fs::File::create(&tmp_path)?;
+        file.write_all(&bytes)?;
+        file.sync_all()?;
+    }
+    fs::rename(&tmp_path, path)?;
+    Ok(())
+}
+
+/// Adds up the files below `dir`. Links are not followed.
+fn measure_dir(dir: &Path) -> (u64, u64) {
+    let Ok(entries) = fs::read_dir(dir) else { return (0, 0) };
+    entries.flatten().fold((0, 0), |(bytes, files), entry| {
+        let (more_bytes, more_files) = match entry.metadata() {
+            Ok(meta) if meta.is_dir() => measure_dir(&entry.path()),
+            Ok(meta) => (meta.len(), 1),
+            Err(_) => (0, 0),
+        };
+        (bytes + more_bytes, files + more_files)
+    })
+}
+
+/// Deletes what is inside `dir`, except the entry that holds `keep`. Links are removed, not followed.
+fn empty_dir(dir: &Path, keep: Option<&Path>) -> Result<(), StorageError> {
+    let entries = match fs::read_dir(dir) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        other => other?,
+    };
+    let mut first_error = None;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if keep.is_some_and(|keep| keep.starts_with(&path)) {
+            continue;
+        }
+        let removed = match entry.file_type() {
+            Ok(kind) if kind.is_dir() => fs::remove_dir_all(&path),
+            _ => fs::remove_file(&path),
+        };
+        if let Err(error) = removed {
+            first_error.get_or_insert(error);
+        }
+    }
+    first_error.map_or(Ok(()), |error| Err(error.into()))
 }
 
 /// Standard macOS app directories following Apple File System Programming Guide.
@@ -31,6 +94,7 @@ pub struct AppPaths {
     pub staging_root: PathBuf,
     pub default_export_dir: PathBuf,
     pub history_file: PathBuf,
+    pub settings_file: PathBuf,
 }
 
 impl AppPaths {
@@ -67,6 +131,7 @@ impl AppPaths {
 
         let staging_root = cache_dir.join("staging");
         let history_file = app_support_dir.join("history.json");
+        let settings_file = app_support_dir.join("settings.json");
 
         for dir in [&app_support_dir, &cache_dir, &staging_root, &default_export_dir] {
             fs::create_dir_all(dir)?;
@@ -78,7 +143,33 @@ impl AppPaths {
             staging_root,
             default_export_dir,
             history_file,
+            settings_file,
         })
+    }
+
+    /// Videos copied from an iPhone.
+    pub fn imports_dir(&self) -> PathBuf {
+        self.cache_dir.join("imports")
+    }
+
+    pub fn measure_cache(&self) -> CacheSummary {
+        let (imports_bytes, imports) = measure_dir(&self.imports_dir());
+        let (staging_bytes, staging) = measure_dir(&self.staging_root);
+        CacheSummary {
+            total_bytes: imports_bytes + staging_bytes,
+            imports_bytes,
+            staging_bytes,
+            file_count: imports + staging,
+        }
+    }
+
+    /// Deletes temporary files only. `open_video` is kept, because the user may be editing an iPhone copy.
+    /// Nothing may be converting or importing while this runs.
+    pub fn clear_cache(&self, open_video: Option<&Path>) -> Result<CacheSummary, StorageError> {
+        let imports = empty_dir(&self.imports_dir(), open_video);
+        empty_dir(&self.staging_root, None)?;
+        imports?;
+        Ok(self.measure_cache())
     }
 
     /// Creates an isolated staging directory for atomic Live Photo generation.
@@ -143,22 +234,12 @@ impl HistoryStore {
         }
         let raw = fs::read_to_string(&self.path)?;
         let Ok(mut parsed) = serde_json::from_str::<HistoryFile>(&raw) else {
-            return Err(self.set_damaged_file_aside()?);
+            return Err(StorageError::HistoryDamaged { backup: set_damaged_file_aside(&self.path)? });
         };
         for rec in &mut parsed.records {
             rec.files_missing = !Path::new(&rec.image_path).exists() || !Path::new(&rec.video_path).exists();
         }
         Ok(parsed.records)
-    }
-
-    /// Moves an unreadable history file out of the way so a later save cannot destroy it.
-    fn set_damaged_file_aside(&self) -> Result<StorageError, StorageError> {
-        let stamp = chrono::Local::now().format("%Y%m%d_%H%M%S");
-        let backup = self
-            .path
-            .with_file_name(format!("history.damaged-{stamp}-{}.json", Uuid::new_v4().simple()));
-        fs::rename(&self.path, &backup)?;
-        Ok(StorageError::HistoryDamaged { backup })
     }
 
     /// Like `load`, but starts a new list once a damaged file is safely set aside.
@@ -197,22 +278,45 @@ impl HistoryStore {
     }
 
     fn save_atomic(&self, records: &[HistoryRecord]) -> Result<(), StorageError> {
-        if let Some(parent) = self.path.parent() {
-            fs::create_dir_all(parent)?;
-        }
         let payload = HistoryFile {
             schema_version: HISTORY_SCHEMA_VERSION,
             records: records.to_vec(),
         };
-        let bytes = serde_json::to_vec_pretty(&payload)?;
-        let tmp_path = self.path.with_extension("json.tmp");
-        {
-            let mut file = fs::File::create(&tmp_path)?;
-            file.write_all(&bytes)?;
-            file.sync_all()?;
+        write_json_atomic(&self.path, &payload)
+    }
+}
+
+/// Atomic JSON store for `AppSettings`.
+#[derive(Debug, Clone)]
+pub struct SettingsStore {
+    path: PathBuf,
+}
+
+impl SettingsStore {
+    pub fn new(path: PathBuf) -> Self {
+        Self { path }
+    }
+
+    /// A damaged file is set aside and reported once; after that the standard settings apply.
+    pub fn load(&self) -> Result<AppSettings, StorageError> {
+        let raw = match fs::read(&self.path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(AppSettings::default()),
+            other => other?,
+        };
+        match serde_json::from_slice(&raw) {
+            Ok(settings) => Ok(settings),
+            Err(_) => Err(StorageError::SettingsDamaged { backup: set_damaged_file_aside(&self.path)? }),
         }
-        fs::rename(&tmp_path, &self.path)?;
-        Ok(())
+    }
+
+    pub fn set_export_dir(&self, export_dir: Option<String>) -> Result<AppSettings, StorageError> {
+        let mut settings = match self.load() {
+            Err(StorageError::SettingsDamaged { .. }) => AppSettings::default(),
+            other => other?,
+        };
+        settings.export_dir = export_dir;
+        write_json_atomic(&self.path, &settings)?;
+        Ok(settings)
     }
 }
 
@@ -279,5 +383,73 @@ mod tests {
         fs::remove_dir_all(dir).unwrap();
         assert!(matches!(first, Err(StorageError::HistoryDamaged { .. })));
         assert!(second.unwrap().is_empty());
+    }
+
+    #[test]
+    fn settings_survive_a_restart_and_can_be_reset() {
+        let dir = std::env::temp_dir().join(format!("lp-settings-{}", Uuid::new_v4()));
+        let store = SettingsStore::new(dir.join("settings.json"));
+        assert_eq!(store.load().unwrap(), AppSettings::default());
+        store.set_export_dir(Some("/Volumes/照片".into())).unwrap();
+        let reopened = SettingsStore::new(dir.join("settings.json")).load().unwrap();
+        let reset = store.set_export_dir(None).unwrap();
+        fs::remove_dir_all(dir).unwrap();
+        assert_eq!(reopened.export_dir.as_deref(), Some("/Volumes/照片"));
+        assert_eq!(reset, AppSettings::default());
+    }
+
+    #[test]
+    fn damaged_settings_are_kept_and_reported_once() {
+        let dir = std::env::temp_dir().join(format!("lp-settings-{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("settings.json"), "{ damaged").unwrap();
+        let store = SettingsStore::new(dir.join("settings.json"));
+        let first = store.load();
+        let second = store.load();
+        let Err(StorageError::SettingsDamaged { backup }) = first else { panic!("not reported: {first:?}") };
+        let kept = fs::read_to_string(&backup).unwrap();
+        fs::remove_dir_all(dir).unwrap();
+        assert!(backup.file_name().unwrap().to_string_lossy().starts_with("settings.damaged-"));
+        assert_eq!(kept, "{ damaged");
+        assert_eq!(second.unwrap(), AppSettings::default());
+    }
+
+    #[test]
+    fn clearing_the_cache_leaves_exports_and_the_open_video_alone() {
+        let dir = std::env::temp_dir().join(format!("lp-cache-{}", Uuid::new_v4()));
+        let paths = AppPaths {
+            app_support_dir: dir.join("support"),
+            cache_dir: dir.join("cache"),
+            staging_root: dir.join("cache/staging"),
+            default_export_dir: dir.join("exports"),
+            history_file: dir.join("support/history.json"),
+            settings_file: dir.join("support/settings.json"),
+        };
+        assert_eq!(paths.measure_cache(), CacheSummary::default());
+        let write = |path: &str, size: usize| {
+            let path = dir.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, vec![0u8; size]).unwrap();
+            path
+        };
+        let open = write("cache/imports/a/open.mov", 100);
+        let closed = write("cache/imports/b/closed.mov", 20);
+        let staged = write("cache/staging/c/half.mov", 3);
+        let untouched = [write("exports/x/x.heic", 7), write("support/history.json", 7), write("cache/other", 7)];
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(dir.join("exports"), dir.join("cache/imports/link")).unwrap();
+
+        let before = paths.measure_cache();
+        let after = paths.clear_cache(Some(&open)).unwrap();
+        let left = (open.exists(), closed.exists(), staged.exists());
+        let safe = untouched.iter().all(|path| path.exists());
+        let empty = paths.clear_cache(None).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+
+        assert_eq!((before.staging_bytes, after.imports_bytes, after.file_count), (3, 100, 1));
+        assert!(before.total_bytes >= 123);
+        assert_eq!(left, (true, false, false));
+        assert!(safe, "exports and the app's own files must stay");
+        assert_eq!(empty, CacheSummary::default());
     }
 }

@@ -2,8 +2,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use livephoto_core::{
-    evaluate_edited_readiness, evaluate_wallpaper_readiness, ConnectedDevice, ConversionRequest,
-    ConversionResult, DeviceVideoItem, HistoryRecord, ImportOutcome, PermissionStatus, PulledVideo,
+    evaluate_edited_readiness, evaluate_wallpaper_readiness, AppPaths, AppSettings, CacheSummary,
+    ConnectedDevice, ConversionRequest, ConversionResult, DeviceVideoItem, HistoryRecord, ImportOutcome, PermissionStatus, PulledVideo,
     VideoMetadata, WallpaperReadiness,
 };
 use serde::Serialize;
@@ -46,11 +46,17 @@ pub async fn pick_video_file(title: String, filter_name: String) -> Result<Optio
 
 /// Probes a video via AVFoundation and evaluates initial iOS 17+ Lock Screen Wallpaper readiness.
 #[tauri::command]
-pub async fn probe_video(path: String, app: AppHandle) -> Result<ProbeResponse, CommandError> {
+pub async fn probe_video(
+    path: String,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<ProbeResponse, CommandError> {
+    let open_video = state.open_video.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let metadata = platform::probe_video(&path).map_err(CommandError::from)?;
         // Lets the preview play this one video; the page can read no other file.
         app.asset_protocol_scope().allow_file(&path).map_err(CommandError::internal)?;
+        *open_video.lock().map_err(CommandError::internal)? = Some(PathBuf::from(&path));
         let rec_duration = metadata.duration_sec.clamp(0.5, 2.5);
         let rec_start = 0.0;
         let rec_keyframe = (rec_start + rec_duration * 0.75).min(metadata.duration_sec.max(0.0));
@@ -202,8 +208,20 @@ pub async fn convert_video(
 ) -> Result<ConvertResponse, CommandError> {
     let paths = state.paths.clone();
     let history = state.history.clone();
+    let settings = state.settings.clone();
+    let cache_use = state.cache_use.clone();
 
     tauri::async_runtime::spawn_blocking(move || {
+        let _using_cache = cache_use.read().map_err(CommandError::internal)?;
+        let output_dir = match &request.output_dir {
+            Some(dir) => Some(dir.clone()),
+            None => settings.lock().map_err(CommandError::internal)?.load()?.export_dir,
+        };
+        // Checked first: a drive may be unplugged, and the export must not land somewhere unexpected.
+        if let Some(dir) = output_dir.as_deref().filter(|dir| !Path::new(dir).is_dir()) {
+            return Err(CommandError::new("export_dir_missing", dir));
+        }
+
         let staging_dir = paths
             .create_staging_dir()
             .map_err(CommandError::from)?;
@@ -227,7 +245,7 @@ pub async fn convert_video(
             .and_then(|s| s.to_str())
             .unwrap_or("LivePhoto");
 
-        let base_export_dir = request.output_dir.as_deref().map(Path::new);
+        let base_export_dir = output_dir.as_deref().map(Path::new);
         let export_dir = match paths.next_export_folder(base_export_dir, stem) {
             Ok(dir) => dir,
             Err(err) => {
@@ -406,9 +424,11 @@ pub async fn pull_iphone_video(
     item_name: String,
     state: State<'_, AppState>,
 ) -> Result<PulledVideo, CommandError> {
-    let dest_dir = state.paths.cache_dir.join("imports").join(Uuid::new_v4().to_string());
+    let dest_dir = state.paths.imports_dir().join(Uuid::new_v4().to_string());
     let dest_str = dest_dir.to_string_lossy().into_owned();
+    let cache_use = state.cache_use.clone();
     tauri::async_runtime::spawn_blocking(move || {
+        let _using_cache = cache_use.read().map_err(CommandError::internal)?;
         device_sync::pull_iphone_video(&item_name, &dest_str).map_err(CommandError::from)
     })
     .await
@@ -427,12 +447,94 @@ pub async fn list_connected_iphones() -> Result<Vec<ConnectedDevice>, CommandErr
 
 /// Loads all persisted conversion history records (auto-flagging missing files).
 #[tauri::command]
-pub fn get_history(state: State<'_, AppState>) -> Result<Vec<HistoryRecord>, CommandError> {
-    let store = state
-        .history
-        .lock()
-        .map_err(CommandError::internal)?;
-    store.load().map_err(CommandError::from)
+pub async fn get_history(state: State<'_, AppState>) -> Result<Vec<HistoryRecord>, CommandError> {
+    let history = state.history.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let store = history.lock().map_err(CommandError::internal)?;
+        store.load().map_err(CommandError::from)
+    })
+    .await
+    .map_err(CommandError::internal)?
+}
+
+#[derive(Debug, Serialize)]
+pub struct SettingsResponse {
+    #[serde(flatten)]
+    pub settings: AppSettings,
+    /// Shown while `export_dir` is not set.
+    pub default_export_dir: String,
+}
+
+fn settings_response(settings: AppSettings, paths: &AppPaths) -> SettingsResponse {
+    SettingsResponse {
+        settings,
+        default_export_dir: paths.default_export_dir.to_string_lossy().into_owned(),
+    }
+}
+
+#[tauri::command]
+pub async fn get_settings(state: State<'_, AppState>) -> Result<SettingsResponse, CommandError> {
+    let (store, paths) = (state.settings.clone(), state.paths.clone());
+    tauri::async_runtime::spawn_blocking(move || {
+        let settings = store.lock().map_err(CommandError::internal)?.load()?;
+        Ok(settings_response(settings, &paths))
+    })
+    .await
+    .map_err(CommandError::internal)?
+}
+
+/// Lets the user choose where new Live Photos go. Returns `None` when they cancel.
+#[tauri::command]
+pub async fn pick_export_dir(
+    title: String,
+    state: State<'_, AppState>,
+) -> Result<Option<String>, CommandError> {
+    let store = state.settings.clone();
+    let Some(folder) = rfd::AsyncFileDialog::new().set_title(title).pick_folder().await else {
+        return Ok(None);
+    };
+    let dir = folder.path().to_string_lossy().into_owned();
+    tauri::async_runtime::spawn_blocking(move || {
+        let store = store.lock().map_err(CommandError::internal)?;
+        Ok(store.set_export_dir(Some(dir))?.export_dir)
+    })
+    .await
+    .map_err(CommandError::internal)?
+}
+
+#[tauri::command]
+pub async fn reset_export_dir(state: State<'_, AppState>) -> Result<SettingsResponse, CommandError> {
+    let (store, paths) = (state.settings.clone(), state.paths.clone());
+    tauri::async_runtime::spawn_blocking(move || {
+        let settings = store.lock().map_err(CommandError::internal)?.set_export_dir(None)?;
+        Ok(settings_response(settings, &paths))
+    })
+    .await
+    .map_err(CommandError::internal)?
+}
+
+#[tauri::command]
+pub async fn get_cache_summary(state: State<'_, AppState>) -> Result<CacheSummary, CommandError> {
+    let paths = state.paths.clone();
+    tauri::async_runtime::spawn_blocking(move || paths.measure_cache())
+        .await
+        .map_err(CommandError::internal)
+}
+
+/// Deletes temporary files, except an iPhone video that is open in the Studio.
+#[tauri::command]
+pub async fn clear_cache(state: State<'_, AppState>) -> Result<CacheSummary, CommandError> {
+    let (paths, cache_use, open_video) =
+        (state.paths.clone(), state.cache_use.clone(), state.open_video.clone());
+    tauri::async_runtime::spawn_blocking(move || {
+        let _clearing = cache_use
+            .try_write()
+            .map_err(|_| CommandError::new("cache_busy", "A conversion or import is running"))?;
+        let open_video = open_video.lock().map_err(CommandError::internal)?.clone();
+        Ok(paths.clear_cache(open_video.as_deref())?)
+    })
+    .await
+    .map_err(CommandError::internal)?
 }
 
 /// Removes a history entry by ID and returns the updated list.

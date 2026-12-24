@@ -46,6 +46,8 @@
         files_missing: false,
       },
     ],
+    settings: { schema_version: 1, export_dir: null, default_export_dir: '/Users/demo/Pictures/LivePhoto Studio' },
+    cache: { total_bytes: 46_400_000, imports_bytes: 45_300_000, staging_bytes: 1_100_000, file_count: 4 },
     devices: [
       {
         id: '00008140-001A45283C84001C',
@@ -263,6 +265,19 @@
       case 'delete_history_record':
         mockStore.history = mockStore.history.filter((r) => r.id !== args.id);
         return [...mockStore.history];
+      case 'get_settings':
+        return { ...mockStore.settings };
+      case 'pick_export_dir':
+        mockStore.settings.export_dir = '/Users/demo/Desktop/Live Photos';
+        return mockStore.settings.export_dir;
+      case 'reset_export_dir':
+        mockStore.settings.export_dir = null;
+        return { ...mockStore.settings };
+      case 'get_cache_summary':
+        return { ...mockStore.cache };
+      case 'clear_cache':
+        mockStore.cache = { total_bytes: 0, imports_bytes: 0, staging_bytes: 0, file_count: 0 };
+        return { ...mockStore.cache };
       default:
         throw new Error(`Unknown command: ${cmd}`);
     }
@@ -286,6 +301,9 @@
     lastResult: null,
     history: [],
     historyQuery: '',
+    settings: null,
+    cache: null,
+    isClearingCache: false,
     devices: [],
     frameReqId: 0,
     lastResult: null,
@@ -412,6 +430,17 @@
     dragOverlay: $('drag-overlay'),
     btnShortcutsPopover: $('btn-shortcuts-popover'),
     shortcutsModal: $('shortcuts-modal'),
+    btnSettings: $('btn-settings'),
+    settingsModal: $('settings-modal'),
+    btnCloseSettings: $('btn-close-settings'),
+    settingsExportPath: $('settings-export-path'),
+    btnChooseExport: $('btn-choose-export'),
+    btnOpenExport: $('btn-open-export'),
+    btnResetExport: $('btn-reset-export'),
+    settingsCacheTotal: $('settings-cache-total'),
+    settingsCacheImports: $('settings-cache-imports'),
+    settingsCacheStaging: $('settings-cache-staging'),
+    btnClearCache: $('btn-clear-cache'),
     btnCloseShortcuts: $('btn-close-shortcuts'),
     toastContainer: $('toast-container'),
   };
@@ -1578,12 +1607,95 @@
     dom.shortcutsModal.hidden = !shouldOpen;
   }
 
+  // =========================================================================
+  // Settings
+  // =========================================================================
+
+  async function toggleSettings(open = dom.settingsModal.hidden) {
+    dom.settingsModal.hidden = !open;
+    if (!open) {
+      dom.btnSettings.focus();
+      return;
+    }
+    toggleShortcutsModal(false);
+    dom.btnCloseSettings.focus();
+    await refreshSettings();
+  }
+
+  async function refreshSettings() {
+    try {
+      state.settings = await invokeCommand('get_settings');
+      state.cache = await invokeCommand('get_cache_summary');
+    } catch (err) {
+      showToast(t('error.loadSettings', { error: describeError(err) }), 'error');
+    }
+    renderSettings();
+  }
+
+  function renderSettings() {
+    const { settings, cache } = state;
+    const size = (bytes) => (cache ? (bytes ? formatBytes(bytes) : '0 B') : '—');
+    dom.btnOpenExport.textContent = t(navigator.userAgent.includes('Windows') ? 'settings.openExplorer' : 'settings.openFinder');
+    dom.settingsExportPath.textContent = settings ? settings.export_dir || settings.default_export_dir : '—';
+    dom.btnOpenExport.disabled = !settings;
+    dom.btnResetExport.hidden = !settings?.export_dir;
+    dom.settingsCacheTotal.textContent = size(cache?.total_bytes);
+    dom.settingsCacheImports.textContent = size(cache?.imports_bytes);
+    dom.settingsCacheStaging.textContent = size(cache?.staging_bytes);
+    dom.btnClearCache.disabled = state.isClearingCache || !cache?.file_count;
+  }
+
+  async function chooseExportFolder() {
+    try {
+      const dir = await invokeCommand('pick_export_dir', { title: t('settings.pickerTitle') });
+      if (!dir) return;
+      await refreshSettings();
+      showToast(t('toast.exportFolderChanged'), 'success');
+    } catch (err) {
+      showToast(t('error.saveSettings', { error: describeError(err) }), 'error');
+    }
+  }
+
+  async function resetExportFolder() {
+    try {
+      state.settings = await invokeCommand('reset_export_dir');
+      renderSettings();
+      showToast(t('toast.exportFolderReset'), 'success');
+    } catch (err) {
+      showToast(t('error.saveSettings', { error: describeError(err) }), 'error');
+    }
+  }
+
+  async function clearCache() {
+    const before = state.cache?.total_bytes ?? 0;
+    state.isClearingCache = true;
+    renderSettings();
+    try {
+      state.cache = await invokeCommand('clear_cache');
+      const freed = formatBytes(Math.max(1, before - state.cache.total_bytes));
+      showToast(t(state.cache.file_count ? 'toast.cacheClearedPartly' : 'toast.cacheCleared', { size: freed }), 'success');
+      loadHistory(); // entries made from an iPhone copy can no longer be edited
+    } catch (err) {
+      showToast(t('error.clearCache', { error: describeError(err) }), 'error');
+    } finally {
+      state.isClearingCache = false;
+      renderSettings();
+    }
+  }
+
   function setupKeyboardShortcuts() {
     window.addEventListener('keydown', (e) => {
       if (e.key === 'Escape' && !dom.shortcutsModal.hidden) {
         e.preventDefault();
         toggleShortcutsModal(false);
         return;
+      }
+      if (!dom.settingsModal.hidden) {
+        if (e.key === 'Escape' || ((e.metaKey || e.ctrlKey) && e.key === ',')) {
+          e.preventDefault();
+          toggleSettings(false);
+        }
+        return; // the page behind must not react
       }
 
       if (e.key === ' ' && state.view === 'studio' && !e.target.closest('button, input, select, [role=button]')) {
@@ -1627,6 +1739,9 @@
       } else if (e.key === '/') {
         e.preventDefault();
         toggleShortcutsModal();
+      } else if (e.key === ',') {
+        e.preventDefault();
+        toggleSettings(true);
       }
     });
   }
@@ -1713,6 +1828,18 @@
       const btn = e.target.closest('[data-pull-video]');
       if (!btn) return;
       importIphoneVideo(btn.dataset.pullVideo);
+    });
+
+    dom.btnSettings.addEventListener('click', () => toggleSettings(true));
+    dom.btnCloseSettings.addEventListener('click', () => toggleSettings(false));
+    dom.settingsModal.addEventListener('click', (e) => {
+      if (e.target === dom.settingsModal) toggleSettings(false);
+    });
+    dom.btnChooseExport.addEventListener('click', chooseExportFolder);
+    dom.btnResetExport.addEventListener('click', resetExportFolder);
+    dom.btnClearCache.addEventListener('click', clearCache);
+    dom.btnOpenExport.addEventListener('click', () => {
+      if (state.settings) runRevealInFinder(state.settings.export_dir || state.settings.default_export_dir);
     });
 
     dom.btnShortcutsPopover.addEventListener('click', () => toggleShortcutsModal(true));
@@ -1806,6 +1933,7 @@
     renderDevices();
     renderIphoneVideos();
     renderPermissionGate();
+    renderSettings();
   }
 
   function init() {
