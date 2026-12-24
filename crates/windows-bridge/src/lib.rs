@@ -129,16 +129,10 @@ fn parse_ffprobe_report(
         .iter()
         .any(|s| s.get("codec_type").and_then(Value::as_str) == Some("audio"));
 
-    let duration_sec = report
-        .pointer("/format/duration")
-        .and_then(Value::as_str)
-        .and_then(|s| s.parse::<f64>().ok())
-        .or_else(|| {
-            video_stream
-                .get("duration")
-                .and_then(Value::as_str)
-                .and_then(|s| s.parse::<f64>().ok())
-        })
+    // The picture's own length: the sound can be longer.
+    let seconds = |value: Option<&Value>| value?.as_str()?.parse::<f64>().ok();
+    let duration_sec = seconds(video_stream.get("duration"))
+        .or_else(|| seconds(report.pointer("/format/duration")))
         .unwrap_or(0.0);
 
     let raw_w = video_stream.get("width").and_then(Value::as_u64).unwrap_or(0) as u32;
@@ -266,6 +260,20 @@ pub fn extract_frame_preview(
     })
 }
 
+/// A small JPEG data URL of an image file, no longer than `max_size` pixels on its long side.
+pub fn image_thumbnail(path: &str, max_size: u32) -> Result<String, BridgeError> {
+    if !Path::new(path).is_file() {
+        return Err(BridgeError::native("file_missing", path));
+    }
+    let scale = format!("scale={max_size}:{max_size}:force_original_aspect_ratio=decrease");
+    let bytes = run_command_checked(
+        "ffmpeg",
+        &["-v", "error", "-i", path, "-frames:v", "1", "-vf", &scale, "-f", "image2pipe", "-vcodec", "mjpeg", "-"],
+        "frame_failed",
+    )?;
+    Ok(format!("data:image/jpeg;base64,{}", base64_encode(&bytes)))
+}
+
 pub fn convert_video_to_live_photo(
     video_path: &str,
     output_dir: &str,
@@ -288,31 +296,7 @@ pub fn convert_video_to_live_photo(
     let movie_path = out_dir.join(format!("{stem}.mov"));
     let pvt_path = out_dir.join(format!("{stem}.pvt"));
 
-    // 1. Extract exact keyframe cover image at maximum quality
-    let kf_str = format!("{:.3}", keyframe_sec.max(0.0));
-    run_command_checked(
-        "ffmpeg",
-        &[
-            "-y",
-            "-v",
-            "error",
-            "-ss",
-            &kf_str,
-            "-i",
-            video_path,
-            "-frames:v",
-            "1",
-            "-q:v",
-            "1",
-            image_path.to_str().unwrap_or_default(),
-        ],
-        "frame_failed",
-    )?;
-
-    // Inject Apple MakerNote ContentIdentifier ("17") in pure Rust (zero external exiftool needed)
-    exif_apple::inject_apple_content_identifier(&image_path, &asset_id)?;
-
-    // 2. Write paired QuickTime .mov (lossless passthrough when H.264/HEVC)
+    // 1. Write paired QuickTime .mov (lossless passthrough when H.264/HEVC)
     let use_passthrough = lossless_passthrough && meta.is_passthrough_compatible;
     let start_str = format!("{:.3}", start_sec.max(0.0));
     let dur_str = format!("{:.3}", duration_sec.clamp(0.5, meta.duration_sec.max(0.5)));
@@ -379,22 +363,49 @@ pub fn convert_video_to_live_photo(
         "hevc"
     };
 
-    // 3. Reopen output movie with ffprobe to measure actual frame count & duration
-    let frame_count = count_output_frames(movie_str)?;
+    // 2. Reopen the movie and measure what was really written.
+    let times = frame_times(movie_str)?;
     let out_meta = probe_video(movie_str)?;
-    let expected = (out_meta.duration_sec * out_meta.fps).round() as u32;
-    let dropped_frames = expected.saturating_sub(frame_count);
-    let keyframe_offset = (keyframe_sec - start_sec).clamp(0.0, out_meta.duration_sec);
+    ensure_complete(&times, duration_sec.min(meta.duration_sec - start_sec.max(0.0)))?;
+    let frame_count = times.all_packets;
+    let duration = times.duration();
+    let expected = (duration * meta.fps).round() as u32;
+    let dropped_frames = expected.saturating_sub(times.shown.len() as u32);
 
-    // 4. Inject proven iOS 17+ Lock Screen Live Wallpaper metadata tracks into .mov
-    //    (still-image-time, live-photo-still-image-transform, and per-frame live-photo-info)
+    // 3. Take the cover out of the finished movie, so it is exactly the frame marked as the still.
+    let cover = times.at(keyframe_sec - start_sec);
+    let keyframe_offset = times.shown[cover];
+    let seek = match cover {
+        0 => 0.0,
+        n => (times.shown[n - 1] + times.shown[n]) / 2.0,
+    };
+    run_command_checked(
+        "ffmpeg",
+        &[
+            "-y",
+            "-v",
+            "error",
+            "-ss",
+            &format!("{seek:.4}"),
+            "-i",
+            movie_str,
+            "-frames:v",
+            "1",
+            "-q:v",
+            "1",
+            image_path.to_str().unwrap_or_default(),
+        ],
+        "frame_failed",
+    )?;
+    exif_apple::inject_apple_content_identifier(&image_path, &asset_id)?;
+
+    // 4. Add the Lock Screen metadata tracks (see quicktime_meta.rs)
     quicktime_meta::inject_lock_screen_metadata(
         &movie_path,
         &asset_id,
         (out_meta.width, out_meta.height),
-        out_meta.duration_sec,
-        out_meta.fps,
-        frame_count,
+        duration,
+        &times.shown,
         keyframe_offset,
     )?;
 
@@ -407,14 +418,61 @@ pub fn convert_video_to_live_photo(
         video_path: movie_path.to_string_lossy().into_owned(),
         pvt_path: pvt_path.to_string_lossy().into_owned(),
         mode: mode.to_string(),
-        duration_sec: out_meta.duration_sec,
+        duration_sec: duration,
         keyframe_offset_sec: keyframe_offset,
         width: out_meta.width,
         height: out_meta.height,
-        fps: out_meta.fps,
+        fps: 1.0 / times.frame_length(),
         frame_count,
         dropped_frames,
     })
+}
+
+/// The FFmpeg filter for a `ClipEdit`. It must place the picture exactly like `FrameComposer` and time it
+/// like `SettleCurve` in macos-bridge/swift/WallpaperEdit.swift, because the preview shows that.
+fn edit_filter(source: (u32, u32), duration: f64, cover: f64, edit: &ClipEdit) -> String {
+    let (cw, ch) = ClipEdit::CANVAS;
+    let (width, height) = (f64::from(cw), f64::from(ch));
+    let (source_w, source_h) = (f64::from(source.0.max(1)), f64::from(source.1.max(1)));
+    let scale = (width / source_w).max(height / source_h) * edit.zoom;
+    let even = |value: f64| ((value / 2.0).round() * 2.0).max(2.0);
+    let (front_w, front_h) = (even(source_w * scale), even(source_h * scale));
+    let x = ((width - front_w) / 2.0 + edit.offset_x * width).round();
+    let y = ((height - front_h) / 2.0 + edit.offset_y * height).round();
+
+    // Darkened in video levels, where black is 16 and "no colour" is 128.
+    let background = if edit.blurred_background {
+        "gblur=sigma=44,lutyuv=y='16+(val-16)*0.8':u='128+(val-128)*0.8':v='128+(val-128)*0.8'"
+    } else {
+        "drawbox=color=black:t=fill"
+    };
+    let timing = if edit.settle > 0.001 {
+        format!(",{},fps=60", settle_filter(duration, cover, edit.settle))
+    } else {
+        String::new()
+    };
+    format!(
+        "[0:v]format=yuv420p,split=2[bg][fg];\
+         [bg]scale={cw}:{ch}:force_original_aspect_ratio=increase,crop={cw}:{ch},{background}[b];\
+         [fg]scale={front_w}:{front_h}[f];\
+         [b][f]overlay={x}:{y},setsar=1{timing}[out]"
+    )
+}
+
+/// `SettleCurve` maps output time to source time. FFmpeg needs the opposite: when to show each source frame.
+fn settle_filter(duration: f64, cover: f64, strength: f64) -> String {
+    let rest = (duration - cover).max(0.001);
+    let (k, fast, slow) = (strength, 1.0 + strength, 1.0 - strength);
+    let after = format!(
+        "{cover:.6}+{rest:.6}*(sqrt({slow:.6}*{slow:.6}+4*{k:.6}*max(0,T-{cover:.6})/{rest:.6})-{slow:.6})/(2*{k:.6})"
+    );
+    if cover < 0.001 {
+        return format!("setpts='({after})/TB'");
+    }
+    let before = format!(
+        "{cover:.6}*({fast:.6}-sqrt(max(0,{fast:.6}*{fast:.6}-4*{k:.6}*T/{cover:.6})))/(2*{k:.6})"
+    );
+    format!("setpts='if(lt(T,{cover:.6}),{before},{after})/TB'")
 }
 
 /// Renders the framing and settling choices into a phone-shaped movie at `output_path` using FFmpeg,
@@ -427,29 +485,14 @@ pub fn render_wallpaper_edit(
     keyframe_sec: f64,
     edit: &ClipEdit,
 ) -> Result<EditedClip, BridgeError> {
-    let edit = edit.sanitized();
-    let (cw, ch) = ClipEdit::CANVAS;
-    let start_str = format!("{:.3}", start_sec.max(0.0));
-    let dur = duration_sec.max(0.5);
-    let dur_str = format!("{dur:.3}");
-    let zoom = edit.zoom;
-    let ox = edit.offset_x;
-    let oy = edit.offset_y;
-
-    let filter = if edit.blurred_background {
-        format!(
-            "[0:v]split=2[bg][fg];\
-             [bg]scale={cw}:{ch}:force_original_aspect_ratio=increase,crop={cw}:{ch},gblur=sigma=28[b];\
-             [fg]scale=iw*{zoom}:ih*{zoom},scale={cw}:{ch}:force_original_aspect_ratio=decrease[f];\
-             [b][f]overlay=(W-w)/2+({ox}*W*0.5):(H-h)/2+({oy}*H*0.5)[out]"
-        )
-    } else {
-        format!(
-            "[0:v]scale={cw}:{ch}:force_original_aspect_ratio=increase,\
-             scale=iw*{zoom}:ih*{zoom},\
-             crop={cw}:{ch}:(iw-{cw})/2+({ox}*(iw-{cw})/2):(ih-{ch})/2+({oy}*(ih-{ch})/2)[out]"
-        )
-    };
+    let source = probe_video(video_path)?;
+    let start = start_sec.max(0.0);
+    let length = duration_sec.min(source.duration_sec - start).max(0.5);
+    let start_str = format!("{start:.3}");
+    let dur_str = format!("{length:.3}");
+    // Slow down into a real frame, not a moment between two.
+    let cover = (((keyframe_sec - start).clamp(0.0, length) + 0.001) * source.fps).floor() / source.fps;
+    let filter = edit_filter((source.width, source.height), length, cover, &edit.sanitized());
 
     run_command_checked(
         "ffmpeg",
@@ -484,40 +527,90 @@ pub fn render_wallpaper_edit(
         "write_failed",
     )?;
 
-    let out_meta = probe_video(output_path)?;
-    let kf_offset = (keyframe_sec - start_sec).clamp(0.0, out_meta.duration_sec);
+    let times = frame_times(output_path)?;
+    ensure_complete(&times, length)?;
+    // Settling writes 60 frames a second, so the cover can land up to half a frame later.
     Ok(EditedClip {
         video_path: output_path.to_string(),
-        duration_sec: out_meta.duration_sec,
-        keyframe_sec: kf_offset,
+        duration_sec: times.duration(),
+        keyframe_sec: times.shown[times.at(cover + times.frame_length() / 2.0)],
     })
 }
 
-fn count_output_frames(movie_path: &str) -> Result<u32, BridgeError> {
+/// When each frame of a movie is shown, in order.
+struct FrameTimes {
+    shown: Vec<f64>,
+    /// Includes frames that are only needed for decoding the first shown one.
+    all_packets: u32,
+}
+
+impl FrameTimes {
+    fn frame_length(&self) -> f64 {
+        match self.shown.len() {
+            0 | 1 => 1.0 / 30.0,
+            n => (self.shown[n - 1] - self.shown[0]) / (n - 1) as f64,
+        }
+    }
+
+    /// Measured from the frames, because a copied clip can report the length of its hidden frames too.
+    fn duration(&self) -> f64 {
+        self.shown.last().copied().unwrap_or(0.0) + self.frame_length()
+    }
+
+    /// The frame on screen at `time`.
+    fn at(&self, time: f64) -> usize {
+        self.shown.iter().rposition(|&shown| shown <= time + 0.001).unwrap_or(0)
+    }
+}
+
+fn frame_times(movie_path: &str) -> Result<FrameTimes, BridgeError> {
     let stdout = run_command_checked(
         "ffprobe",
         &[
             "-v",
             "error",
-            "-count_packets",
             "-select_streams",
             "v:0",
             "-show_entries",
-            "stream=nb_read_packets",
+            "packet=pts_time,flags",
             "-of",
             "csv=p=0",
             movie_path,
         ],
         "write_failed",
     )?;
-    let text = String::from_utf8_lossy(&stdout).trim().to_string();
-    let count = text
-        .parse::<u32>()
-        .map_err(|e| BridgeError::native("write_failed", format!("Could not count output frames: {e}")))?;
-    if count == 0 {
+    parse_frame_times(&String::from_utf8_lossy(&stdout))
+}
+
+/// Reads lines such as `0.033333,K__`. A `D` marks a frame that is decoded but never shown.
+fn parse_frame_times(text: &str) -> Result<FrameTimes, BridgeError> {
+    let mut shown = Vec::new();
+    let mut all_packets = 0;
+    for line in text.lines().filter(|line| !line.trim().is_empty()) {
+        let (time, flags) = line.trim().split_once(',').unwrap_or((line.trim(), ""));
+        let Ok(time) = time.parse::<f64>() else { continue };
+        all_packets += 1;
+        if time > -0.001 && !flags.contains('D') {
+            shown.push(time.max(0.0));
+        }
+    }
+    if shown.is_empty() {
         return Err(BridgeError::native("write_failed", "Output movie has 0 frames"));
     }
-    Ok(count)
+    shown.sort_by(f64::total_cmp);
+    Ok(FrameTimes { shown, all_packets })
+}
+
+/// FFmpeg reports success for a source that ends early, so compare what was written with what was asked for.
+fn ensure_complete(times: &FrameTimes, wanted_sec: f64) -> Result<(), BridgeError> {
+    let end = times.duration();
+    if end + (3.0 * times.frame_length()).max(0.25) < wanted_sec {
+        return Err(BridgeError::native(
+            "read_failed",
+            format!("The source ended early: {end:.2} of {wanted_sec:.2} seconds"),
+        ));
+    }
+    Ok(())
 }
 
 fn write_pvt_bundle(image_path: &Path, movie_path: &Path, pvt_path: &Path) -> Result<(), BridgeError> {
@@ -667,5 +760,94 @@ mod tests {
         assert_eq!(base64_encode(b"fo"), "Zm8=");
         assert_eq!(base64_encode(b"foo"), "Zm9v");
         assert_eq!(base64_encode(b"foobar"), "Zm9vYmFy");
+    }
+
+    fn edit(zoom: f64, blurred_background: bool, settle: f64) -> ClipEdit {
+        ClipEdit { zoom, offset_x: 0.1, offset_y: -0.1, blurred_background, settle }
+    }
+
+    #[test]
+    fn size_and_position_match_the_preview() {
+        // 1920x1080 filling 884x1920 is 3413 wide. At half size it is 1706x960, moved 88 right and 192 up.
+        for blurred in [true, false] {
+            let filter = edit_filter((1920, 1080), 2.5, 1.8, &edit(0.5, blurred, 0.0));
+            assert!(filter.contains("[fg]scale=1706:960[f]"), "{filter}");
+            assert!(filter.contains("overlay=-323:288"), "{filter}");
+            assert_eq!(filter.contains("gblur"), blurred);
+            assert!(!filter.contains("setpts"), "no settling was asked for");
+        }
+        let full = edit_filter((1920, 1080), 2.5, 1.8, &edit(1.0, true, 0.6));
+        assert!(full.contains("[fg]scale=3414:1920[f]"), "{full}");
+        assert!(full.contains("setpts=") && full.contains("fps=60"), "{full}");
+    }
+
+    #[test]
+    fn a_source_that_ends_early_is_an_error() {
+        let times = |count: u32| FrameTimes {
+            shown: (0..count).map(|i| f64::from(i) / 30.0).collect(),
+            all_packets: count,
+        };
+        assert!(ensure_complete(&times(75), 2.5).is_ok());
+        assert!(ensure_complete(&times(40), 2.5).is_err());
+    }
+
+    #[test]
+    fn frames_that_are_never_shown_are_not_timed() {
+        let times = parse_frame_times("-0.066667,KD_\n0.033333,__\n0.000000,___\n0.066667,___\n").unwrap();
+        assert_eq!(times.shown, [0.0, 0.033333, 0.066667]);
+        assert_eq!(times.all_packets, 4);
+        assert_eq!(times.at(0.05), 1);
+        assert!(parse_frame_times("").is_err());
+    }
+
+    /// Needs FFmpeg and a clip, so it skips itself without them.
+    #[test]
+    fn blackbox_ffmpeg_makes_complete_live_photos() {
+        let Ok(video) = std::env::var("LP_BLACKBOX_VIDEO") else {
+            eprintln!("Skipping blackbox_ffmpeg (LP_BLACKBOX_VIDEO not set)");
+            return;
+        };
+        if Command::new(find_tool("ffmpeg")).arg("-version").output().is_err() {
+            eprintln!("Skipping blackbox_ffmpeg (FFmpeg not installed)");
+            return;
+        }
+        // LP_BLACKBOX_OUT keeps the results, so they can be tried on an iPhone.
+        let keep = std::env::var_os("LP_BLACKBOX_OUT").map(|dir| PathBuf::from(dir).join("windows"));
+        let dir = keep.clone().unwrap_or_else(|| {
+            std::env::temp_dir().join(format!("lp-ffmpeg-{}", std::process::id()))
+        });
+        fs::create_dir_all(&dir).unwrap();
+        let out = |name: &str| dir.join(name).to_string_lossy().into_owned();
+
+        for passthrough in [true, false] {
+            let result =
+                convert_video_to_live_photo(&video, &out("plain"), 0.5, 2.5, 2.4, passthrough).unwrap();
+            assert!((result.duration_sec - 2.5).abs() < 0.1, "{}s", result.duration_sec);
+            assert!((result.keyframe_offset_sec - 1.9).abs() < 0.04, "{}", result.keyframe_offset_sec);
+            assert!(image_thumbnail(&result.image_path, 148).unwrap().starts_with("data:image/jpeg;base64,/9j/"));
+        }
+        for (name, zoom, blurred, settle) in
+            [("blur", 0.5, true, 0.0), ("black", 0.5, false, 0.0), ("settled", 1.2, true, 0.6)]
+        {
+            let movie = out(&format!("{name}.mov"));
+            let clip = render_wallpaper_edit(&video, &movie, 0.5, 2.5, 2.4, &edit(zoom, blurred, settle)).unwrap();
+            assert!((clip.keyframe_sec - 1.9).abs() < 0.04, "{name}: cover at {}", clip.keyframe_sec);
+            let result =
+                convert_video_to_live_photo(&movie, &out(name), 0.0, clip.duration_sec, clip.keyframe_sec, true)
+                    .unwrap();
+            assert_eq!((result.width, result.height), ClipEdit::CANVAS);
+            assert!((result.keyframe_offset_sec - clip.keyframe_sec).abs() < 0.002, "{name}");
+        }
+
+        // Its index is at the front, so a cut-off copy still opens and claims its full length.
+        let whole = out("whole.mov");
+        run_command_checked("ffmpeg", &["-y", "-v", "error", "-i", &video, "-c", "copy", "-movflags", "+faststart", &whole], "write_failed").unwrap();
+        let bytes = fs::read(&whole).unwrap();
+        let cut = out("cut.mov");
+        fs::write(&cut, &bytes[..bytes.len() / 3]).unwrap();
+        assert!(convert_video_to_live_photo(&cut, &out("cut"), 0.5, 2.5, 2.4, true).is_err());
+        if keep.is_none() {
+            let _ = fs::remove_dir_all(&dir);
+        }
     }
 }

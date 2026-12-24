@@ -3,6 +3,7 @@ use std::path::Path;
 
 use crate::BridgeError;
 
+/// Clock of the metadata tracks themselves. Track and edit durations use the movie's own clock instead.
 const TIMESCALE: u32 = 600;
 const LIVE_PHOTO_INFO_TYPE: &str = "com.apple.quicktime.com.apple.quicktime.live-photo-info";
 const LIVE_PHOTO_INFO_VERSION: &str = "446.5.3";
@@ -19,8 +20,7 @@ pub fn inject_lock_screen_metadata(
     asset_id: &str,
     frame_size: (u32, u32),
     duration_sec: f64,
-    fps: f64,
-    frame_count: u32,
+    frame_times: &[f64],
     keyframe_offset_sec: f64,
 ) -> Result<(), BridgeError> {
     let bytes = fs::read(movie_path).map_err(|e| BridgeError::native("storage_failed", e))?;
@@ -29,8 +29,7 @@ pub fn inject_lock_screen_metadata(
         asset_id,
         frame_size,
         duration_sec,
-        fps,
-        frame_count,
+        frame_times,
         keyframe_offset_sec,
     )?;
     fs::write(movie_path, updated).map_err(|e| BridgeError::native("storage_failed", e))?;
@@ -42,8 +41,7 @@ pub fn inject_into_mov_bytes(
     asset_id: &str,
     frame_size: (u32, u32),
     duration_sec: f64,
-    fps: f64,
-    frame_count: u32,
+    frame_times: &[f64],
     keyframe_offset_sec: f64,
 ) -> Result<Vec<u8>, BridgeError> {
     let top_atoms = parse_atoms(mov)?;
@@ -70,18 +68,14 @@ pub fn inject_into_mov_bytes(
     }
 
     // Build sample payloads for Track A (still-image-time + transform) and Track B (live-photo-info)
-    let safe_frames = frame_count.max(1);
-    let safe_fps = if fps > 0.0 { fps } else { 30.0 };
+    if frame_times.is_empty() {
+        return Err(BridgeError::native("write_failed", "The movie has no frames"));
+    }
     let safe_dur = duration_sec.max(0.5);
-    let movie_dur_units = (safe_dur * TIMESCALE as f64).round().max(1.0) as u32;
 
     let still_sample = build_still_image_sample();
-    let frame_samples: Vec<Vec<u8>> = (0..safe_frames)
-        .map(|i| {
-            let secs = (i as f64) / safe_fps;
-            build_live_photo_info_sample(secs)
-        })
-        .collect();
+    let frame_samples: Vec<Vec<u8>> =
+        frame_times.iter().map(|&secs| build_live_photo_info_sample(secs)).collect();
 
     // Append a new `mdat` box at the end of `prefix` holding Track A + Track B payloads
     let mdat_start = prefix.len() as u64;
@@ -101,13 +95,20 @@ pub fn inject_into_mov_bytes(
 
     // Determine next free track_id from `mvhd` (or max existing track_id + 1)
     let mut next_track_id = 3u32;
+    let mut movie_timescale = None;
     for child in &moov_children {
         if &child.kind == b"mvhd" {
+            movie_timescale = read_mvhd_timescale(&moov_body[child.data_start..child.end]);
             if let Some(tid) = read_mvhd_next_track_id(&moov_body[child.data_start..child.end]) {
                 next_track_id = next_track_id.max(tid);
             }
         }
     }
+
+    // FFmpeg writes 1000 units a second and AVFoundation 600, so this must come from the file.
+    let movie_timescale = movie_timescale
+        .ok_or_else(|| BridgeError::native("write_failed", "MOV has no usable mvhd atom"))?;
+    let movie_units = |secs: f64| (secs * movie_timescale as f64).round() as u32;
 
     let track_a_id = next_track_id;
     let track_b_id = next_track_id + 1;
@@ -132,11 +133,10 @@ pub fn inject_into_mov_bytes(
     new_moov_body.extend_from_slice(&build_content_identifier_meta(asset_id));
 
     // 2. Track A: `still-image-time` + `live-photo-still-image-transform`
-    let kf_units = (keyframe_offset_sec.clamp(0.0, safe_dur) * TIMESCALE as f64).round() as u32;
     new_moov_body.extend_from_slice(&build_still_image_track(
         track_a_id,
-        movie_dur_units,
-        kf_units,
+        movie_units(keyframe_offset_sec.clamp(0.0, safe_dur)),
+        movie_timescale.div_ceil(TIMESCALE),
         still_sample.len() as u32,
         still_offset,
     ));
@@ -144,9 +144,10 @@ pub fn inject_into_mov_bytes(
     // 3. Track B: `live-photo-info` (per-frame 144-byte records)
     new_moov_body.extend_from_slice(&build_live_photo_info_track(
         track_b_id,
-        movie_dur_units,
+        movie_units(safe_dur),
+        safe_dur,
         frame_size,
-        safe_frames,
+        frame_times,
         info_offset,
     ));
 
@@ -252,20 +253,20 @@ fn build_content_identifier_meta(asset_id: &str) -> Vec<u8> {
 
 fn build_still_image_track(
     track_id: u32,
-    movie_dur: u32,
     keyframe_offset_units: u32,
+    still_units: u32,
     sample_size: u32,
     chunk_offset: u64,
 ) -> Vec<u8> {
     // mebx sample description with 2 keys:
     // 1: mdta/com.apple.quicktime.still-image-time (SInt8 = 65)
-    // 2: mdta/com.apple.quicktime.live-photo-still-image-transform (PerspectiveTransformF64 = 77)
+    // 2: mdta/com.apple.quicktime.live-photo-still-image-transform (PerspectiveTransformF64 = 83)
     let key1 = build_mebx_key(1, b"com.apple.quicktime.still-image-time", 0, &65u32.to_be_bytes(), None);
     let key2 = build_mebx_key(
         2,
         b"com.apple.quicktime.live-photo-still-image-transform",
         0,
-        &77u32.to_be_bytes(),
+        &83u32.to_be_bytes(),
         None,
     );
     let mut keys_payload = Vec::with_capacity(key1.len() + key2.len());
@@ -273,7 +274,7 @@ fn build_still_image_track(
     keys_payload.extend_from_slice(&key2);
     let mebx = build_mebx_entry(&keys_payload);
 
-    // Edit list: empty edit until keyframe_offset_units, then 1 unit of metadata
+    // Edit list: empty edit until keyframe_offset_units, then the metadata item
     let edts = if keyframe_offset_units > 0 {
         let mut elst_body = Vec::with_capacity(4 + 24);
         elst_body.extend_from_slice(&2u32.to_be_bytes());
@@ -282,7 +283,7 @@ fn build_still_image_track(
         elst_body.extend_from_slice(&(-1i32).to_be_bytes());
         elst_body.extend_from_slice(&0x0001_0000u32.to_be_bytes());
         // Entry 2: still-image-time sample
-        elst_body.extend_from_slice(&1u32.to_be_bytes());
+        elst_body.extend_from_slice(&still_units.to_be_bytes());
         elst_body.extend_from_slice(&0u32.to_be_bytes());
         elst_body.extend_from_slice(&0x0001_0000u32.to_be_bytes());
         Some(box32(b"edts", &full_box(b"elst", 0, 0, &elst_body)))
@@ -292,7 +293,8 @@ fn build_still_image_track(
 
     build_metadata_track(
         track_id,
-        movie_dur,
+        keyframe_offset_units + still_units,
+        1,
         edts.as_deref(),
         &mebx,
         &[(1, 1)],
@@ -305,8 +307,9 @@ fn build_still_image_track(
 fn build_live_photo_info_track(
     track_id: u32,
     movie_dur: u32,
+    duration_sec: f64,
     frame_size: (u32, u32),
-    frame_count: u32,
+    frame_times: &[f64],
     chunk_offset: u64,
 ) -> Vec<u8> {
     let setup_data = build_live_photo_setup_data(frame_size);
@@ -319,15 +322,27 @@ fn build_live_photo_info_track(
     );
     let mebx = build_mebx_entry(&key1);
 
-    let per_frame_dur = (movie_dur / frame_count.max(1)).max(1);
+    // Each entry lasts until the next frame. Rounding the positions, not the lengths, avoids drift.
+    let ticks = |secs: f64| (secs * TIMESCALE as f64).round() as u32;
+    let stts: Vec<(u32, u32)> = frame_times
+        .iter()
+        .enumerate()
+        .map(|(i, &time)| {
+            let start = if i == 0 { 0 } else { ticks(time) };
+            let end = ticks(frame_times.get(i + 1).copied().unwrap_or(duration_sec));
+            (1, end.saturating_sub(start).max(1))
+        })
+        .collect();
+    let media_dur = stts.iter().map(|(_, delta)| delta).sum();
     build_metadata_track(
         track_id,
         movie_dur,
+        media_dur,
         None,
         &mebx,
-        &[(frame_count, per_frame_dur)],
+        &stts,
         144,
-        frame_count,
+        frame_times.len() as u32,
         chunk_offset,
     )
 }
@@ -353,7 +368,7 @@ fn build_mebx_key(
     body.extend_from_slice(&keyd);
     body.extend_from_slice(&dtyp);
     if let Some(setup) = setup_data {
-        body.extend_from_slice(&box32(b"cinf", setup));
+        body.extend_from_slice(&box32(b"setu", setup));
     }
     box32(&local_id.to_be_bytes(), &body)
 }
@@ -439,7 +454,8 @@ fn build_cmcapture_version_bplist() -> Vec<u8> {
 #[allow(clippy::too_many_arguments)]
 fn build_metadata_track(
     track_id: u32,
-    duration: u32,
+    movie_dur: u32,
+    media_dur: u32,
     edts: Option<&[u8]>,
     mebx_entry: &[u8],
     stts_entries: &[(u32, u32)],
@@ -450,7 +466,7 @@ fn build_metadata_track(
     // tkhd (version 0, flags = 0x00000F enabled + in_movie + in_preview)
     let mut tkhd_body = vec![0u8; 80];
     tkhd_body[8..12].copy_from_slice(&track_id.to_be_bytes());
-    tkhd_body[16..20].copy_from_slice(&duration.to_be_bytes());
+    tkhd_body[16..20].copy_from_slice(&movie_dur.to_be_bytes());
     // Identity matrix
     tkhd_body[36..40].copy_from_slice(&0x0001_0000u32.to_be_bytes());
     tkhd_body[52..56].copy_from_slice(&0x0001_0000u32.to_be_bytes());
@@ -460,7 +476,7 @@ fn build_metadata_track(
     // mdhd
     let mut mdhd_body = vec![0u8; 20];
     mdhd_body[8..12].copy_from_slice(&TIMESCALE.to_be_bytes());
-    mdhd_body[12..16].copy_from_slice(&duration.to_be_bytes());
+    mdhd_body[12..16].copy_from_slice(&media_dur.to_be_bytes());
     let mdhd = full_box(b"mdhd", 0, 0, &mdhd_body);
 
     // hdlr (meta)
@@ -584,6 +600,12 @@ fn parse_atoms(buf: &[u8]) -> Result<Vec<AtomSpan>, BridgeError> {
     Ok(atoms)
 }
 
+fn read_mvhd_timescale(mvhd_data: &[u8]) -> Option<u32> {
+    let offset = if *mvhd_data.first()? == 1 { 20 } else { 12 };
+    let bytes = mvhd_data.get(offset..offset + 4)?;
+    Some(u32::from_be_bytes(bytes.try_into().ok()?)).filter(|&scale| scale > 0)
+}
+
 fn read_mvhd_next_track_id(mvhd_data: &[u8]) -> Option<u32> {
     if mvhd_data.len() < 4 {
         return None;
@@ -618,8 +640,9 @@ mod tests {
         // Minimal valid QuickTime movie: ftyp + mdat + moov(mvhd)
         let ftyp = box32(b"ftyp", b"qt  \x00\x00\x02\x00qt  ");
         let mdat = box32(b"mdat", &[0u8; 32]);
-        let mut mvhd_body = vec![0u8; 100];
-        mvhd_body[96..100].copy_from_slice(&2u32.to_be_bytes());
+        let mut mvhd_body = vec![0u8; 96];
+        mvhd_body[8..12].copy_from_slice(&1000u32.to_be_bytes()); // FFmpeg's movie clock
+        mvhd_body[92..96].copy_from_slice(&2u32.to_be_bytes());
         let mvhd = full_box(b"mvhd", 0, 0, &mvhd_body);
         let moov = box32(b"moov", &mvhd);
         let mut mov = Vec::new();
@@ -627,8 +650,9 @@ mod tests {
         mov.extend_from_slice(&mdat);
         mov.extend_from_slice(&moov);
 
+        let times: Vec<f64> = (0..75).map(|i| f64::from(i) / 30.0).collect();
         let asset_id = "7ED8E3F1-C435-45F8-AB78-79EDB2206F9E";
-        let bytes = inject_into_mov_bytes(&mov, asset_id, (1080, 1920), 2.5, 30.0, 75, 1.7).unwrap();
+        let bytes = inject_into_mov_bytes(&mov, asset_id, (1080, 1920), 2.5, &times, 1.7).unwrap();
 
         let count = |needle: &[u8]| bytes.windows(needle.len()).filter(|w| *w == needle).count();
         assert!(count(asset_id.as_bytes()) > 0, "asset_id missing");
@@ -638,6 +662,14 @@ mod tests {
         assert!(count(b"CMCaptureCore") > 0, "the version record is missing");
         let dimensions = [&b"dims"[..], &1080u32.to_be_bytes(), &1920u32.to_be_bytes()].concat();
         assert_eq!(count(&dimensions), 1, "the frame size is missing");
+
+        // iOS ignores the data when either label differs from what Apple writes.
+        assert_eq!(count(b"setu\0\0\0\x8fcfgv"), 1, "the setup data needs Apple's label");
+        let transform = b"live-photo-still-image-transform\0\0\0\x10dtyp\0\0\0\0\0\0\0S";
+        assert_eq!(count(transform), 1, "the transform must be typed as float64 perspective");
+        // The cover is at 1.7 s on the movie's own clock: 1700 of 1000 per second.
+        let empty_edit = [&2u32.to_be_bytes()[..], &1700u32.to_be_bytes(), &(-1i32).to_be_bytes()].concat();
+        assert_eq!(count(&empty_edit), 1, "the cover is marked at the wrong time");
 
         // Each entry: 144-byte item, local key 1, then a 136-byte version 3 record.
         let header = [0, 0, 0, 144, 0, 0, 0, 1, 3, 0, 0, 0];

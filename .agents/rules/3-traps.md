@@ -10,6 +10,7 @@ Each of these cost time once. Do not undo the fixes.
 | **Extra frames in passthrough** | A 75-frame clip can hold more, because decoding must start at an earlier key frame. That is correct |
 | **Timestamps** | The `apple-live-photo` skill says to retime samples to zero. This code does not: `startSession(atSourceTime:)` does it and keeps B-frame order. Keep the code's way |
 | **Washed-out colours when rendering** | `CGColorSpace.itur_709` has a different curve from the 709 space AVFoundation uses. Use `videoColorSpace` in `WallpaperEdit.swift` |
+| **Windows movie metadata** | FFmpeg movies count 1000 units a second, AVFoundation 600. Track and edit times must use the clock in `mvhd`. The setup box is `setu` and the transform type is 83; other values give "Motion Not Available" |
 | **USB data format** | macOS 26 and later list USB devices under `SPUSBHostDataType` with new field names. The old type comes back empty, with no error |
 | **`libswift_Concurrency` crash at launch** | Every package that links the Swift bridge needs the `/usr/lib/swift` rpath in its own `build.rs` |
 | **macOS bash is 3.2** | An empty array with `set -u` is an error. Use `${ARR[@]+"${ARR[@]}"}` |
@@ -35,4 +36,5 @@ Update this list when the user confirms something.
 - 4K clips as wallpaper: another project reports that 4K was refused where 1080p worked.
 - AirDrop to an iPhone, and import into Photos.
 - HDR video: passthrough keeps it, but the re-encoding path reads 8-bit frames and has not been checked.
+- The Windows app: its metadata passes the Mac analyzer, but its FFmpeg steps and the app itself have not been run.
 - The DMG is signed ad hoc, not notarized, and built for Apple Silicon only.
