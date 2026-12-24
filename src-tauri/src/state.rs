@@ -15,7 +15,7 @@ pub struct AppState {
 
 impl AppState {
     pub fn init() -> Result<Self, String> {
-        let paths = AppPaths::resolve().map_err(|e| format!("无法初始化应用目录: {e}"))?;
+        let paths = AppPaths::resolve().map_err(|e| format!("could not prepare the app folders: {e}"))?;
         paths.cleanup_stale_staging();
         let history = Arc::new(Mutex::new(HistoryStore::new(paths.history_file.clone())));
         Ok(Self { paths, history })

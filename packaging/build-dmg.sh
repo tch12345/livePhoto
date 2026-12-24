@@ -39,6 +39,7 @@ mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources"
 cp "$BIN_PATH" "$APP_BUNDLE/Contents/MacOS/${BINARY_NAME}"
 chmod +x "$APP_BUNDLE/Contents/MacOS/${BINARY_NAME}"
 cp "$REPO_ROOT/packaging/Info.plist" "$APP_BUNDLE/Contents/Info.plist"
+cp -R "$REPO_ROOT"/packaging/*.lproj "$APP_BUNDLE/Contents/Resources/"
 cp "$REPO_ROOT/src-tauri/icons/icon.icns" "$APP_BUNDLE/Contents/Resources/icon.icns"
 
 echo "==> [4/5] Applying ad-hoc code signature..."

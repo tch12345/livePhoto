@@ -1,4 +1,5 @@
 mod commands;
+mod error;
 mod state;
 
 use state::AppState;

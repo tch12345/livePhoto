@@ -6,11 +6,9 @@
 (() => {
   'use strict';
 
-  const VIEW_TITLES = {
-    studio: '实况工作台',
-    library: '历史记录',
-    devices: 'iPhone 同步',
-  };
+  const { t } = I18n;
+
+  const VIEWS = ['studio', 'library', 'devices'];
 
   const DEVICE_POLL_MS = 4000;
 
@@ -98,78 +96,26 @@
     return canvas.toDataURL('image/jpeg', 0.88);
   }
 
+  // Mirrors crates/livephoto-core/src/wallpaper.rs, for previewing the UI in a browser only.
   function mockEvaluateWallpaper(metadata, startSec, durationSec, keyframeSec) {
-    const checks = [];
-    let score = 100;
-
-    const inSweetSpot = durationSec >= 1.5 && durationSec <= 3.0;
-    if (inSweetSpot) {
-      checks.push({
-        id: 'duration',
-        label: '锁屏时长符合黄金标准',
-        detail: `${durationSec.toFixed(2)}s 处于 iOS 17+ 锁屏壁纸 1.5s–3.0s 最佳区间`,
-        status: 'pass',
-      });
-    } else if (durationSec >= 1.0 && durationSec <= 3.5) {
-      score -= 15;
-      checks.push({
-        id: 'duration',
-        label: '时长偏离锁屏最佳区间',
-        detail: `当前 ${durationSec.toFixed(2)}s，建议调整至 1.5s–3.0s 以确保锁屏慢动作唤醒流畅`,
-        status: 'warn',
-      });
-    } else {
-      score -= 35;
-      checks.push({
-        id: 'duration',
-        label: '时长超出实况壁纸限制',
-        detail: `当前 ${durationSec.toFixed(2)}s，请缩短至 1.5s–3.0s`,
-        status: 'fail',
-      });
-    }
-
-    const isPortrait = metadata.height >= metadata.width;
-    checks.push({
-      id: 'aspect',
-      label: isPortrait ? '竖屏画幅适配 iPhone 锁屏' : '横屏画幅将被锁屏裁切',
-      detail: isPortrait
-        ? `${metadata.width}×${metadata.height} 竖屏比例，可直接铺满锁屏`
-        : `${metadata.width}×${metadata.height} 为横屏视频，设为锁屏时 iOS 会居中放大裁切`,
-      status: isPortrait ? 'pass' : 'warn',
-    });
-    if (!isPortrait) score -= 12;
-
-    const highFps = metadata.fps >= 24;
-    checks.push({
-      id: 'fps',
-      label: highFps ? '帧率满足锁屏流畅动画' : '帧率偏低',
-      detail: `${metadata.fps.toFixed(0)} fps · ${metadata.is_passthrough_compatible ? '支持 0 丢帧原码流直通' : '将采用高质量重编码'}`,
-      status: highFps ? 'pass' : 'warn',
-    });
-    if (!highFps) score -= 18;
-
-    const keyOffset = keyframeSec - startSec;
-    const keyValid = keyOffset >= 0 && keyOffset <= durationSec;
-    checks.push({
-      id: 'keyframe',
-      label: keyValid ? '封面帧位置有效' : '封面帧超出实况片段范围',
-      detail: keyValid
-        ? `封面帧位于片段内 +${keyOffset.toFixed(2)}s 处`
-        : '请将金色封面帧标尺拖入实况片段内',
-      status: keyValid ? 'pass' : 'fail',
-    });
-    if (!keyValid) score -= 25;
-
-    const ready = checks.every((c) => c.status !== 'fail') && score >= 75;
+    const duration = durationSec >= 1.5 && durationSec <= 3 ? 'pass'
+      : durationSec >= 1 && durationSec <= 3.5 ? 'warn' : 'fail';
+    const offset = keyframeSec - startSec;
+    const checks = [
+      { id: 'duration', status: duration },
+      { id: 'codec', status: metadata.is_passthrough_compatible ? 'pass' : 'warn' },
+      { id: 'fps', status: metadata.fps >= 24 ? 'pass' : 'warn' },
+      { id: 'keyframe', status: offset >= 0 && offset <= durationSec ? 'pass' : 'fail' },
+    ];
+    const penalty = { duration: duration === 'warn' ? 15 : 40, codec: 10, fps: 25, keyframe: 35 };
+    const score = checks.reduce((sum, c) => (c.status === 'pass' ? sum : sum - penalty[c.id]), 100);
+    const recommended = Math.min(2.5, Math.max(0.5, metadata.duration_sec));
     return {
-      ready,
+      ready: score >= 70 && checks.every((c) => c.status !== 'fail'),
       score: Math.max(0, score),
-      summary: ready
-        ? '各项参数均符合 Apple 实况照片与 iOS 17+ 锁屏实况壁纸规范，可直接无损导出。'
-        : '部分参数建议微调，以获得最佳 iPhone 锁屏动态壁纸体验。',
       recommended_start_sec: 0,
-      recommended_duration_sec: Math.min(2.4, Math.max(1.5, metadata.duration_sec)),
-      recommended_keyframe_sec: Math.min(1.2, metadata.duration_sec * 0.5),
+      recommended_duration_sec: recommended,
+      recommended_keyframe_sec: recommended * 0.75,
       checks,
     };
   }
@@ -231,7 +177,7 @@
         const record = {
           id: `rec-${Date.now()}`,
           asset_id: assetId,
-          created_at: new Date().toLocaleString('zh-CN', { hour12: false }),
+          created_at: new Date().toISOString().slice(0, 16).replace('T', ' '),
           source_name: state.metadata?.file_name || 'Demo_Video.mov',
           source_path: req.video_path,
           image_path: result.image_path,
@@ -254,21 +200,18 @@
         if (found) found.imported_to_photos = true;
         return {
           success: true,
-          channel: 'photos',
-          message: '已导入 macOS 照片库（模拟模式），开启 iCloud 照片后自动同步至 iPhone',
+          channel: 'photos_icloud',
         };
       }
       case 'airdrop_live_photo':
         return {
           success: true,
           channel: 'airdrop',
-          message: '已唤起 macOS 隔空投送 AirDrop 面板（模拟模式）',
         };
       case 'reveal_in_finder':
         return {
           success: true,
           channel: 'finder',
-          message: '已在访达中定位实况文件（模拟模式）',
         };
       case 'open_photos_app':
         return null;
@@ -313,6 +256,7 @@
   const $ = (id) => document.getElementById(id);
 
   const dom = {
+    languageSelect: $('language-select'),
     navItems: document.querySelectorAll('.nav-item'),
     navHistoryCount: $('nav-history-count'),
     navDeviceDot: $('nav-device-dot'),
@@ -448,6 +392,13 @@
     };
   }
 
+  /** Turns { code, detail } from a Tauri command into a sentence in the current language. */
+  function describeError(err) {
+    console.error(err);
+    const key = `problem.${err?.code}`;
+    return I18n.has(key) ? t(key, { detail: err.detail }) : String(err?.message ?? err);
+  }
+
   function showToast(message, type = 'info') {
     const el = document.createElement('div');
     el.className = `toast ${type}`;
@@ -462,8 +413,7 @@
 
   function updateLockScreenClock() {
     const now = new Date();
-    const weekdays = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'];
-    dom.lsDate.textContent = `${now.getMonth() + 1}月${now.getDate()}日 ${weekdays[now.getDay()]}`;
+    dom.lsDate.textContent = I18n.formatDate(now, { weekday: 'long', month: 'long', day: 'numeric' });
     const hh = String(now.getHours()).padStart(2, '0');
     const mm = String(now.getMinutes()).padStart(2, '0');
     dom.lsTime.textContent = `${hh}:${mm}`;
@@ -474,7 +424,7 @@
   // =========================================================================
 
   function switchView(viewName) {
-    if (!VIEW_TITLES[viewName]) return;
+    if (!VIEWS.includes(viewName)) return;
     state.view = viewName;
 
     dom.navItems.forEach((btn) => {
@@ -487,7 +437,7 @@
       section.classList.toggle('active', isTarget);
     });
 
-    dom.viewTitle.textContent = VIEW_TITLES[viewName];
+    dom.viewTitle.textContent = t(`view.${viewName}`);
     updateTitleBarActions();
 
     if (viewName === 'library') {
@@ -517,12 +467,15 @@
 
   async function openVideoDialog() {
     try {
-      const selectedPath = await invokeCommand('pick_video_file');
+      const selectedPath = await invokeCommand('pick_video_file', {
+        title: t('empty.pickerTitle'),
+        filterName: t('empty.pickerFilter'),
+      });
       if (selectedPath) {
         await loadVideoPath(selectedPath);
       }
     } catch (err) {
-      showToast(`打开视频失败：${err}`, 'error');
+      showToast(t('error.openVideo', { error: describeError(err) }), 'error');
     }
   }
 
@@ -564,10 +517,10 @@
       syncTimelineUI();
       await requestFramePreview(state.keyframeSec);
 
-      showToast(`已载入 ${metadata.file_name}`, 'success');
+      showToast(t('toast.loaded', { name: metadata.file_name }), 'success');
     } catch (err) {
       dom.previewLoading.hidden = true;
-      showToast(`解析视频失败：${err}`, 'error');
+      showToast(t('error.readVideo', { error: describeError(err) }), 'error');
     }
   }
 
@@ -588,7 +541,7 @@
       dom.stageTimecode.textContent = formatTimecode(res.actual_time_sec ?? timeSec);
     } catch (err) {
       if (reqId === state.frameReqId) {
-        showToast(`提取封面帧失败：${err}`, 'error');
+        showToast(t('error.extractFrame', { error: describeError(err) }), 'error');
       }
     } finally {
       if (reqId === state.frameReqId) {
@@ -639,9 +592,9 @@
       badges.push('<span class="badge badge-gold">HDR</span>');
     }
     if (m.is_passthrough_compatible) {
-      badges.push('<span class="badge badge-green">0 丢帧直通</span>');
+      badges.push(`<span class="badge badge-green">${t('badge.passthrough')}</span>`);
     } else {
-      badges.push('<span class="badge badge-orange">需重编码</span>');
+      badges.push(`<span class="badge badge-orange">${t('badge.needsReencode')}</span>`);
     }
     dom.specBadges.innerHTML = badges.join('');
   }
@@ -657,10 +610,10 @@
   }
 
   function renderReadiness() {
-    const r = state.readiness;
-    if (!r) return;
+    if (!state.readiness || !state.metadata) return;
+    const r = I18n.describeReadiness(state.readiness, state.metadata, state);
 
-    dom.readinessScore.textContent = `${r.score} 分`;
+    dom.readinessScore.textContent = t('inspector.score', { score: r.score });
     dom.readinessScore.className = 'score-pill';
     if (!r.ready || r.score < 60) {
       dom.readinessScore.classList.add('fail');
@@ -722,7 +675,7 @@
 
     const inSweetSpot = state.durationSec >= 1.5 && state.durationSec <= 3.0;
     dom.timelineClip.classList.toggle('sweet-spot', inSweetSpot);
-    dom.valDurationTag.textContent = inSweetSpot ? '锁屏黄金时长' : '建议 1.5s–3.0s';
+    dom.valDurationTag.textContent = t(inSweetSpot ? 'timeline.idealLength' : 'timeline.suggestedLength');
     dom.valDurationTag.classList.toggle('warn', !inSweetSpot);
 
     dom.handleKeyframe.style.left = `${keyPct}%`;
@@ -898,7 +851,7 @@
         durationSec: round2(state.readiness.recommended_duration_sec),
         keyframeSec: round2(state.readiness.recommended_keyframe_sec),
       }, true);
-      showToast('已应用 iOS 锁屏推荐区间', 'success');
+      showToast(t('toast.recommendedApplied'), 'success');
     });
   }
 
@@ -924,12 +877,26 @@
   // Conversion & Delivery Actions
   // =========================================================================
 
+  function renderConvertLabel() {
+    dom.btnConvertLabel.textContent = t(state.isConverting ? 'convert.running' : 'convert.button');
+  }
+
+  function renderResult() {
+    const result = state.lastResult;
+    if (!result) return;
+    dom.resultMeta.textContent = t('convert.result', {
+      mode: t(result.mode === 'passthrough' ? 'convert.modePassthrough' : 'convert.modeReencode'),
+      frames: result.dropped_frames,
+      duration: result.duration_sec.toFixed(2),
+    });
+  }
+
   async function convertCurrentVideo() {
     if (!state.metadata || state.isConverting) return;
 
     state.isConverting = true;
     dom.btnConvert.disabled = true;
-    dom.btnConvertLabel.textContent = '正在无损封装实况照片…';
+    renderConvertLabel();
 
     try {
       const request = {
@@ -944,18 +911,17 @@
       const { result } = await invokeCommand('convert_video', { request });
       state.lastResult = result;
 
-      const modeLabel = result.mode === 'passthrough' ? '无损直通' : '高保真重编码';
-      dom.resultMeta.textContent = `${modeLabel} · ${result.dropped_frames} 丢帧 · ${result.duration_sec.toFixed(2)}s`;
+      renderResult();
       dom.deliverySection.hidden = false;
 
-      showToast('实况照片已生成，可一键同步到 iPhone', 'success');
+      showToast(t('toast.converted'), 'success');
       loadHistory();
     } catch (err) {
-      showToast(`生成实况照片失败：${err}`, 'error');
+      showToast(t('error.convert', { error: describeError(err) }), 'error');
     } finally {
       state.isConverting = false;
       dom.btnConvert.disabled = false;
-      dom.btnConvertLabel.textContent = '生成实况照片';
+      renderConvertLabel();
     }
   }
 
@@ -966,10 +932,10 @@
         videoPath,
         assetId,
       });
-      showToast(outcome.message || '已导入系统照片库', outcome.success ? 'success' : 'warn');
+      showToast(t('outcome.photos_icloud'), outcome.success ? 'success' : 'warn');
       loadHistory();
     } catch (err) {
-      showToast(`导入相册失败：${err}`, 'error');
+      showToast(t('error.import', { error: describeError(err) }), 'error');
     }
   }
 
@@ -980,20 +946,18 @@
         videoPath,
         pvtPath,
       });
-      showToast(outcome.message || '已打开隔空投送 AirDrop', outcome.success ? 'success' : 'warn');
+      showToast(t('outcome.airdrop'), outcome.success ? 'success' : 'warn');
     } catch (err) {
-      showToast(`唤起 AirDrop 失败：${err}`, 'error');
+      showToast(t('error.airdrop', { error: describeError(err) }), 'error');
     }
   }
 
   async function runRevealInFinder(path) {
     try {
       const outcome = await invokeCommand('reveal_in_finder', { path });
-      if (outcome?.message) {
-        showToast(outcome.message, outcome.success ? 'info' : 'warn');
-      }
+      showToast(t('outcome.finder'), outcome.success ? 'info' : 'warn');
     } catch (err) {
-      showToast(`无法在访达中显示：${err}`, 'error');
+      showToast(t('error.finder', { error: describeError(err) }), 'error');
     }
   }
 
@@ -1007,7 +971,7 @@
       state.history = Array.isArray(records) ? records : [];
       renderHistory();
     } catch (err) {
-      showToast(`读取历史记录失败：${err}`, 'error');
+      showToast(t('error.loadHistory', { error: describeError(err) }), 'error');
     }
   }
 
@@ -1047,17 +1011,17 @@
           </div>
 
           <div class="history-badges">
-            ${isPassthrough ? '<span class="badge badge-green">0 丢帧直通</span>' : '<span class="badge badge-neutral">重编码</span>'}
-            ${rec.wallpaper_ready ? '<span class="badge badge-gold">锁屏壁纸就绪</span>' : ''}
-            ${rec.imported_to_photos ? '<span class="badge badge-blue">已导入相册</span>' : ''}
-            ${rec.files_missing ? '<span class="badge badge-red">本地文件已缺失</span>' : ''}
+            ${isPassthrough ? `<span class="badge badge-green">${t('badge.passthrough')}</span>` : `<span class="badge badge-neutral">${t('badge.reencoded')}</span>`}
+            ${rec.wallpaper_ready ? `<span class="badge badge-gold">${t('badge.wallpaperReady')}</span>` : ''}
+            ${rec.imported_to_photos ? `<span class="badge badge-blue">${t('badge.imported')}</span>` : ''}
+            ${rec.files_missing ? `<span class="badge badge-red">${t('badge.filesMissing')}</span>` : ''}
           </div>
 
           <div class="history-actions">
-            <button class="btn-secondary" data-action="photos" data-id="${escapeHtml(rec.id)}" type="button" ${disabledAttr}>导入相册</button>
+            <button class="btn-secondary" data-action="photos" data-id="${escapeHtml(rec.id)}" type="button" ${disabledAttr}>${t('library.import')}</button>
             <button class="btn-secondary" data-action="airdrop" data-id="${escapeHtml(rec.id)}" type="button" ${disabledAttr}>AirDrop</button>
-            <button class="btn-secondary" data-action="finder" data-id="${escapeHtml(rec.id)}" type="button" ${disabledAttr}>访达</button>
-            <button class="btn-ghost btn-danger-ghost" data-action="delete" data-id="${escapeHtml(rec.id)}" type="button">删除</button>
+            <button class="btn-secondary" data-action="finder" data-id="${escapeHtml(rec.id)}" type="button" ${disabledAttr}>${t('library.finder')}</button>
+            <button class="btn-ghost btn-danger-ghost" data-action="delete" data-id="${escapeHtml(rec.id)}" type="button">${t('library.delete')}</button>
           </div>
         </article>
       `;
@@ -1083,9 +1047,9 @@
         const updated = await invokeCommand('delete_history_record', { id });
         state.history = Array.isArray(updated) ? updated : state.history.filter((x) => x.id !== id);
         renderHistory();
-        showToast('已删除该条历史记录', 'info');
+        showToast(t('toast.recordDeleted'), 'info');
       } catch (err) {
-        showToast(`删除记录失败：${err}`, 'error');
+        showToast(t('error.deleteRecord', { error: describeError(err) }), 'error');
       }
     }
   }
@@ -1104,14 +1068,14 @@
       if (showFeedback) {
         showToast(
           state.devices.length > 0
-            ? `已检测到 ${state.devices.length} 台 Apple 设备`
-            : '未检测到 USB 连接的 iPhone（可直接使用 iCloud 或 AirDrop 无线同步）',
+            ? t('toast.devicesFound', { count: state.devices.length })
+            : t('toast.devicesNone'),
           state.devices.length > 0 ? 'success' : 'info'
         );
       }
     } catch (err) {
       if (showFeedback) {
-        showToast(`检测设备失败：${err}`, 'error');
+        showToast(t('error.detectDevices', { error: describeError(err) }), 'error');
       }
     }
   }
@@ -1121,13 +1085,13 @@
     const connected = count > 0;
 
     dom.navDeviceDot.classList.toggle('connected', connected);
-    dom.navDeviceDot.title = connected ? `已连接 ${state.devices[0].name}` : '未检测到 USB iPhone';
+    dom.navDeviceDot.title = connected ? t('devices.connectedName', { name: state.devices[0].name }) : t('devices.none');
     dom.titleDeviceDot.classList.toggle('connected', connected);
     dom.titleDeviceText.textContent = connected
       ? count === 1
         ? state.devices[0].name
-        : `已连接 ${count} 台 iPhone`
-      : '未连接 USB iPhone';
+        : t('devices.connectedCount', { count })
+      : t('devices.notConnected');
 
     if (!connected) {
       dom.deviceList.innerHTML = `
@@ -1140,11 +1104,11 @@
               </svg>
             </div>
             <div class="device-info">
-              <div class="device-name">未检测到通过 USB 连接的 iPhone</div>
-              <div class="device-detail">无需连接数据线也可通过「导入系统相册 + iCloud」或「隔空投送 AirDrop」无损同步到 iPhone。</div>
+              <div class="device-name">${t('devices.emptyTitle')}</div>
+              <div class="device-detail">${t('devices.emptyHint')}</div>
             </div>
           </div>
-          <button class="btn-secondary" id="btn-empty-refresh-devices" type="button">重新检测</button>
+          <button class="btn-secondary" id="btn-empty-refresh-devices" type="button">${t('devices.checkAgain')}</button>
         </div>
       `;
       const btn = $('btn-empty-refresh-devices');
@@ -1266,21 +1230,21 @@
         if (state.metadata) {
           convertCurrentVideo();
         } else {
-          showToast('请先选择或拖入视频文件 (⌘O)', 'info');
+          showToast(t('toast.needVideo'), 'info');
         }
       } else if (key === 'i' && !e.shiftKey) {
         e.preventDefault();
         if (state.lastResult) {
           runImportToPhotos(state.lastResult.image_path, state.lastResult.video_path, state.lastResult.asset_id);
         } else {
-          showToast('请先生成实况照片 (⌘E)，再导入系统相册', 'info');
+          showToast(t('toast.needLivePhotoImport'), 'info');
         }
       } else if (key === 'a' && e.shiftKey) {
         e.preventDefault();
         if (state.lastResult) {
           runAirDrop(state.lastResult.image_path, state.lastResult.video_path, state.lastResult.pvt_path);
         } else {
-          showToast('请先生成实况照片 (⌘E)，再隔空投送 AirDrop', 'info');
+          showToast(t('toast.needLivePhotoAirdrop'), 'info');
         }
       } else if (key === 'r' && !e.shiftKey) {
         e.preventDefault();
@@ -1352,9 +1316,9 @@
     dom.btnOpenPhotosApp.addEventListener('click', async () => {
       try {
         await invokeCommand('open_photos_app');
-        showToast('正在打开 macOS 照片 App', 'info');
+        showToast(t('toast.openingPhotos'), 'info');
       } catch (err) {
-        showToast(`无法打开照片 App：${err}`, 'error');
+        showToast(t('error.openPhotos', { error: describeError(err) }), 'error');
       }
     });
 
@@ -1365,7 +1329,31 @@
     });
   }
 
+  function setupLanguageMenu() {
+    dom.languageSelect.replaceChildren(
+      ...I18n.languages().map(({ code, name }) => new Option(name, code)),
+    );
+    dom.languageSelect.value = I18n.language;
+    dom.languageSelect.addEventListener('change', () => I18n.setLanguage(dom.languageSelect.value));
+    I18n.onChange(renderAll);
+  }
+
+  /** Redraws everything this file writes itself; I18n.apply() handles the static page text. */
+  function renderAll() {
+    dom.viewTitle.textContent = t(`view.${state.view}`);
+    updateLockScreenClock();
+    renderSourceSpecs();
+    renderReadiness();
+    syncTimelineUI();
+    renderConvertLabel();
+    renderResult();
+    renderHistory();
+    renderDevices();
+  }
+
   function init() {
+    I18n.init();
+    setupLanguageMenu();
     bindEvents();
     setupTimelineInteractions();
     setupDragAndDrop();

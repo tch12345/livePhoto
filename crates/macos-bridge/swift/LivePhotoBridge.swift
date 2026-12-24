@@ -21,7 +21,15 @@ private struct SuccessEnvelope<P: Encodable>: Encodable {
 
 private struct ErrorEnvelope: Encodable {
     let ok: Bool
-    let error: String
+    let code: String
+    let detail: String
+}
+
+/// An error the UI translates by `code` (see `problem.*` in ui/i18n/locales).
+/// `detail` is for logs, plus the few messages that show the system's own explanation.
+private struct BridgeFailure: Error {
+    let code: String
+    let detail: String
 }
 
 private func jsonSuccess<T: Encodable>(_ payload: T) -> UnsafeMutablePointer<CChar> {
@@ -30,16 +38,22 @@ private func jsonSuccess<T: Encodable>(_ payload: T) -> UnsafeMutablePointer<CCh
        let str = String(data: data, encoding: .utf8) {
         return makeCString(str)
     }
-    return jsonError("Failed to encode JSON response")
+    return jsonError("internal", "Failed to encode JSON response")
 }
 
-private func jsonError(_ message: String) -> UnsafeMutablePointer<CChar> {
-    let encoder = JSONEncoder()
-    if let data = try? encoder.encode(ErrorEnvelope(ok: false, error: message)),
+private func jsonError(_ code: String, _ detail: String) -> UnsafeMutablePointer<CChar> {
+    if let data = try? JSONEncoder().encode(ErrorEnvelope(ok: false, code: code, detail: detail)),
        let str = String(data: data, encoding: .utf8) {
         return makeCString(str)
     }
-    return makeCString("{\"ok\":false,\"error\":\"Unknown serialization error\"}")
+    return makeCString("{\"ok\":false,\"code\":\"internal\",\"detail\":\"Unknown serialization error\"}")
+}
+
+private func jsonError(_ error: Error, fallback code: String) -> UnsafeMutablePointer<CChar> {
+    if let failure = error as? BridgeFailure {
+        return jsonError(failure.code, failure.detail)
+    }
+    return jsonError(code, error.localizedDescription)
 }
 
 /// Bridges an async macOS 13+ AVFoundation load call to a synchronous C ABI entry point.
@@ -74,11 +88,7 @@ private func loadAssetMetadata(_ asset: AVURLAsset) throws -> LoadedAssetMetadat
         let duration = try await asset.load(.duration)
         let videoTracks = try await asset.loadTracks(withMediaType: .video)
         guard let videoTrack = videoTracks.first else {
-            throw NSError(
-                domain: "LivePhotoBridge",
-                code: 100,
-                userInfo: [NSLocalizedDescriptionKey: "未在文件中检测到有效视频轨道"]
-            )
+            throw BridgeFailure(code: "no_video", detail: "No video track in the file")
         }
         let audioTracks = try await asset.loadTracks(withMediaType: .audio)
         let audioTrack = audioTracks.first
@@ -155,12 +165,12 @@ private struct ProbePayload: Encodable {
 @_cdecl("lp_probe_video")
 public func lp_probe_video(_ pathPtr: UnsafePointer<CChar>?) -> UnsafeMutablePointer<CChar> {
     guard let pathPtr = pathPtr else {
-        return jsonError("Video path pointer is null")
+        return jsonError("internal", "Video path pointer is null")
     }
     let path = String(cString: pathPtr)
     let url = URL(fileURLWithPath: path)
     guard FileManager.default.fileExists(atPath: path) else {
-        return jsonError("视频文件不存在: \(path)")
+        return jsonError("file_missing", path)
     }
 
     let asset = AVURLAsset(url: url)
@@ -168,7 +178,7 @@ public func lp_probe_video(_ pathPtr: UnsafePointer<CChar>?) -> UnsafeMutablePoi
     do {
         loaded = try loadAssetMetadata(asset)
     } catch {
-        return jsonError(error.localizedDescription)
+        return jsonError(error, fallback: "read_failed")
     }
 
     let durationSec = loaded.durationSec
@@ -243,7 +253,7 @@ public func lp_extract_frame_data_url(
     _ maxWidth: UInt32
 ) -> UnsafeMutablePointer<CChar> {
     guard let pathPtr = pathPtr else {
-        return jsonError("Video path pointer is null")
+        return jsonError("internal", "Video path pointer is null")
     }
     let path = String(cString: pathPtr)
     let url = URL(fileURLWithPath: path)
@@ -264,12 +274,12 @@ public func lp_extract_frame_data_url(
         let cgImage = try generator.copyCGImage(at: targetTime, actualTime: &actualTime)
         let data = NSMutableData()
         guard let dest = CGImageDestinationCreateWithData(data, UTType.jpeg.identifier as CFString, 1, nil) else {
-            return jsonError("无法创建预览图编码器")
+            return jsonError("frame_failed", "Could not create the preview encoder")
         }
         let opts: [CFString: Any] = [kCGImageDestinationLossyCompressionQuality: 0.85]
         CGImageDestinationAddImage(dest, cgImage, opts as CFDictionary)
         guard CGImageDestinationFinalize(dest) else {
-            return jsonError("生成预览图失败")
+            return jsonError("frame_failed", "Could not encode the preview")
         }
         let base64 = (data as Data).base64EncodedString()
         return jsonSuccess(FramePreviewPayload(
@@ -277,7 +287,7 @@ public func lp_extract_frame_data_url(
             actual_time_sec: CMTimeGetSeconds(actualTime)
         ))
     } catch {
-        return jsonError("提取预览帧失败: \(error.localizedDescription)")
+        return jsonError(error, fallback: "frame_failed")
     }
 }
 
@@ -315,7 +325,7 @@ private func writeHeicKeyFrame(
 
     let targetType = UTType.heic.identifier as CFString
     guard let dest = CGImageDestinationCreateWithURL(outputURL as CFURL, targetType, 1, nil) else {
-        throw NSError(domain: "LivePhotoBridge", code: 101, userInfo: [NSLocalizedDescriptionKey: "无法创建 HEIC 输出文件"])
+        throw BridgeFailure(code: "write_failed", detail: "Could not create the HEIC file")
     }
 
     let properties: [CFString: Any] = [
@@ -327,7 +337,7 @@ private func writeHeicKeyFrame(
 
     CGImageDestinationAddImage(dest, cgImage, properties as CFDictionary)
     guard CGImageDestinationFinalize(dest) else {
-        throw NSError(domain: "LivePhotoBridge", code: 102, userInfo: [NSLocalizedDescriptionKey: "写入 HEIC 实况封面图失败"])
+        throw BridgeFailure(code: "write_failed", detail: "Could not write the HEIC file")
     }
 }
 
@@ -393,7 +403,7 @@ private func writePairedMovie(
     let videoReaderOutput = AVAssetReaderTrackOutput(track: videoTrack, outputSettings: videoOutputSettings)
     videoReaderOutput.alwaysCopiesSampleData = false
     guard reader.canAdd(videoReaderOutput) else {
-        throw NSError(domain: "LivePhotoBridge", code: 201, userInfo: [NSLocalizedDescriptionKey: "无法添加视频读取器轨道"])
+        throw BridgeFailure(code: "read_failed", detail: "Could not read the video track")
     }
     reader.add(videoReaderOutput)
 
@@ -421,7 +431,7 @@ private func writePairedMovie(
     videoWriterInput.expectsMediaDataInRealTime = false
     videoWriterInput.transform = loaded.preferredTransform
     guard writer.canAdd(videoWriterInput) else {
-        throw NSError(domain: "LivePhotoBridge", code: 202, userInfo: [NSLocalizedDescriptionKey: "无法添加视频写入器轨道"])
+        throw BridgeFailure(code: "write_failed", detail: "Could not add the video track")
     }
     writer.add(videoWriterInput)
 
@@ -444,21 +454,21 @@ private func writePairedMovie(
 
     // Still-Image-Time Timed Metadata Track
     guard let metaFormat = createStillImageTimeMetadataFormat() else {
-        throw NSError(domain: "LivePhotoBridge", code: 203, userInfo: [NSLocalizedDescriptionKey: "无法创建 still-image-time 元数据格式"])
+        throw BridgeFailure(code: "write_failed", detail: "Could not create the still-image-time format")
     }
     let metaWriterInput = AVAssetWriterInput(mediaType: .metadata, outputSettings: nil, sourceFormatHint: metaFormat)
     metaWriterInput.expectsMediaDataInRealTime = false
     let metaAdaptor = AVAssetWriterInputMetadataAdaptor(assetWriterInput: metaWriterInput)
     guard writer.canAdd(metaWriterInput) else {
-        throw NSError(domain: "LivePhotoBridge", code: 204, userInfo: [NSLocalizedDescriptionKey: "无法添加实况元数据轨道"])
+        throw BridgeFailure(code: "write_failed", detail: "Could not add the metadata track")
     }
     writer.add(metaWriterInput)
 
     guard reader.startReading() else {
-        throw reader.error ?? NSError(domain: "LivePhotoBridge", code: 205, userInfo: [NSLocalizedDescriptionKey: "读取源视频失败"])
+        throw reader.error ?? BridgeFailure(code: "read_failed", detail: "Could not start reading the source")
     }
     guard writer.startWriting() else {
-        throw writer.error ?? NSError(domain: "LivePhotoBridge", code: 206, userInfo: [NSLocalizedDescriptionKey: "启动输出视频写入器失败"])
+        throw writer.error ?? BridgeFailure(code: "write_failed", detail: "Could not start writing the movie")
     }
     writer.startSession(atSourceTime: timeRange.start)
 
@@ -479,10 +489,7 @@ private func writePairedMovie(
     metaAdaptor.append(AVTimedMetadataGroup(items: [stillItem], timeRange: stillRange))
     metaWriterInput.markAsFinished()
 
-    let incompleteError = NSError(
-        domain: "LivePhotoBridge", code: 208,
-        userInfo: [NSLocalizedDescriptionKey: "源视频未能完整读取"]
-    )
+    let incompleteError = BridgeFailure(code: "read_failed", detail: "The source could not be read completely")
     let group = DispatchGroup()
     let queue = DispatchQueue(label: "com.livephotostudio.remux", qos: .userInitiated)
     var lastVideoEnd: CMTime = timeRange.start
@@ -545,7 +552,12 @@ private func writePairedMovie(
 
     // copyNextSampleBuffer() returns nil both at the end and on failure; only the status tells them apart.
     if writer.status == .failed || writeError != nil || reader.status != .completed {
-        let failure = writer.error ?? writeError ?? reader.error ?? incompleteError
+        let failure: Error
+        if let error = writer.error ?? writeError {
+            failure = BridgeFailure(code: "write_failed", detail: error.localizedDescription)
+        } else {
+            failure = BridgeFailure(code: "read_failed", detail: reader.error?.localizedDescription ?? incompleteError.detail)
+        }
         reader.cancelReading()
         writer.cancelWriting()
         throw failure
@@ -558,7 +570,7 @@ private func writePairedMovie(
     finishSemaphore.wait()
 
     if writer.status != .completed {
-        throw writer.error ?? NSError(domain: "LivePhotoBridge", code: 207, userInfo: [NSLocalizedDescriptionKey: "完成实况视频封装失败"])
+        throw writer.error ?? BridgeFailure(code: "write_failed", detail: "Could not finish the movie")
     }
 
     let measuredDur = CMTimeSubtract(lastVideoEnd, timeRange.start).seconds
@@ -569,8 +581,8 @@ private func writePairedMovie(
 /// Reopens the finished movie, checks its Live Photo metadata and returns how many video frames it holds.
 private func verifyPairedMovie(at url: URL, assetIdentifier: String) throws -> Int {
     try runBlocking {
-        func invalid(_ reason: String) -> NSError {
-            NSError(domain: "LivePhotoBridge", code: 209, userInfo: [NSLocalizedDescriptionKey: reason])
+        func invalid(_ reason: String) -> BridgeFailure {
+            BridgeFailure(code: "write_failed", detail: reason)
         }
         let movie = AVURLAsset(url: url)
         let identifiers = AVMetadataItem.metadataItems(
@@ -578,14 +590,14 @@ private func verifyPairedMovie(at url: URL, assetIdentifier: String) throws -> I
             filteredByIdentifier: .quickTimeMetadataContentIdentifier
         )
         guard try await identifiers.first?.load(.stringValue) == assetIdentifier else {
-            throw invalid("输出视频缺少实况照片标识")
+            throw invalid("The output has no Live Photo identifier")
         }
         guard try await !movie.loadTracks(withMediaType: .metadata).isEmpty else {
-            throw invalid("输出视频缺少封面帧时间")
+            throw invalid("The output has no cover frame time")
         }
         guard let track = try await movie.loadTracks(withMediaType: .video).first,
               let cursor = track.makeSampleCursorAtFirstSampleInDecodeOrder() else {
-            throw invalid("输出视频没有画面")
+            throw invalid("The output has no video frames")
         }
         var frames = 1
         while cursor.stepInDecodeOrder(byCount: 1) == 1 { frames += 1 }
@@ -619,7 +631,7 @@ public func lp_convert_video_to_live_photo(
     _ losslessPassthrough: Bool
 ) -> UnsafeMutablePointer<CChar> {
     guard let videoPathPtr = videoPathPtr, let outputDirPtr = outputDirPtr else {
-        return jsonError("无效的参数指针")
+        return jsonError("internal", "Null argument")
     }
 
     let videoPath = String(cString: videoPathPtr)
@@ -632,7 +644,7 @@ public func lp_convert_video_to_live_photo(
     do {
         loaded = try loadAssetMetadata(asset)
     } catch {
-        return jsonError(error.localizedDescription)
+        return jsonError(error, fallback: "read_failed")
     }
 
     let assetId = UUID().uuidString
@@ -690,7 +702,7 @@ public func lp_convert_video_to_live_photo(
             dropped_frames: UInt32(max(0, framesAppended - frameCount))
         ))
     } catch {
-        return jsonError("生成实况照片失败: \(error.localizedDescription)")
+        return jsonError(error, fallback: "write_failed")
     }
 }
 
@@ -699,7 +711,6 @@ public func lp_convert_video_to_live_photo(
 private struct ActionPayload: Encodable {
     let success: Bool
     let channel: String
-    let message: String
 }
 
 @_cdecl("lp_import_to_macos_photos")
@@ -708,7 +719,7 @@ public func lp_import_to_macos_photos(
     _ videoPathPtr: UnsafePointer<CChar>?
 ) -> UnsafeMutablePointer<CChar> {
     guard let imagePathPtr = imagePathPtr, let videoPathPtr = videoPathPtr else {
-        return jsonError("无效的文件路径")
+        return jsonError("internal", "Null file path")
     }
     let imageURL = URL(fileURLWithPath: String(cString: imagePathPtr))
     let videoURL = URL(fileURLWithPath: String(cString: videoPathPtr))
@@ -722,7 +733,7 @@ public func lp_import_to_macos_photos(
     authSem.wait()
 
     guard authStatus == .authorized || authStatus == .limited else {
-        return jsonError("未获得“照片”图库写入权限，请在 系统设置 > 隐私与安全性 > 照片 中授权 LivePhoto Studio")
+        return jsonError("photos_denied", "Photos access not granted")
     }
 
     let importSem = DispatchSemaphore(value: 0)
@@ -745,13 +756,12 @@ public func lp_import_to_macos_photos(
     importSem.wait()
 
     if let err = importError {
-        return jsonError("写入 macOS 照片图库失败: \(err.localizedDescription)")
+        return jsonError("photos_failed", err.localizedDescription)
     }
 
     return jsonSuccess(ActionPayload(
         success: true,
-        channel: "photos_icloud",
-        message: "已作为原生实况照片写入 macOS 照片图库，开启 iCloud 照片后将自动原画同步至 iPhone。"
+        channel: "photos_icloud"
     ))
 }
 
@@ -764,7 +774,7 @@ public func lp_airdrop_live_photo(
     _ pvtPathPtr: UnsafePointer<CChar>?
 ) -> UnsafeMutablePointer<CChar> {
     guard let imagePathPtr = imagePathPtr, let videoPathPtr = videoPathPtr else {
-        return jsonError("无效的文件路径")
+        return jsonError("internal", "Null file path")
     }
     let imageURL = URL(fileURLWithPath: String(cString: imagePathPtr))
     let videoURL = URL(fileURLWithPath: String(cString: videoPathPtr))
@@ -791,13 +801,12 @@ public func lp_airdrop_live_photo(
     sem.wait()
 
     if !launched {
-        return jsonError("无法启动隔空投送（AirDrop），请确认 Mac 已开启 Wi-Fi 与蓝牙")
+        return jsonError("airdrop_unavailable", "AirDrop could not be opened")
     }
 
     return jsonSuccess(ActionPayload(
         success: true,
-        channel: "airdrop",
-        message: "已唤起隔空投送（AirDrop），请在弹窗中选择你的 iPhone 接收实况照片。"
+        channel: "airdrop"
     ))
 }
 
@@ -806,7 +815,7 @@ public func lp_airdrop_live_photo(
 @_cdecl("lp_reveal_in_finder")
 public func lp_reveal_in_finder(_ pathPtr: UnsafePointer<CChar>?) -> UnsafeMutablePointer<CChar> {
     guard let pathPtr = pathPtr else {
-        return jsonError("路径为空")
+        return jsonError("internal", "Null path")
     }
     let url = URL(fileURLWithPath: String(cString: pathPtr))
     DispatchQueue.main.async {
@@ -814,7 +823,6 @@ public func lp_reveal_in_finder(_ pathPtr: UnsafePointer<CChar>?) -> UnsafeMutab
     }
     return jsonSuccess(ActionPayload(
         success: true,
-        channel: "finder",
-        message: "已在访达中显示"
+        channel: "finder"
     ))
 }

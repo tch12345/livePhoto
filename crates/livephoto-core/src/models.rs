@@ -27,8 +27,6 @@ pub enum CheckStatus {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WallpaperCheckItem {
     pub id: String,
-    pub label: String,
-    pub detail: String,
     pub status: CheckStatus,
 }
 
@@ -36,7 +34,6 @@ pub struct WallpaperCheckItem {
 pub struct WallpaperReadiness {
     pub ready: bool,
     pub score: u8,
-    pub summary: String,
     pub recommended_start_sec: f64,
     pub recommended_duration_sec: f64,
     pub recommended_keyframe_sec: f64,
@@ -107,5 +104,4 @@ pub struct ConnectedDevice {
 pub struct ImportOutcome {
     pub success: bool,
     pub channel: String,
-    pub message: String,
 }

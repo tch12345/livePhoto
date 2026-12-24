@@ -4,7 +4,12 @@
 <plist version="1.0">
 <dict>
     <key>CFBundleDevelopmentRegion</key>
-    <string>zh_CN</string>
+    <string>en</string>
+    <key>CFBundleLocalizations</key>
+    <array>
+        <string>en</string>
+        <string>zh-Hans</string>
+    </array>
     <key>CFBundleDisplayName</key>
     <string>LivePhoto Studio</string>
     <key>CFBundleExecutable</key>
@@ -32,8 +37,8 @@
     <key>NSSupportsAutomaticGraphicsSwitching</key>
     <true/>
     <key>NSPhotoLibraryUsageDescription</key>
-    <string>LivePhoto Studio 需要访问您的照片库，以便将生成的无损实况照片写入系统相册并通过 iCloud 同步至 iPhone。</string>
+    <string>LivePhoto Studio needs access to your photo library to add the Live Photos you create.</string>
     <key>NSPhotoLibraryAddUsageDescription</key>
-    <string>LivePhoto Studio 需要向您的照片库添加无损实况照片（HEIC + MOV）。</string>
+    <string>LivePhoto Studio adds the Live Photos you create to your photo library.</string>
 </dict>
 </plist>

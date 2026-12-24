@@ -9,6 +9,7 @@ use serde::Serialize;
 use tauri::State;
 use uuid::Uuid;
 
+use crate::error::CommandError;
 use crate::state::AppState;
 
 #[derive(Debug, Serialize)]
@@ -29,12 +30,12 @@ pub struct ConvertResponse {
     pub history_record: HistoryRecord,
 }
 
-/// Opens a native macOS file picker sheet for selecting a source video.
+/// Opens a native macOS file picker for a source video. The UI passes its text already translated.
 #[tauri::command]
-pub async fn pick_video_file() -> Result<Option<String>, String> {
+pub async fn pick_video_file(title: String, filter_name: String) -> Result<Option<String>, CommandError> {
     let handle = rfd::AsyncFileDialog::new()
-        .set_title("选择视频文件")
-        .add_filter("视频文件", &["mov", "mp4", "m4v"])
+        .set_title(title)
+        .add_filter(filter_name, &["mov", "mp4", "m4v"])
         .pick_file()
         .await;
 
@@ -43,9 +44,9 @@ pub async fn pick_video_file() -> Result<Option<String>, String> {
 
 /// Probes a video via AVFoundation and evaluates initial iOS 17+ Lock Screen Wallpaper readiness.
 #[tauri::command]
-pub async fn probe_video(path: String) -> Result<ProbeResponse, String> {
+pub async fn probe_video(path: String) -> Result<ProbeResponse, CommandError> {
     tauri::async_runtime::spawn_blocking(move || {
-        let metadata = macos_bridge::probe_video(&path).map_err(|e| e.to_string())?;
+        let metadata = macos_bridge::probe_video(&path).map_err(CommandError::from)?;
         let rec_duration = metadata.duration_sec.clamp(0.5, 2.5);
         let rec_start = 0.0;
         let rec_keyframe = (rec_start + rec_duration * 0.75).min(metadata.duration_sec.max(0.0));
@@ -57,7 +58,7 @@ pub async fn probe_video(path: String) -> Result<ProbeResponse, String> {
         })
     })
     .await
-    .map_err(|e| format!("视频解析任务异常中断: {e}"))?
+    .map_err(CommandError::internal)?
 }
 
 /// Pure, synchronous-fast readiness evaluation when the user scrubs the timeline.
@@ -77,59 +78,59 @@ pub async fn extract_frame_preview(
     path: String,
     time_sec: f64,
     max_width: Option<u32>,
-) -> Result<FramePreviewResponse, String> {
+) -> Result<FramePreviewResponse, CommandError> {
     let width = max_width.unwrap_or(1200);
     tauri::async_runtime::spawn_blocking(move || {
         let preview = macos_bridge::extract_frame_preview(&path, time_sec, width)
-            .map_err(|e| e.to_string())?;
+            .map_err(CommandError::from)?;
         Ok(FramePreviewResponse {
             data_url: preview.data_url,
             actual_time_sec: preview.actual_time_sec,
         })
     })
     .await
-    .map_err(|e| format!("帧预览任务异常中断: {e}"))?
+    .map_err(CommandError::internal)?
 }
 
 /// Moves a file or directory (such as a `.pvt` bundle) from staging to final export directory.
 /// Uses atomic `fs::rename` first, falling back to recursive copy + remove on cross-device moves.
-fn move_entry_atomic(src: &Path, dst: &Path) -> Result<(), String> {
+fn move_entry_atomic(src: &Path, dst: &Path) -> Result<(), CommandError> {
     if fs::rename(src, dst).is_ok() {
         return Ok(());
     }
     copy_recursive(src, dst)?;
     if src.is_dir() {
-        fs::remove_dir_all(src).map_err(|e| format!("清理暂存目录失败: {e}"))?;
+        fs::remove_dir_all(src).map_err(CommandError::storage)?;
     } else {
-        fs::remove_file(src).map_err(|e| format!("清理暂存文件失败: {e}"))?;
+        fs::remove_file(src).map_err(CommandError::storage)?;
     }
     Ok(())
 }
 
-fn copy_recursive(src: &Path, dst: &Path) -> Result<(), String> {
+fn copy_recursive(src: &Path, dst: &Path) -> Result<(), CommandError> {
     if src.is_dir() {
-        fs::create_dir_all(dst).map_err(|e| format!("创建目标目录失败: {e}"))?;
-        let entries = fs::read_dir(src).map_err(|e| format!("读取暂存目录失败: {e}"))?;
+        fs::create_dir_all(dst).map_err(CommandError::storage)?;
+        let entries = fs::read_dir(src).map_err(CommandError::storage)?;
         for entry in entries {
-            let entry = entry.map_err(|e| format!("读取暂存项失败: {e}"))?;
+            let entry = entry.map_err(CommandError::storage)?;
             let child_src = entry.path();
             let child_dst = dst.join(entry.file_name());
             copy_recursive(&child_src, &child_dst)?;
         }
     } else {
-        fs::copy(src, dst).map_err(|e| format!("复制输出文件失败: {e}"))?;
+        fs::copy(src, dst).map_err(CommandError::storage)?;
     }
     Ok(())
 }
 
-fn move_staged_artifact(staged_path: &str, export_dir: &Path) -> Result<String, String> {
+fn move_staged_artifact(staged_path: &str, export_dir: &Path) -> Result<String, CommandError> {
     let src = PathBuf::from(staged_path);
     if !src.exists() {
-        return Err(format!("暂存产物缺失: {}", src.display()));
+        return Err(CommandError::storage(format!("missing {}", src.display())));
     }
     let file_name = src
         .file_name()
-        .ok_or_else(|| format!("无效产物路径: {}", src.display()))?;
+        .ok_or_else(|| CommandError::storage(format!("invalid path {}", src.display())))?;
     let dst = export_dir.join(file_name);
     move_entry_atomic(&src, &dst)?;
     Ok(dst.to_string_lossy().into_owned())
@@ -144,14 +145,14 @@ fn move_staged_artifact(staged_path: &str, export_dir: &Path) -> Result<String, 
 pub async fn convert_video(
     request: ConversionRequest,
     state: State<'_, AppState>,
-) -> Result<ConvertResponse, String> {
+) -> Result<ConvertResponse, CommandError> {
     let paths = state.paths.clone();
     let history = state.history.clone();
 
     tauri::async_runtime::spawn_blocking(move || {
         let staging_dir = paths
             .create_staging_dir()
-            .map_err(|e| format!("创建暂存目录失败: {e}"))?;
+            .map_err(CommandError::from)?;
         let staging_str = staging_dir.to_string_lossy().into_owned();
 
         let staged_result = macos_bridge::convert_video_to_live_photo(
@@ -167,7 +168,7 @@ pub async fn convert_video(
             Ok(res) => res,
             Err(err) => {
                 let _ = fs::remove_dir_all(&staging_dir);
-                return Err(err.to_string());
+                return Err(err.into());
             }
         };
 
@@ -187,11 +188,11 @@ pub async fn convert_video(
             Ok(dir) => dir,
             Err(err) => {
                 let _ = fs::remove_dir_all(&staging_dir);
-                return Err(format!("创建导出目录失败: {err}"));
+                return Err(err.into());
             }
         };
 
-        let publish_outcome = (|| -> Result<(), String> {
+        let publish_outcome = (|| -> Result<(), CommandError> {
             result.image_path = move_staged_artifact(&result.image_path, &export_dir)?;
             result.video_path = move_staged_artifact(&result.video_path, &export_dir)?;
             result.pvt_path = move_staged_artifact(&result.pvt_path, &export_dir)?;
@@ -235,10 +236,10 @@ pub async fn convert_video(
         {
             let store = history
                 .lock()
-                .map_err(|_| "历史记录存储锁已损坏".to_string())?;
+                .map_err(CommandError::internal)?;
             store
                 .append(history_record.clone())
-                .map_err(|e| format!("保存历史记录失败: {e}"))?;
+                .map_err(CommandError::from)?;
         }
 
         Ok(ConvertResponse {
@@ -247,7 +248,7 @@ pub async fn convert_video(
         })
     })
     .await
-    .map_err(|e| format!("实况转换任务异常中断: {e}"))?
+    .map_err(CommandError::internal)?
 }
 
 /// Imports a generated Live Photo pair into macOS Photos via PhotoKit and marks history.
@@ -257,12 +258,12 @@ pub async fn import_to_photos(
     video_path: String,
     asset_id: Option<String>,
     state: State<'_, AppState>,
-) -> Result<ImportOutcome, String> {
+) -> Result<ImportOutcome, CommandError> {
     let history = state.history.clone();
 
     tauri::async_runtime::spawn_blocking(move || {
         let outcome = device_sync::import_via_photos(&image_path, &video_path)
-            .map_err(|e| e.to_string())?;
+            .map_err(CommandError::from)?;
 
         if outcome.success {
             if let Some(ref aid) = asset_id {
@@ -275,7 +276,7 @@ pub async fn import_to_photos(
         Ok(outcome)
     })
     .await
-    .map_err(|e| format!("导入照片库任务异常中断: {e}"))?
+    .map_err(CommandError::internal)?
 }
 
 /// Opens the macOS AirDrop sharing service picker for the generated Live Photo.
@@ -284,49 +285,49 @@ pub async fn airdrop_live_photo(
     image_path: String,
     video_path: String,
     pvt_path: String,
-) -> Result<ImportOutcome, String> {
+) -> Result<ImportOutcome, CommandError> {
     tauri::async_runtime::spawn_blocking(move || {
         device_sync::send_via_airdrop(&image_path, &video_path, &pvt_path)
-            .map_err(|e| e.to_string())
+            .map_err(CommandError::from)
     })
     .await
-    .map_err(|e| format!("AirDrop 分享任务异常中断: {e}"))?
+    .map_err(CommandError::internal)?
 }
 
 /// Reveals a file or `.pvt` bundle in macOS Finder.
 #[tauri::command]
-pub async fn reveal_in_finder(path: String) -> Result<ImportOutcome, String> {
+pub async fn reveal_in_finder(path: String) -> Result<ImportOutcome, CommandError> {
     tauri::async_runtime::spawn_blocking(move || {
-        macos_bridge::reveal_in_finder(&path).map_err(|e| e.to_string())
+        macos_bridge::reveal_in_finder(&path).map_err(CommandError::from)
     })
     .await
-    .map_err(|e| format!("访达定位任务异常中断: {e}"))?
+    .map_err(CommandError::internal)?
 }
 
 /// Launches or focuses the macOS Photos application.
 #[tauri::command]
-pub fn open_photos_app() -> Result<(), String> {
-    device_sync::open_photos_app().map_err(|e| e.to_string())
+pub fn open_photos_app() -> Result<(), CommandError> {
+    device_sync::open_photos_app().map_err(CommandError::from)
 }
 
 /// Lists USB-connected iPhones/iPads via `system_profiler` off the UI thread.
 #[tauri::command]
-pub async fn list_connected_iphones() -> Result<Vec<ConnectedDevice>, String> {
+pub async fn list_connected_iphones() -> Result<Vec<ConnectedDevice>, CommandError> {
     tauri::async_runtime::spawn_blocking(move || {
-        device_sync::list_connected_iphones().map_err(|e| e.to_string())
+        device_sync::list_connected_iphones().map_err(CommandError::from)
     })
     .await
-    .map_err(|e| format!("设备检测任务异常中断: {e}"))?
+    .map_err(CommandError::internal)?
 }
 
 /// Loads all persisted conversion history records (auto-flagging missing files).
 #[tauri::command]
-pub fn get_history(state: State<'_, AppState>) -> Result<Vec<HistoryRecord>, String> {
+pub fn get_history(state: State<'_, AppState>) -> Result<Vec<HistoryRecord>, CommandError> {
     let store = state
         .history
         .lock()
-        .map_err(|_| "历史记录存储锁已损坏".to_string())?;
-    store.load().map_err(|e| format!("读取历史记录失败: {e}"))
+        .map_err(CommandError::internal)?;
+    store.load().map_err(CommandError::from)
 }
 
 /// Removes a history entry by ID and returns the updated list.
@@ -334,12 +335,12 @@ pub fn get_history(state: State<'_, AppState>) -> Result<Vec<HistoryRecord>, Str
 pub fn delete_history_record(
     id: String,
     state: State<'_, AppState>,
-) -> Result<Vec<HistoryRecord>, String> {
+) -> Result<Vec<HistoryRecord>, CommandError> {
     let store = state
         .history
         .lock()
-        .map_err(|_| "历史记录存储锁已损坏".to_string())?;
+        .map_err(CommandError::internal)?;
     store
         .remove(&id)
-        .map_err(|e| format!("删除历史记录失败: {e}"))
+        .map_err(CommandError::from)
 }

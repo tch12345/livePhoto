@@ -320,6 +320,42 @@ button {
   border-top: 0.5px solid var(--border);
 }
 
+.language-picker {
+  position: relative;
+  height: 30px;
+  padding: 0 8px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border-radius: 6px;
+  color: var(--text-secondary);
+  transition: background var(--duration-fast) var(--ease-out), color var(--duration-fast) var(--ease-out);
+}
+
+.language-picker:hover {
+  background: var(--surface-hover);
+  color: var(--text-primary);
+}
+
+.language-picker:focus-within {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.language-picker select {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  border: none;
+  outline: none;
+  appearance: none;
+  -webkit-appearance: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+}
+
 .shortcuts-trigger {
   width: 100%;
   height: 30px;

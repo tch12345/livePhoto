@@ -1,0 +1,2 @@
+"NSPhotoLibraryUsageDescription" = "LivePhoto Studio 需要访问您的照片库，以便将生成的无损实况照片写入系统相册并通过 iCloud 同步至 iPhone。";
+"NSPhotoLibraryAddUsageDescription" = "LivePhoto Studio 需要向您的照片库添加无损实况照片（HEIC + MOV）。";

@@ -16,15 +16,17 @@ pub enum BridgeError {
     InvalidUtf8,
     #[error("failed to parse native bridge response: {0}")]
     ParseError(#[from] serde_json::Error),
-    #[error("{0}")]
-    Native(String),
+    /// `code` is stable and translated by the UI; `detail` explains it for logs.
+    #[error("{code}: {detail}")]
+    Native { code: String, detail: String },
 }
 
 #[derive(Debug, Deserialize)]
 struct BridgeEnvelope<T> {
     ok: bool,
     data: Option<T>,
-    error: Option<String>,
+    code: Option<String>,
+    detail: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -74,11 +76,15 @@ unsafe fn consume_c_json<T: for<'de> Deserialize<'de>>(ptr: *mut c_char) -> Resu
     let json_str = raw?;
     let env: BridgeEnvelope<T> = serde_json::from_str(&json_str)?;
     if env.ok {
-        env.data.ok_or_else(|| BridgeError::Native("Missing data payload".into()))
+        env.data.ok_or_else(|| BridgeError::Native {
+            code: "internal".into(),
+            detail: "Missing data payload".into(),
+        })
     } else {
-        Err(BridgeError::Native(
-            env.error.unwrap_or_else(|| "Unknown native error".into()),
-        ))
+        Err(BridgeError::Native {
+            code: env.code.unwrap_or_else(|| "internal".into()),
+            detail: env.detail.unwrap_or_default(),
+        })
     }
 }
 
@@ -175,6 +181,6 @@ mod tests {
     #[test]
     fn probe_missing_file_roundtrips_swift_ffi_error() {
         let err = probe_video("/tmp/livephoto_nonexistent_test_file_12345.mov").unwrap_err();
-        assert!(matches!(err, BridgeError::Native(_)));
+        assert!(matches!(err, BridgeError::Native { code, .. } if code == "file_missing"));
     }
 }
