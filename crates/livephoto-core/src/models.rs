@@ -70,6 +70,10 @@ pub struct ClipEdit {
 }
 
 impl ClipEdit {
+    /// The picture and speed as they are, for a clip that only has to become smaller.
+    pub const UNCHANGED: Self =
+        Self { zoom: 1.0, offset_x: 0.0, offset_y: 0.0, blurred_background: false, settle: 0.0 };
+
     /// iPhone screen shape, no longer than the 1920 pixels of the Camera app's own Live Photo videos.
     pub const CANVAS: (u32, u32) = (884, 1920);
 

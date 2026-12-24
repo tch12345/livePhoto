@@ -50,6 +50,12 @@ private struct SourceFrame {
     let image: CIImage
 }
 
+/// Enough bits that encoding once is not visible: a quarter bit per pixel, more than an iPhone records with.
+func highQualityBitRate(_ size: CGSize, framesPerSecond: Double) -> Int {
+    let wanted = size.width * size.height * max(24, framesPerSecond) * 0.25
+    return Int(min(max(wanted, 24_000_000), 80_000_000))
+}
+
 /// The colour space AVFoundation itself uses for Rec. 709 video. `CGColorSpace.itur_709` has a different
 /// curve and visibly washes the picture out.
 private let videoColorSpace: CGColorSpace = {
@@ -183,7 +189,7 @@ private func renderEditedMovie(
             AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2,
         ],
         AVVideoCompressionPropertiesKey: [
-            AVVideoAverageBitRateKey: 24_000_000,
+            AVVideoAverageBitRateKey: highQualityBitRate(edit.canvas, framesPerSecond: settling ? 60 : Double(loaded.nominalFrameRate)),
             AVVideoExpectedSourceFrameRateKey: settling ? 60 : max(24, Int(loaded.nominalFrameRate.rounded())),
         ],
     ])
@@ -227,9 +233,11 @@ private func renderEditedMovie(
     case 270: orientation = .left
     default: orientation = .up
     }
+    var lastRead = range.start
     func readFrame() -> SourceFrame? {
         while let sample = videoOutput.copyNextSampleBuffer() {
             guard let buffer = CMSampleBufferGetImageBuffer(sample) else { continue }
+            lastRead = max(lastRead, CMSampleBufferGetPresentationTimeStamp(sample))
             let time = CMTimeSubtract(CMSampleBufferGetPresentationTimeStamp(sample), range.start).seconds
             let image = CIImage(cvPixelBuffer: buffer, options: isHDR ? [.toneMapHDRtoSDR: true] : [.colorSpace: colorSpace(of: buffer)])
             return SourceFrame(time: max(0, time), image: image.oriented(orientation))
@@ -302,6 +310,8 @@ private func renderEditedMovie(
         // nil means "finished" or "failed"; only the status tells them apart.
         while upcoming != nil { upcoming = readFrame() }
         guard reader.status == .completed else { throw readFailure(reader) }
+        // The frame list was read separately and is complete, so the last picture must be in it.
+        guard let lastFrame = frames.last, CMTimeSubtract(lastRead, range.start).seconds > lastFrame - 0.1 else { throw readFailure(reader) }
     } catch {
         reader.cancelReading()
         audio?.reader.cancelReading()

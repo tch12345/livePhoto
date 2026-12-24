@@ -1595,6 +1595,36 @@ button {
   gap: 10px;
 }
 
+.wallpaper-warning {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  margin-bottom: 9px;
+  padding: 9px 10px;
+  border-radius: 8px;
+  background: var(--orange-soft);
+  color: var(--orange-text);
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+
+.wallpaper-warning[hidden] {
+  display: none;
+}
+
+.wallpaper-warning svg {
+  flex-shrink: 0;
+}
+
+.wallpaper-warning .btn-secondary {
+  margin-top: 7px;
+}
+
+.wallpaper-warning-title {
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
 .delivery-banner {
   display: flex;
   align-items: center;

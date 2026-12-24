@@ -1,5 +1,25 @@
 use crate::models::{CheckStatus, ClipEdit, VideoMetadata, WallpaperCheckItem, WallpaperReadiness};
 
+/// The largest frame known to move on the Lock Screen: an iPhone 17 Pro Max (iOS 27.2) stores the video of
+/// its own Live Photos at 1440x1920. It refused 1440x2560 with "does not support resolution >= 4K".
+/// Apple's code suggests the real limit is 2208 a side; raise this only after an iPhone has shown it.
+const LOCK_SCREEN_LONG_SIDE: u32 = 1920;
+const LOCK_SCREEN_SHORT_SIDE: u32 = 1440;
+
+/// The size a video must shrink to before the Lock Screen can play it, or `None` when it already fits.
+/// The whole picture is kept, in the same shape.
+pub fn lock_screen_size(width: u32, height: u32) -> Option<(u32, u32)> {
+    let (long, short) = (width.max(height), width.min(height));
+    if long <= LOCK_SCREEN_LONG_SIDE && short <= LOCK_SCREEN_SHORT_SIDE {
+        return None;
+    }
+    let scale = (f64::from(LOCK_SCREEN_LONG_SIDE) / f64::from(long))
+        .min(f64::from(LOCK_SCREEN_SHORT_SIDE) / f64::from(short));
+    // Video encoders need even sizes.
+    let even = |side: u32| ((f64::from(side) * scale / 2.0).round() as u32 * 2).max(2);
+    Some((even(width), even(height)))
+}
+
 /// The UI words each check from its id and status (`check.*` in ui/i18n/locales).
 /// Evaluates iOS 17+ Lock Screen Live Wallpaper compatibility for a video clip window.
 pub fn evaluate_wallpaper_readiness(
@@ -88,6 +108,12 @@ pub fn evaluate_wallpaper_readiness(
         status: if is_portrait { CheckStatus::Pass } else { CheckStatus::Warn },
     });
 
+    // 6. Listed only when it is a problem.
+    if lock_screen_size(meta.width, meta.height).is_some() {
+        score = score.saturating_sub(50);
+        checks.push(WallpaperCheckItem { id: "size".into(), status: CheckStatus::Fail });
+    }
+
     let has_fail = checks.iter().any(|c| c.status == CheckStatus::Fail);
     let ready = !has_fail && score >= 70;
 
@@ -116,11 +142,39 @@ pub fn evaluate_edited_readiness(
     duration_sec: f64,
     keyframe_sec: f64,
 ) -> WallpaperReadiness {
-    let (width, height) = ClipEdit::CANVAS;
+    evaluate_encoded(meta, ClipEdit::CANVAS, "edit", start_sec, duration_sec, keyframe_sec)
+}
+
+/// Checks for a clip without edits. `keep_original` copies the video as it is; otherwise one that is too
+/// large for the Lock Screen is exported smaller.
+pub fn evaluate_unedited_readiness(
+    meta: &VideoMetadata,
+    start_sec: f64,
+    duration_sec: f64,
+    keyframe_sec: f64,
+    keep_original: bool,
+) -> WallpaperReadiness {
+    match lock_screen_size(meta.width, meta.height) {
+        Some(size) if !keep_original => {
+            evaluate_encoded(meta, size, "resize", start_sec, duration_sec, keyframe_sec)
+        }
+        _ => evaluate_wallpaper_readiness(meta, start_sec, duration_sec, keyframe_sec),
+    }
+}
+
+/// The report for a clip that is encoded once at `size`; `reason` takes the place of the codec check.
+fn evaluate_encoded(
+    meta: &VideoMetadata,
+    (width, height): (u32, u32),
+    reason: &str,
+    start_sec: f64,
+    duration_sec: f64,
+    keyframe_sec: f64,
+) -> WallpaperReadiness {
     let exported = VideoMetadata { width, height, is_passthrough_compatible: true, ..meta.clone() };
     let mut report = evaluate_wallpaper_readiness(&exported, start_sec, duration_sec, keyframe_sec);
     for check in report.checks.iter_mut().filter(|check| check.id == "codec") {
-        check.id = "edit".into();
+        check.id = reason.into();
     }
     report
 }
@@ -136,8 +190,8 @@ mod tests {
             file_name: "demo.mov".into(),
             file_size_bytes: 4_000_000,
             duration_sec: 5.0,
-            width: 1179,
-            height: 2556,
+            width: 1080,
+            height: 1920,
             fps: 60.0,
             codec: "hevc".into(),
             is_passthrough_compatible: true,
@@ -148,6 +202,43 @@ mod tests {
         let report = evaluate_wallpaper_readiness(&meta, 0.5, 2.5, 2.2);
         assert!(report.ready);
         assert_eq!(report.score, 100);
+    }
+
+    #[test]
+    fn a_video_too_large_for_the_lock_screen_is_made_smaller() {
+        assert_eq!(lock_screen_size(1080, 1920), None);
+        assert_eq!(lock_screen_size(1920, 1080), None);
+        assert_eq!(lock_screen_size(1440, 2560), Some((1080, 1920)));
+        assert_eq!(lock_screen_size(3840, 2160), Some((1920, 1080)));
+        assert_eq!(lock_screen_size(1206, 2622), Some((884, 1920)));
+        assert_eq!(lock_screen_size(1440, 1920), None);
+        assert_eq!(lock_screen_size(3024, 4032), Some((1440, 1920)));
+        assert_eq!(lock_screen_size(2160, 2160), Some((1440, 1440)));
+
+        let meta = VideoMetadata {
+            path: "/tmp/big.mp4".into(),
+            file_name: "big.mp4".into(),
+            file_size_bytes: 7_900_000,
+            duration_sec: 10.0,
+            width: 1440,
+            height: 2560,
+            fps: 31.58,
+            codec: "h264".into(),
+            is_passthrough_compatible: true,
+            is_hdr: false,
+            rotation_degrees: 0,
+            has_audio: false,
+        };
+        // An iPhone refused this very clip while the app called it ready.
+        let kept = evaluate_unedited_readiness(&meta, 0.0, 2.5, 1.88, true);
+        assert!(!kept.ready);
+        assert!(kept.checks.iter().any(|c| c.id == "size" && c.status == CheckStatus::Fail));
+
+        let resized = evaluate_unedited_readiness(&meta, 0.0, 2.5, 1.88, false);
+        assert!(resized.ready);
+        assert_eq!((resized.output_width, resized.output_height), (1080, 1920));
+        assert!(resized.checks.iter().any(|c| c.id == "resize"));
+        assert!(!resized.checks.iter().any(|c| c.id == "codec"), "it must not promise the original stream");
     }
 
     #[test]

@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use uuid::Uuid;
 
+use crate::wallpaper::lock_screen_size;
 use crate::models::{AppSettings, CacheSummary, HistoryRecord};
 
 const HISTORY_SCHEMA_VERSION: u32 = 1;
@@ -240,6 +241,8 @@ impl HistoryStore {
         for rec in &mut parsed.records {
             rec.files_missing = !Path::new(&rec.image_path).exists() || !Path::new(&rec.video_path).exists();
             rec.source_missing = !Path::new(&rec.source_path).is_file();
+            // Older versions called large videos ready, but the iPhone refuses them.
+            rec.wallpaper_ready &= lock_screen_size(rec.width, rec.height).is_none();
         }
         Ok(parsed.records)
     }
@@ -385,6 +388,16 @@ mod tests {
         fs::remove_dir_all(dir).unwrap();
         assert!(matches!(first, Err(StorageError::HistoryDamaged { .. })));
         assert!(second.unwrap().is_empty());
+    }
+
+    #[test]
+    fn large_videos_are_no_longer_called_wallpaper_ready() {
+        let (dir, store) = store();
+        store.append(record("fits")).unwrap();
+        store.append(HistoryRecord { width: 1440, height: 2560, ..record("large") }).unwrap();
+        let records = store.load().unwrap();
+        fs::remove_dir_all(dir).unwrap();
+        assert!(!records[0].wallpaper_ready && records[1].wallpaper_ready);
     }
 
     #[test]

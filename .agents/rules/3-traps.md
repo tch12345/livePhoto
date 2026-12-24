@@ -5,10 +5,13 @@ Each of these cost time once. Do not undo the fixes.
 | Trap | What to know |
 |---|---|
 | **Reader ends early** | `copyNextSampleBuffer()` returns nil at the end *and* on failure. Without checking `reader.status`, a cut-off video was saved as a good one |
+| **Reader says completed anyway** | On a busy Mac, `reader.status` was `.completed` for a cut-off file (about 1 run in 30). `requireFrames` also checks that the frames reach the end of the clip |
 | **"Motion Not Available" on the iPhone** | Photos plays a Live Photo with only `still-image-time`, but the Lock Screen refuses it. The MOV also needs `live-photo-still-image-transform` and a `live-photo-info` entry for every frame. See "Lock Screen metadata" below |
+| **Video too large for the Lock Screen** | The iPhone log says `[FRC] High Quality Mode does not support resolution >= 4K` for 1440×2560, and the Lock Screen shows "Motion Not Available". The Mac analyzer does not notice. Larger videos are made to fit 1920×1440 by default, the frame size an iPhone 17 Pro Max uses for its own Live Photos (its photo is 3024×4032, its video is stored at 1440×1920); "Lossless passthrough" keeps the original |
 | **Writer stops asking** | A failed writer never calls back, so waiting on the group alone hangs. The wait loop checks `writer.status` |
 | **Extra frames in passthrough** | A 75-frame clip can hold more, because decoding must start at an earlier key frame. That is correct |
 | **Timestamps** | The `apple-live-photo` skill says to retime samples to zero. This code does not: `startSession(atSourceTime:)` does it and keeps B-frame order. Keep the code's way |
+| **Stored time is not shown time** | Copied samples keep their stored time, which an edit list can shift by some frames (common in downloaded videos). Use `CMSampleBufferGetOutputPresentationTimeStamp`, or the Lock Screen metadata starts late and rendered movies start blank |
 | **Washed-out colours when rendering** | `CGColorSpace.itur_709` has a different curve from the 709 space AVFoundation uses. Use `videoColorSpace` in `WallpaperEdit.swift` |
 | **Windows movie metadata** | FFmpeg movies count 1000 units a second, AVFoundation 600. Track and edit times must use the clock in `mvhd`. The setup box is `setu` and the transform type is 83; other values give "Motion Not Available" |
 | **USB data format** | macOS 26 and later list USB devices under `SPUSBHostDataType` with new field names. The old type comes back empty, with no error |
@@ -33,7 +36,7 @@ which gives the same refusal (`settlingEffectMissingMetadata`) for a file the iP
 ## Not proven yet
 Update this list when the user confirms something.
 - Clips changed with Fit and Motion as a wallpaper on a real iPhone.
-- 4K clips as wallpaper: another project reports that 4K was refused where 1080p worked.
+- Large clips made smaller by the app (1440×2560 to 1080×1920) as a wallpaper on a real iPhone.
 - AirDrop to an iPhone, and import into Photos.
 - HDR video: passthrough keeps it, but the re-encoding path reads 8-bit frames and has not been checked.
 - The Windows app: its metadata passes the Mac analyzer, but its FFmpeg steps and the app itself have not been run.

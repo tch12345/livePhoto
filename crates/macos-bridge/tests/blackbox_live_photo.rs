@@ -154,6 +154,7 @@ fn assert_lock_screen_metadata(movie: &str, size: (u32, u32), frames: usize) {
         assert_eq!(entry[0x40], 0b111, "transform and times must be marked as present");
         assert_ne!(entry[0x2A] & 0b1000, 0, "motion blur must be marked as present");
         let time = u64::from_le_bytes(entry[0x68..0x70].try_into().unwrap());
+        assert!(previous.is_some() || time == 0, "the first frame must be described from the start, not {time}");
         assert!(previous < Some(time), "frame times must increase");
         previous = Some(time);
     }
@@ -195,6 +196,30 @@ fn blackbox_truncated_video_is_an_error() {
     assert!(result.is_err(), "a partly read video must not succeed: {result:?}");
 }
 
+/// Many downloaded videos store their frames later than they are shown. A trimmed export does too.
+#[test]
+fn blackbox_videos_with_shifted_frame_times_start_at_once() {
+    let Ok(video_path) = std::env::var("LP_BLACKBOX_VIDEO") else {
+        eprintln!("Skipping blackbox_videos_with_shifted_frame_times (LP_BLACKBOX_VIDEO not set)");
+        return;
+    };
+    let dir = std::env::temp_dir().join(format!("lp-shifted-{}", std::process::id()));
+    let out = |name: &str| dir.join(name).to_string_lossy().into_owned();
+    let shifted = convert_video_to_live_photo(&video_path, &out("source"), 0.75, 2.5, 1.0, true).expect("trim");
+
+    let copied = convert_video_to_live_photo(&shifted.video_path, &out("copied"), 0.0, 2.0, 1.0, true).expect("copy");
+    assert_lock_screen_metadata(&copied.video_path, (1080, 1920), 60);
+    assert!((copied.duration_sec - 2.0).abs() < 0.04, "copied: {}s", copied.duration_sec);
+
+    let movie = out("smaller.mov");
+    let smaller = render_wallpaper_edit(&shifted.video_path, &movie, 0.0, 2.0, 1.0, &ClipEdit::UNCHANGED, (720, 1280))
+        .expect("render");
+    let result = convert_video_to_live_photo(&movie, &out("smaller"), 0.0, smaller.duration_sec, smaller.keyframe_sec, true)
+        .expect("convert the smaller movie");
+    assert_lock_screen_metadata(&result.video_path, (720, 1280), 60);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn blackbox_framing_and_settling_give_a_phone_shaped_live_photo() {
     let Ok(video_path) = std::env::var("LP_BLACKBOX_VIDEO") else {
@@ -204,13 +229,17 @@ fn blackbox_framing_and_settling_give_a_phone_shaped_live_photo() {
     let dir = std::env::temp_dir().join(format!("lp-edit-{}", std::process::id()));
     let has_audio = probe_video(&video_path).expect("probe source").has_audio;
 
-    // Framing alone keeps the 75 source frames; settling is always written at 60 fps.
-    for (name, zoom, settle, frames) in [("framed", 0.7, 0.0, 75), ("settled", 1.0, 0.6, 150)] {
+    let framed = |zoom, settle| ClipEdit { zoom, offset_x: 0.1, offset_y: 0.0, blurred_background: true, settle };
+    // Framing and resizing keep the 75 source frames; settling is always written at 60 fps.
+    for (name, edit, size, frames) in [
+        ("framed", framed(0.7, 0.0), ClipEdit::CANVAS, 75),
+        ("settled", framed(1.0, 0.6), ClipEdit::CANVAS, 150),
+        ("resized", ClipEdit::UNCHANGED, (720, 1280), 75),
+    ] {
         let out = dir.join(name);
         std::fs::create_dir_all(&out).unwrap();
         let movie = out.join("edited.mov");
-        let edit = ClipEdit { zoom, offset_x: 0.1, offset_y: 0.0, blurred_background: true, settle };
-        let edited = render_wallpaper_edit(&video_path, movie.to_str().unwrap(), 0.5, 2.5, 2.4, &edit)
+        let edited = render_wallpaper_edit(&video_path, movie.to_str().unwrap(), 0.5, 2.5, 2.4, &edit, size)
             .expect("render the edit");
         // The cover stays at its place in the clip, whatever happens to the speed.
         assert!((edited.keyframe_sec - 1.9).abs() < 0.04, "{name}: cover at {}", edited.keyframe_sec);
@@ -228,11 +257,11 @@ fn blackbox_framing_and_settling_give_a_phone_shaped_live_photo() {
         let thumbnail = image_thumbnail(&result.image_path, 148).expect("thumbnail of the cover");
         assert!(thumbnail.starts_with("data:image/jpeg;base64,/9j/"), "{name}: not a JPEG");
         assert!(thumbnail.len() < 40_000, "{name}: {} bytes is not a thumbnail", thumbnail.len());
-        assert_eq!((result.width, result.height), ClipEdit::CANVAS);
+        assert_eq!((result.width, result.height), size);
         assert!((frames - 2..=frames + 2).contains(&result.frame_count), "{name}: {} frames", result.frame_count);
         assert!((result.duration_sec - 2.5).abs() < 0.1, "{name}: {}s", result.duration_sec);
         assert_eq!(probe_video(&result.video_path).unwrap().has_audio, has_audio, "{name}: sound");
-        assert_lock_screen_metadata(&result.video_path, ClipEdit::CANVAS, result.frame_count as usize);
+        assert_lock_screen_metadata(&result.video_path, size, result.frame_count as usize);
     }
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -29,7 +29,7 @@ native Mac feel in English and Simplified Chinese.
 1. `pick_video_file` or drag and drop gives a path.
 2. `probe_video` reads the metadata, lets the page play that one file, and returns the first wallpaper report.
 3. Moving the timeline calls `evaluate_wallpaper` and `extract_frame_preview` (debounced).
-4. If the user changed the framing or settling, `render_wallpaper_edit` first renders a phone-shaped movie (see below).
+4. If the user changed the framing or settling, or the video is too large for the Lock Screen, `render_wallpaper_edit` first renders a phone-shaped movie (see below).
 5. `convert_video` works in a staging folder: Swift writes the HEIC, then the MOV, reopens the MOV to verify it,
    and builds the `.pvt`. Rust moves all three to the export folder and adds a history record.
 6. The user sends it with `import_to_photos` (then iCloud) or `airdrop_live_photo`.
@@ -42,6 +42,8 @@ Optional framing (zoom, position, background) and settling (slowing into the cov
 Windows does the same with FFmpeg (`edit_filter` in `crates/windows-bridge`). Change both together.
 - Without an edit the video is passed through untouched. With one it is encoded **once**: `WallpaperEdit.swift`
   renders 884×1920 HEVC, then the normal conversion copies that movie with passthrough.
+- A video larger than 1920×1440 goes through the same renderer at its own shape, without cropping, unless the user
+  turns on "Lossless passthrough". `needed_render` in `commands.rs` decides.
 - `offset` is a share of the phone screen, positive is right and down. `zoom` 1 fills the screen.
 - Settling keeps the clip length, the cover time and the sound. Only the picture speed changes.
 - The preview must match the export. `PHONE_SHAPE` and `settleRate` in `app.js` copy `ClipEdit::CANVAS` and `SettleCurve`.

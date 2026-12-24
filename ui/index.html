@@ -388,6 +388,14 @@
 
               <!-- Primary CTA -->
               <section class="inspector-section inspector-cta-section">
+                <div class="wallpaper-warning" id="wallpaper-warning" role="status" hidden>
+                  <svg width="16" height="16" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M10 3.2L17.4 16H2.6L10 3.2Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" /><path d="M10 8V11.5M10 13.8V14" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" /></svg>
+                  <div>
+                    <div class="wallpaper-warning-title" id="wallpaper-warning-title"></div>
+                    <div id="wallpaper-warning-text"></div>
+                    <button class="btn-secondary" id="btn-fix-wallpaper" type="button" data-i18n="wallpaper.fix"></button>
+                  </div>
+                </div>
                 <button class="btn-primary btn-block" id="btn-convert" type="button">
                   <span id="btn-convert-label" data-i18n="convert.button"></span>
                   <kbd class="kbd kbd-on-accent">⌘E</kbd>
@@ -406,6 +414,14 @@
                   <div class="delivery-banner-text">
                     <div class="delivery-banner-title" data-i18n="convert.done"></div>
                     <div class="delivery-banner-meta mono" id="result-meta">—</div>
+                  </div>
+                </div>
+
+                <div class="wallpaper-warning" id="result-warning" role="status" hidden>
+                  <svg width="16" height="16" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M10 3.2L17.4 16H2.6L10 3.2Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" /><path d="M10 8V11.5M10 13.8V14" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" /></svg>
+                  <div>
+                    <div class="wallpaper-warning-title" data-i18n="convert.notForWallpaper"></div>
+                    <div data-i18n="convert.notForWallpaperHint"></div>
                   </div>
                 </div>
 

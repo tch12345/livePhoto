@@ -466,6 +466,18 @@ private func metadataItem(_ identifier: String, dataType: String, value: NSCopyi
     return item
 }
 
+/// AVAssetReader can report `completed` for a cut-off file, mostly when the Mac is busy. So the frames
+/// themselves must reach the end of the clip, or the end of the video if that comes first.
+func requireFrames(upTo lastEnd: CMTime, of track: AVAssetTrack, in timeRange: CMTimeRange) throws {
+    let trackEnd = track.segments.last { !$0.isEmpty }?.timeMapping.target.end ?? track.timeRange.end
+    let expected = min(timeRange.end, trackEnd).seconds
+    // One frame may lack a duration, and containers round their times.
+    let tolerance = 0.1 + 1 / Double(max(1, track.nominalFrameRate))
+    guard lastEnd.seconds >= expected - tolerance else {
+        throw BridgeFailure(code: "read_failed", detail: "The video stops at \(lastEnd.seconds) s instead of \(expected) s")
+    }
+}
+
 /// The time range of every frame shown in `timeRange`, in display order.
 func frameTimes(of track: AVAssetTrack, in asset: AVAsset, timeRange: CMTimeRange) throws -> [CMTimeRange] {
     let reader = try AVAssetReader(asset: asset)
@@ -480,13 +492,20 @@ func frameTimes(of track: AVAssetTrack, in asset: AVAsset, timeRange: CMTimeRang
         throw reader.error ?? BridgeFailure(code: "read_failed", detail: "Could not start reading the source")
     }
     var starts: [CMTime] = []
+    var lastEnd = timeRange.start
     while let sample = output.copyNextSampleBuffer() {
-        let time = CMSampleBufferGetPresentationTimeStamp(sample)
-        if CMSampleBufferGetNumSamples(sample) > 0, time.isNumeric, time < timeRange.end { starts.append(time) }
+        // When the frame is shown. Its stored time can be later, because of an edit list.
+        let time = CMSampleBufferGetOutputPresentationTimeStamp(sample)
+        if CMSampleBufferGetNumSamples(sample) > 0, time.isNumeric, time < timeRange.end {
+            starts.append(time)
+            let duration = CMSampleBufferGetOutputDuration(sample)
+            lastEnd = max(lastEnd, duration.isNumeric ? CMTimeAdd(time, duration) : time)
+        }
     }
     guard reader.status == .completed else {
         throw BridgeFailure(code: "read_failed", detail: reader.error?.localizedDescription ?? "The source could not be read completely")
     }
+    try requireFrames(upTo: lastEnd, of: track, in: timeRange)
     starts.sort { $0 < $1 }
     // Decoding may start at an earlier key frame, so skip frames that end before the clip. The frame
     // already on screen when the clip begins counts from the start of the clip.
@@ -552,13 +571,13 @@ private func writePairedMovie(
     if canPassthrough {
         videoWriterSettings = nil
     } else {
-        let natural = loaded.naturalSize
+        let natural = CGSize(width: abs(loaded.naturalSize.width), height: abs(loaded.naturalSize.height))
         videoWriterSettings = [
             AVVideoCodecKey: AVVideoCodecType.hevc,
-            AVVideoWidthKey: Int(abs(natural.width)),
-            AVVideoHeightKey: Int(abs(natural.height)),
+            AVVideoWidthKey: Int(natural.width),
+            AVVideoHeightKey: Int(natural.height),
             AVVideoCompressionPropertiesKey: [
-                AVVideoAverageBitRateKey: 18_000_000,
+                AVVideoAverageBitRateKey: highQualityBitRate(natural, framesPerSecond: Double(loaded.nominalFrameRate)),
                 AVVideoExpectedSourceFrameRateKey: max(24, Int(round(loaded.nominalFrameRate))),
             ]
         ]
@@ -658,7 +677,7 @@ private func writePairedMovie(
     videoWriterInput.requestMediaDataWhenReady(on: queue) {
         while videoWriterInput.isReadyForMoreMediaData {
             if let sample = videoReaderOutput.copyNextSampleBuffer() {
-                let pts = CMSampleBufferGetPresentationTimeStamp(sample)
+                let pts = CMSampleBufferGetOutputPresentationTimeStamp(sample)
                 let dur = CMSampleBufferGetDuration(sample)
                 if pts.isValid && pts.isNumeric {
                     let sampleEnd = (dur.isValid && dur.isNumeric && dur.seconds > 0) ? CMTimeAdd(pts, dur) : pts
@@ -742,6 +761,13 @@ private func writePairedMovie(
         throw failure
     }
 
+    do {
+        try requireFrames(upTo: lastVideoEnd, of: videoTrack, in: timeRange)
+    } catch {
+        writer.cancelWriting()
+        throw error
+    }
+
     let finishSemaphore = DispatchSemaphore(value: 0)
     writer.finishWriting {
         finishSemaphore.signal()
@@ -752,7 +778,8 @@ private func writePairedMovie(
         throw writer.error ?? BridgeFailure(code: "write_failed", detail: "Could not finish the movie")
     }
 
-    let measuredDur = CMTimeSubtract(lastVideoEnd, timeRange.start).seconds
+    // Frames copied only for decoding can lie after the clip; the player never shows them.
+    let measuredDur = CMTimeSubtract(min(lastVideoEnd, timeRange.end), timeRange.start).seconds
     let actualDur = (measuredDur.isFinite && measuredDur > 0) ? measuredDur : clampedDur
     return (mode: canPassthrough ? "passthrough" : "hevc", actualDuration: actualDur, framesAppended: framesAppended)
 }

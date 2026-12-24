@@ -150,4 +150,26 @@ test('an adjusted clip never promises original quality', () => {
     { ready: true, output_width: 884, output_height: 1920, checks: [{ id, status: 'pass' }] }, metadata, clip);
   assert.match(report('codec').summary, /original quality/);
   assert.doesNotMatch(report('edit').summary, /original quality/);
+  assert.doesNotMatch(report('resize').summary, /original quality/);
+  assert.match(report('resize').checks[0].detail, /^1920×1080 becomes 884×1920/);
+  metadata.is_hdr = true;
+  assert.match(report('resize').checks[0].detail, /HDR becomes standard color/);
+});
+
+test('a clip that is not ready always comes with a wallpaper warning', () => {
+  const { I18n } = load();
+  const metadata = { fps: 30, codec: 'h264', width: 2160, height: 3840 };
+  const clip = { durationSec: 2.5, keyframeSec: 1.8, startSec: 0 };
+  const report = (id, ready = false) => I18n.describeReadiness(
+    { ready, output_width: 2160, output_height: 3840, checks: [{ id, status: ready ? 'pass' : 'fail' }] }, metadata, clip);
+  assert.equal(report('duration', true).warning, null);
+  assert.equal(report('size').warning, I18n.t('wallpaper.wontMove'));
+  assert.equal(report('duration').warning, I18n.t('wallpaper.mayNotMove'));
+  assert.equal(report('duration').summary, I18n.t('readiness.notReady'));
+  assert.equal(report('keyframe').summary, I18n.t('readiness.coverOutside'));
+  const slow = I18n.describeReadiness({ ready: false, checks: [{ id: 'duration', status: 'pass' }, { id: 'fps', status: 'warn' }] }, metadata, clip);
+  assert.equal(slow.summary, I18n.t('readiness.lowFps'));
+  const short = I18n.describeReadiness({ ready: false, recommended_duration_sec: 0.8, checks: [{ id: 'duration', status: 'fail' }] },
+    { ...metadata, duration_sec: 0.8 }, { durationSec: 0.8, keyframeSec: 0.6, startSec: 0 });
+  assert.equal(short.summary, I18n.t('readiness.tooShort'));
 });

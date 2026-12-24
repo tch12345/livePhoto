@@ -134,21 +134,38 @@
       duration: Number(clip.durationSec).toFixed(2),
       fps: Number(metadata.fps).toFixed(1),
       codec: String(metadata.codec).toUpperCase(),
+      source: `${metadata.width}×${metadata.height}`,
       size: `${readiness.output_width}×${readiness.output_height}`,
       offset: (clip.keyframeSec - clip.startSec).toFixed(2),
     };
     const checks = readiness.checks.map((check) => {
       const key = `check.${check.id}.${check.status}`;
       if (!has(`${key}.label`)) return { ...check, label: check.id, detail: '' };
-      return { ...check, label: t(`${key}.label`), detail: t(`${key}.detail`, params) };
+      const toStandardColor = check.id === 'resize' && metadata.is_hdr;
+      return { ...check, label: t(`${key}.label`), detail: t(`${key}.${toStandardColor ? 'detailHdr' : 'detail'}`, params) };
     });
     let summary = 'readiness.notReady';
     if (readiness.ready) {
       summary = checks.every((c) => c.status === 'pass') ? 'readiness.perfect' : 'readiness.ready';
       // An adjusted clip is encoded, so it must not promise the original quality.
       if (summary === 'readiness.perfect' && checks.some((c) => c.id === 'edit')) summary = 'readiness.edited';
+      if (summary === 'readiness.perfect' && checks.some((c) => c.id === 'resize')) summary = 'readiness.resized';
+    } else if (checks.some((c) => c.id === 'size')) {
+      summary = 'readiness.tooLarge';
+    } else if (checks.some((c) => c.id === 'keyframe' && c.status === 'fail')) {
+      summary = 'readiness.coverOutside';
+    } else if (checks.some((c) => c.id === 'duration' && c.status === 'pass')) {
+      // With a good length, only a low frame rate can take a clip below "ready".
+      summary = 'readiness.lowFps';
+    } else if (readiness.recommended_duration_sec <= clip.durationSec + 0.05
+      && metadata.duration_sec <= clip.durationSec + 0.05) {
+      // The whole video is already used, so there is nothing to lengthen.
+      summary = 'readiness.tooShort';
     }
-    return { ...readiness, summary: t(summary), checks };
+    // Only the size is known to stop the motion. The other problems may.
+    const warning = readiness.ready ? null
+      : t(summary === 'readiness.tooLarge' ? 'wallpaper.wontMove' : 'wallpaper.mayNotMove');
+    return { ...readiness, summary: t(summary), warning, checks };
   }
 
   globalThis.I18n = {

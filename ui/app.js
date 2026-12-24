@@ -125,19 +125,28 @@
   }
 
   // Mirrors crates/livephoto-core/src/wallpaper.rs, for previewing the UI in a browser only.
-  function mockEvaluateWallpaper(source, startSec, durationSec, keyframeSec, edited = false) {
-    const metadata = edited ? { ...source, width: 884, height: 1920, is_passthrough_compatible: true } : source;
+  function mockEvaluateWallpaper(source, startSec, durationSec, keyframeSec, edited = false, keepOriginal = false) {
+    const long = Math.max(source.width, source.height);
+    const short = Math.min(source.width, source.height);
+    const tooLarge = !edited && (long > 1920 || short > 1440);
+    const scale = Math.min(1920 / long, 1440 / short);
+    const even = (side) => Math.round((side * scale) / 2) * 2;
+    const resized = tooLarge && !keepOriginal;
+    const metadata = edited ? { ...source, width: 884, height: 1920, is_passthrough_compatible: true }
+      : resized ? { ...source, width: even(source.width), height: even(source.height), is_passthrough_compatible: true }
+        : source;
     const duration = durationSec >= 1.5 && durationSec <= 3 ? 'pass'
       : durationSec >= 1 && durationSec <= 3.5 ? 'warn' : 'fail';
     const offset = keyframeSec - startSec;
     const checks = [
       { id: 'duration', status: duration },
-      { id: edited ? 'edit' : 'codec', status: metadata.is_passthrough_compatible ? 'pass' : 'warn' },
+      { id: edited ? 'edit' : resized ? 'resize' : 'codec', status: metadata.is_passthrough_compatible ? 'pass' : 'warn' },
       { id: 'fps', status: metadata.fps >= 24 ? 'pass' : 'warn' },
       { id: 'keyframe', status: offset >= 0 && offset <= durationSec ? 'pass' : 'fail' },
       { id: 'aspect', status: metadata.height >= metadata.width ? 'pass' : 'warn' },
     ];
-    const penalty = { duration: duration === 'warn' ? 15 : 40, codec: 10, fps: 25, keyframe: 35, aspect: 10 };
+    if (tooLarge && keepOriginal) checks.push({ id: 'size', status: 'fail' });
+    const penalty = { size: 50, duration: duration === 'warn' ? 15 : 40, codec: 10, fps: 25, keyframe: 35, aspect: 10 };
     const score = checks.reduce((sum, c) => (c.status === 'pass' ? sum : sum - penalty[c.id]), 100);
     const recommended = Math.min(2.5, Math.max(0.5, metadata.duration_sec));
     return {
@@ -183,7 +192,7 @@
         return { metadata, readiness };
       }
       case 'evaluate_wallpaper':
-        return mockEvaluateWallpaper(args.metadata, args.startSec, args.durationSec, args.keyframeSec, args.edited);
+        return mockEvaluateWallpaper(args.metadata, args.startSec, args.durationSec, args.keyframeSec, args.edited, args.keepOriginal);
       case 'extract_frame_preview':
         return {
           data_url: renderMockFrameDataUrl(args.timeSec ?? 0),
@@ -200,8 +209,8 @@
           mode: req.lossless_passthrough && !req.edit ? 'passthrough' : 'hevc',
           duration_sec: req.duration_sec,
           keyframe_offset_sec: Math.max(0, req.keyframe_sec - req.start_sec),
-          width: state.metadata?.width || 2160,
-          height: state.metadata?.height || 3840,
+          width: state.readiness?.output_width || 1080,
+          height: state.readiness?.output_height || 1920,
           fps: state.metadata?.fps || 60,
           frame_count: Math.round(req.duration_sec * (state.metadata?.fps || 60)),
           dropped_frames: 0,
@@ -410,6 +419,11 @@
 
     deliverySection: $('delivery-section'),
     resultMeta: $('result-meta'),
+    resultWarning: $('result-warning'),
+    wallpaperWarning: $('wallpaper-warning'),
+    wallpaperWarningTitle: $('wallpaper-warning-title'),
+    wallpaperWarningText: $('wallpaper-warning-text'),
+    btnFixWallpaper: $('btn-fix-wallpaper'),
     btnImportPhotos: $('btn-import-photos'),
     btnAirdrop: $('btn-airdrop'),
     btnRevealFinder: $('btn-reveal-finder'),
@@ -602,7 +616,9 @@
       state.metadata = metadata;
       state.readiness = readiness;
       state.lastResult = null;
-      state.losslessPassthrough = Boolean(metadata.is_passthrough_compatible);
+      // Too large for the Lock Screen: made smaller unless the user asks to keep the original.
+      state.losslessPassthrough = Boolean(metadata.is_passthrough_compatible)
+        && !readiness.checks.some((check) => check.id === 'resize');
       state.edit = { ...NO_EDIT };
 
       // Apply recommended clip window & keyframe from backend
@@ -717,6 +733,7 @@
         durationSec: state.durationSec,
         keyframeSec: state.keyframeSec,
         edited: isEdited(),
+        keepOriginal: state.losslessPassthrough,
       });
       if (reqId !== state.evalReqId) return;
       state.readiness = readiness;
@@ -745,7 +762,7 @@
     if (m.is_hdr) {
       badges.push('<span class="badge badge-gold">HDR</span>');
     }
-    if (m.is_passthrough_compatible) {
+    if (m.is_passthrough_compatible && state.losslessPassthrough) {
       badges.push(`<span class="badge badge-green">${t('badge.passthrough')}</span>`);
     } else {
       badges.push(`<span class="badge badge-orange">${t('badge.needsReencode')}</span>`);
@@ -776,6 +793,10 @@
     }
 
     dom.readinessSummary.textContent = r.summary || '';
+    dom.wallpaperWarning.hidden = !r.warning;
+    dom.wallpaperWarningTitle.textContent = r.warning || '';
+    dom.wallpaperWarningText.textContent = r.summary || '';
+    dom.btnFixWallpaper.hidden = !wallpaperFix();
 
     const items = (r.checks || []).map((item) => {
       const status = item.status === 'pass' || item.status === 'warn' || item.status === 'fail'
@@ -793,6 +814,37 @@
     });
     dom.readinessChecks.innerHTML = items.join('');
     updateRecommendedButtonVisibility();
+  }
+
+  /** The smallest change that makes the clip a valid wallpaper, or null when no setting can. */
+  function wallpaperFix() {
+    const r = state.readiness;
+    if (!r || r.ready || !state.metadata) return null;
+    const failed = (id) => r.checks.some((c) => c.id === id && c.status !== 'pass');
+    const fix = { resize: failed('size'), startSec: state.startSec, durationSec: state.durationSec, keyframeSec: state.keyframeSec };
+    if (failed('duration')) {
+      fix.durationSec = round2(r.recommended_duration_sec);
+      fix.startSec = round2(clamp(state.startSec, 0, Math.max(0, state.metadata.duration_sec - fix.durationSec)));
+    }
+    // Keep the chosen cover when it is still inside the clip.
+    if (fix.keyframeSec < fix.startSec || fix.keyframeSec > fix.startSec + fix.durationSec) {
+      fix.keyframeSec = round2(fix.startSec + r.recommended_keyframe_sec - r.recommended_start_sec);
+    }
+    const changesClip = ['startSec', 'durationSec', 'keyframeSec'].some((key) => Math.abs(fix[key] - state[key]) > 0.01);
+    return fix.resize || changesClip ? fix : null;
+  }
+
+  function applyWallpaperFix() {
+    const fix = wallpaperFix();
+    if (!fix) return;
+    if (fix.resize) {
+      state.losslessPassthrough = false;
+      dom.togglePassthrough.checked = false;
+      renderSourceSpecs();
+    }
+    // Also drops the old result and checks the clip again, which removes the warning.
+    setTimelineValues(fix, true);
+    showToast(t('toast.wallpaperFixed'), 'success');
   }
 
   function updateRecommendedButtonVisibility() {
@@ -1195,6 +1247,7 @@
       frames: result.dropped_frames,
       duration: result.duration_sec.toFixed(2),
     });
+    dom.resultWarning.hidden = state.lastResultReady;
   }
 
   async function convertCurrentVideo() {
@@ -1221,14 +1274,17 @@
         } : null,
       };
 
-      const { result } = await invokeCommand('convert_video', { request });
+      const { result, history_record: record } = await invokeCommand('convert_video', { request });
       state.lastResult = result;
+      // Judged from the finished file, not from the settings.
+      state.lastResultReady = record.wallpaper_ready;
 
       renderResult();
       dom.deliverySection.hidden = false;
       dom.deliverySection.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 
-      showToast(t('toast.converted'), 'success');
+      if (record.wallpaper_ready) showToast(t('toast.converted'), 'success');
+      else showToast(t('convert.notForWallpaper'), 'warn');
       loadHistory();
     } catch (err) {
       showToast(t('error.convert', { error: describeError(err) }), 'error');
@@ -1359,7 +1415,7 @@
               </div>
               <div class="history-badges">
             ${isPassthrough ? `<span class="badge badge-green">${t('badge.passthrough')}</span>` : `<span class="badge badge-neutral">${t('badge.reencoded')}</span>`}
-            ${rec.wallpaper_ready ? `<span class="badge badge-gold">${t('badge.wallpaperReady')}</span>` : ''}
+            ${rec.wallpaper_ready ? `<span class="badge badge-gold">${t('badge.wallpaperReady')}</span>` : `<span class="badge badge-orange">${t('badge.notForWallpaper')}</span>`}
             ${rec.imported_to_photos ? `<span class="badge badge-blue">${t('badge.imported')}</span>` : ''}
             ${rec.files_missing ? `<span class="badge badge-red">${t('badge.filesMissing')}</span>` : ''}
               </div>
@@ -1815,8 +1871,12 @@
 
     dom.togglePassthrough.addEventListener('change', () => {
       state.losslessPassthrough = dom.togglePassthrough.checked;
+      discardLastResult();
+      renderSourceSpecs();
+      debouncedEvaluateWallpaper();
     });
 
+    dom.btnFixWallpaper.addEventListener('click', applyWallpaperFix);
     dom.btnConvert.addEventListener('click', convertCurrentVideo);
 
     dom.btnImportPhotos.addEventListener('click', () => {

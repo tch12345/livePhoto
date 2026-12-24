@@ -157,7 +157,7 @@ pub fn convert_video_to_live_photo(
     }
 }
 
-/// Renders the framing and settling choices into a phone-shaped movie at `output_path`.
+/// Renders the framing and settling choices into a movie of the given size at `output_path`.
 /// The clip in that movie starts at 0; convert it with passthrough so it is encoded only once.
 pub fn render_wallpaper_edit(
     video_path: &str,
@@ -166,11 +166,11 @@ pub fn render_wallpaper_edit(
     duration_sec: f64,
     keyframe_sec: f64,
     edit: &ClipEdit,
+    (width, height): (u32, u32),
 ) -> Result<EditedClip, BridgeError> {
     let c_video = CString::new(video_path).map_err(|_| BridgeError::InvalidString)?;
     let c_out = CString::new(output_path).map_err(|_| BridgeError::InvalidString)?;
     let edit = edit.sanitized();
-    let (width, height) = ClipEdit::CANVAS;
     // SAFETY: both C strings remain alive during the synchronous Swift call.
     unsafe {
         consume_c_json(lp_render_wallpaper_edit(

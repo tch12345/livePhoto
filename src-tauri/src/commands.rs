@@ -2,8 +2,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use livephoto_core::{
-    evaluate_edited_readiness, evaluate_wallpaper_readiness, AppPaths, AppSettings, CacheSummary,
-    ConnectedDevice, ConversionRequest, ConversionResult, DeviceVideoItem, HistoryRecord, ImportOutcome, PermissionStatus, PulledVideo,
+    evaluate_edited_readiness, evaluate_unedited_readiness, evaluate_wallpaper_readiness, lock_screen_size, AppPaths, AppSettings, CacheSummary,
+    ConnectedDevice, ClipEdit, ConversionRequest, ConversionResult, DeviceVideoItem, HistoryRecord, ImportOutcome, PermissionStatus, PulledVideo,
     VideoMetadata, WallpaperReadiness,
 };
 use serde::Serialize;
@@ -61,7 +61,7 @@ pub async fn probe_video(
         let rec_start = 0.0;
         let rec_keyframe = (rec_start + rec_duration * 0.75).min(metadata.duration_sec.max(0.0));
         let readiness =
-            evaluate_wallpaper_readiness(&metadata, rec_start, rec_duration, rec_keyframe);
+            evaluate_unedited_readiness(&metadata, rec_start, rec_duration, rec_keyframe, false);
         Ok(ProbeResponse {
             metadata,
             readiness,
@@ -79,21 +79,38 @@ pub fn evaluate_wallpaper(
     duration_sec: f64,
     keyframe_sec: f64,
     edited: bool,
+    keep_original: bool,
 ) -> WallpaperReadiness {
     if edited {
         evaluate_edited_readiness(&metadata, start_sec, duration_sec, keyframe_sec)
     } else {
-        evaluate_wallpaper_readiness(&metadata, start_sec, duration_sec, keyframe_sec)
+        evaluate_unedited_readiness(&metadata, start_sec, duration_sec, keyframe_sec, keep_original)
     }
 }
 
-/// Runs the Live Photo conversion, first rendering the user's framing and settling if there are any.
+/// The change to make and the size of the finished picture.
+type Render = (ClipEdit, (u32, u32));
+
+/// What must be rendered before the conversion, and at which size: the user's framing and settling, or
+/// only a smaller picture. `None` leaves the video as it is.
+fn needed_render(request: &ConversionRequest) -> Result<Option<Render>, CommandError> {
+    if let Some(edit) = &request.edit {
+        return Ok(Some((edit.clone(), ClipEdit::CANVAS)));
+    }
+    if request.lossless_passthrough {
+        return Ok(None);
+    }
+    let source = platform::probe_video(&request.video_path)?;
+    Ok(lock_screen_size(source.width, source.height).map(|size| (ClipEdit::UNCHANGED, size)))
+}
+
+/// Runs the Live Photo conversion, first rendering a changed or smaller movie if one is needed.
 fn convert_into_staging(
     request: &ConversionRequest,
     staging_dir: &Path,
 ) -> Result<ConversionResult, CommandError> {
     let staging = staging_dir.to_string_lossy();
-    let Some(edit) = &request.edit else {
+    let Some((edit, size)) = needed_render(request)? else {
         return platform::convert_video_to_live_photo(
             &request.video_path,
             &staging,
@@ -117,7 +134,8 @@ fn convert_into_staging(
         request.start_sec,
         request.duration_sec,
         request.keyframe_sec,
-        edit,
+        &edit,
+        size,
     )?;
     let mut result = platform::convert_video_to_live_photo(
         &edited.video_path,
@@ -569,4 +587,79 @@ pub fn delete_history_record(
     store
         .remove(&id)
         .map_err(CommandError::from)
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+
+    /// Marks a movie as recorded sideways, the way iPhones store vertical videos.
+    fn mark_as_rotated(movie: &str, width: u32, height: u32) {
+        let mut bytes = fs::read(movie).unwrap();
+        let shown_size = [(width << 16).to_be_bytes(), (height << 16).to_be_bytes()].concat();
+        let header = (0..bytes.len() - 88)
+            .find(|&at| &bytes[at..at + 4] == b"tkhd" && bytes[at + 80..at + 88] == shown_size[..])
+            .expect("the video track header");
+        let quarter_turn = [0, 1 << 16, 0, -(1 << 16), 0, 0, (height << 16) as i32, 0, 1 << 30];
+        let matrix: Vec<u8> = quarter_turn.iter().flat_map(|v: &i32| v.to_be_bytes()).collect();
+        bytes[header + 44..header + 80].copy_from_slice(&matrix);
+        fs::write(movie, bytes).unwrap();
+    }
+
+    /// Whatever size the user opens, clicking Create must give a size the Lock Screen can move.
+    #[test]
+    fn blackbox_every_video_size_is_exported_at_a_lock_screen_size() {
+        let Ok(clip) = std::env::var("LP_BLACKBOX_VIDEO") else {
+            eprintln!("Skipping blackbox_every_video_size (LP_BLACKBOX_VIDEO not set)");
+            return;
+        };
+        let dir = std::env::temp_dir().join(format!("lp-sizes-{}", std::process::id()));
+        // Stored size, recorded sideways, exported size
+        for ((width, height), rotated, expected) in [
+            ((720, 1280), false, (720, 1280)),
+            ((1080, 1920), false, (1080, 1920)),
+            ((1920, 1080), true, (1080, 1920)),
+            ((1206, 2622), false, (884, 1920)),
+            ((1440, 2560), false, (1080, 1920)),
+            ((2160, 3840), false, (1080, 1920)),
+            ((3840, 2160), true, (1080, 1920)),
+            ((3840, 2160), false, (1920, 1080)),
+            ((1440, 1440), false, (1440, 1440)),
+            ((2880, 2160), false, (1920, 1440)),
+            // The shape of iPhone and iPad photos, and iPad screens
+            ((3024, 4032), false, (1440, 1920)),
+            ((4032, 3024), true, (1440, 1920)),
+            ((1440, 1920), false, (1440, 1920)),
+            ((1668, 2388), false, (1342, 1920)),
+            ((2064, 2752), false, (1440, 1920)),
+        ] {
+            let name = format!("{width}x{height}{}", if rotated { " rotated" } else { "" });
+            let folder = dir.join(&name);
+            fs::create_dir_all(&folder).unwrap();
+            let source = folder.join("source.mov").to_string_lossy().into_owned();
+            platform::render_wallpaper_edit(&clip, &source, 0.0, 2.0, 1.0, &ClipEdit::UNCHANGED, (width, height))
+                .expect(&name);
+            if rotated {
+                mark_as_rotated(&source, width, height);
+            }
+            let request = ConversionRequest {
+                video_path: source,
+                start_sec: 0.0,
+                duration_sec: 1.5,
+                keyframe_sec: 1.0,
+                // What the app sends when the user changes nothing
+                lossless_passthrough: lock_screen_size(width, height).is_none(),
+                output_dir: None,
+                edit: None,
+            };
+            let result = convert_into_staging(&request, &folder).expect(&name);
+            let movie = platform::probe_video(&result.video_path).expect(&name);
+            assert_eq!((result.width, result.height), expected, "{name}");
+            assert_eq!((movie.width, movie.height), expected, "{name}: reopened movie");
+            assert!((45..=48).contains(&result.frame_count), "{name}: {} frames", result.frame_count);
+            assert!((movie.duration_sec - 1.5).abs() < 0.04, "{name}: {}s", movie.duration_sec);
+            assert!(evaluate_wallpaper_readiness(&movie, 0.0, movie.duration_sec, 1.0).ready, "{name}");
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
