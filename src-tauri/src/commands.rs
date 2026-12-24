@@ -2,14 +2,16 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use livephoto_core::{
-    evaluate_wallpaper_readiness, ConnectedDevice, ConversionRequest, ConversionResult,
-    HistoryRecord, ImportOutcome, VideoMetadata, WallpaperReadiness,
+    evaluate_edited_readiness, evaluate_wallpaper_readiness, ConnectedDevice, ConversionRequest,
+    ConversionResult, DeviceVideoItem, HistoryRecord, ImportOutcome, PermissionStatus, PulledVideo,
+    VideoMetadata, WallpaperReadiness,
 };
 use serde::Serialize;
 use tauri::{AppHandle, Manager, State};
 use uuid::Uuid;
 
 use crate::error::CommandError;
+use crate::platform;
 use crate::state::AppState;
 
 #[derive(Debug, Serialize)]
@@ -46,7 +48,7 @@ pub async fn pick_video_file(title: String, filter_name: String) -> Result<Optio
 #[tauri::command]
 pub async fn probe_video(path: String, app: AppHandle) -> Result<ProbeResponse, CommandError> {
     tauri::async_runtime::spawn_blocking(move || {
-        let metadata = macos_bridge::probe_video(&path).map_err(CommandError::from)?;
+        let metadata = platform::probe_video(&path).map_err(CommandError::from)?;
         // Lets the preview play this one video; the page can read no other file.
         app.asset_protocol_scope().allow_file(&path).map_err(CommandError::internal)?;
         let rec_duration = metadata.duration_sec.clamp(0.5, 2.5);
@@ -70,8 +72,58 @@ pub fn evaluate_wallpaper(
     start_sec: f64,
     duration_sec: f64,
     keyframe_sec: f64,
+    edited: bool,
 ) -> WallpaperReadiness {
-    evaluate_wallpaper_readiness(&metadata, start_sec, duration_sec, keyframe_sec)
+    if edited {
+        evaluate_edited_readiness(&metadata, start_sec, duration_sec, keyframe_sec)
+    } else {
+        evaluate_wallpaper_readiness(&metadata, start_sec, duration_sec, keyframe_sec)
+    }
+}
+
+/// Runs the Live Photo conversion, first rendering the user's framing and settling if there are any.
+fn convert_into_staging(
+    request: &ConversionRequest,
+    staging_dir: &Path,
+) -> Result<ConversionResult, CommandError> {
+    let staging = staging_dir.to_string_lossy();
+    let Some(edit) = &request.edit else {
+        return platform::convert_video_to_live_photo(
+            &request.video_path,
+            &staging,
+            request.start_sec,
+            request.duration_sec,
+            request.keyframe_sec,
+            request.lossless_passthrough,
+        )
+        .map_err(CommandError::from);
+    };
+
+    // Same file name as the source, because the exported files are named after their input.
+    let stem = Path::new(&request.video_path).file_stem().unwrap_or("LivePhoto".as_ref());
+    let edit_dir = staging_dir.join("edit");
+    fs::create_dir_all(&edit_dir).map_err(CommandError::internal)?;
+    let mut file_name = stem.to_os_string();
+    file_name.push(".mov");
+    let edited = platform::render_wallpaper_edit(
+        &request.video_path,
+        &edit_dir.join(file_name).to_string_lossy(),
+        request.start_sec,
+        request.duration_sec,
+        request.keyframe_sec,
+        edit,
+    )?;
+    let mut result = platform::convert_video_to_live_photo(
+        &edited.video_path,
+        &staging,
+        0.0,
+        edited.duration_sec,
+        edited.keyframe_sec,
+        true,
+    )?;
+    // The second step copied the frames, but they are not the original ones any more.
+    result.mode = "hevc".into();
+    Ok(result)
 }
 
 /// Extracts a preview JPEG data URL for the requested timestamp.
@@ -83,7 +135,7 @@ pub async fn extract_frame_preview(
 ) -> Result<FramePreviewResponse, CommandError> {
     let width = max_width.unwrap_or(1200);
     tauri::async_runtime::spawn_blocking(move || {
-        let preview = macos_bridge::extract_frame_preview(&path, time_sec, width)
+        let preview = platform::extract_frame_preview(&path, time_sec, width)
             .map_err(CommandError::from)?;
         Ok(FramePreviewResponse {
             data_url: preview.data_url,
@@ -155,22 +207,12 @@ pub async fn convert_video(
         let staging_dir = paths
             .create_staging_dir()
             .map_err(CommandError::from)?;
-        let staging_str = staging_dir.to_string_lossy().into_owned();
 
-        let staged_result = macos_bridge::convert_video_to_live_photo(
-            &request.video_path,
-            &staging_str,
-            request.start_sec,
-            request.duration_sec,
-            request.keyframe_sec,
-            request.lossless_passthrough,
-        );
-
-        let mut result = match staged_result {
+        let mut result = match convert_into_staging(&request, &staging_dir) {
             Ok(res) => res,
             Err(err) => {
                 let _ = fs::remove_dir_all(&staging_dir);
-                return Err(err.into());
+                return Err(err);
             }
         };
 
@@ -207,7 +249,7 @@ pub async fn convert_video(
             return Err(err);
         }
 
-        let output_meta = macos_bridge::probe_video(&result.video_path).ok();
+        let output_meta = platform::probe_video(&result.video_path).ok();
         let wallpaper_ready = output_meta
             .as_ref()
             .map(|meta| {
@@ -300,7 +342,7 @@ pub async fn airdrop_live_photo(
 #[tauri::command]
 pub async fn reveal_in_finder(path: String) -> Result<ImportOutcome, CommandError> {
     tauri::async_runtime::spawn_blocking(move || {
-        macos_bridge::reveal_in_finder(&path).map_err(CommandError::from)
+        platform::reveal_in_finder(&path).map_err(CommandError::from)
     })
     .await
     .map_err(CommandError::internal)?
@@ -310,6 +352,67 @@ pub async fn reveal_in_finder(path: String) -> Result<ImportOutcome, CommandErro
 #[tauri::command]
 pub fn open_photos_app() -> Result<(), CommandError> {
     device_sync::open_photos_app().map_err(CommandError::from)
+}
+
+/// Checks current OS permission status (macOS Photos add-only authorization) without prompting.
+#[tauri::command]
+pub async fn check_permissions() -> Result<PermissionStatus, CommandError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        platform::check_permissions().map_err(CommandError::from)
+    })
+    .await
+    .map_err(CommandError::internal)?
+}
+
+/// Requests macOS Photos add-only authorization via the native OS prompt.
+#[tauri::command]
+pub async fn request_photos_permission() -> Result<PermissionStatus, CommandError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        platform::request_photos_permission().map_err(CommandError::from)
+    })
+    .await
+    .map_err(CommandError::internal)?
+}
+
+/// Opens System Settings directly to Privacy & Security > Photos.
+#[tauri::command]
+pub async fn open_privacy_settings() -> Result<ImportOutcome, CommandError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        platform::open_privacy_settings().map_err(CommandError::from)
+    })
+    .await
+    .map_err(CommandError::internal)?
+}
+
+/// Launches or focuses the macOS Image Capture application.
+#[tauri::command]
+pub fn open_image_capture_app() -> Result<(), CommandError> {
+    device_sync::open_image_capture_app().map_err(CommandError::from)
+}
+
+/// Lists videos on the connected iPhone via macOS ImageCaptureCore off the UI thread.
+#[tauri::command]
+pub async fn list_iphone_videos() -> Result<Vec<DeviceVideoItem>, CommandError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        device_sync::list_iphone_videos().map_err(CommandError::from)
+    })
+    .await
+    .map_err(CommandError::internal)?
+}
+
+/// Downloads a video from the connected iPhone into the local cache without erasing it from the phone.
+#[tauri::command]
+pub async fn pull_iphone_video(
+    item_name: String,
+    state: State<'_, AppState>,
+) -> Result<PulledVideo, CommandError> {
+    let dest_dir = state.paths.cache_dir.join("imports").join(Uuid::new_v4().to_string());
+    let dest_str = dest_dir.to_string_lossy().into_owned();
+    tauri::async_runtime::spawn_blocking(move || {
+        device_sync::pull_iphone_video(&item_name, &dest_str).map_err(CommandError::from)
+    })
+    .await
+    .map_err(CommandError::internal)?
 }
 
 /// Lists USB-connected iPhones/iPads via `system_profiler` off the UI thread.

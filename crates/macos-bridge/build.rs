@@ -3,13 +3,16 @@ use std::path::PathBuf;
 use std::process::Command;
 
 fn main() {
-    println!("cargo:rerun-if-changed=swift/LivePhotoBridge.swift");
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("macos") {
+        return;
+    }
+
+    println!("cargo:rerun-if-changed=swift");
     println!("cargo:rerun-if-changed=build.rs");
 
     let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR not set"));
     let module_cache_dir = out_dir.join("module-cache");
     std::fs::create_dir_all(&module_cache_dir).expect("Failed to create swift module cache dir");
-    let swift_src = PathBuf::from("swift/LivePhotoBridge.swift");
     let lib_path = out_dir.join("libmacos_bridge_swift.a");
 
     let target_arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_else(|_| "aarch64".to_string());
@@ -26,18 +29,22 @@ fn main() {
             "-emit-library",
             "-static",
             "-O",
+            "-whole-module-optimization",
+            "-module-name",
+            "LivePhotoBridge",
             "-module-cache-path",
             module_cache_dir.to_str().unwrap(),
             "-target",
             &target_triple,
-            swift_src.to_str().unwrap(),
+            "swift/LivePhotoBridge.swift",
+            "swift/WallpaperEdit.swift",
             "-o",
             lib_path.to_str().unwrap(),
         ])
         .status()
         .expect("Failed to invoke swiftc");
 
-    assert!(status.success(), "swiftc failed to compile LivePhotoBridge.swift");
+    assert!(status.success(), "swiftc failed to compile the Swift bridge");
 
     // Find Swift stdlib search paths so static linking succeeds cleanly
     if let Ok(output) = Command::new("xcrun")
@@ -75,11 +82,13 @@ fn main() {
         "CoreMedia",
         "CoreVideo",
         "CoreGraphics",
+        "CoreImage",
         "ImageIO",
         "UniformTypeIdentifiers",
         "Photos",
         "AppKit",
         "IOKit",
+        "ImageCaptureCore",
     ] {
         println!("cargo:rustc-link-lib=framework={}", fw);
     }

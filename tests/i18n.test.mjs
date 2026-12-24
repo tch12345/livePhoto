@@ -141,3 +141,13 @@ test('every error code from Rust and Swift has a message', () => {
   assert.ok(codes.length > 20);
   for (const code of codes) assert.ok(`problem.${code}` in catalogs.en, `missing problem.${code}`);
 });
+
+test('an adjusted clip never promises original quality', () => {
+  const { I18n } = load();
+  const metadata = { fps: 30, codec: 'h264', width: 1920, height: 1080 };
+  const clip = { durationSec: 2.5, keyframeSec: 1.8, startSec: 0 };
+  const report = (id) => I18n.describeReadiness(
+    { ready: true, output_width: 884, output_height: 1920, checks: [{ id, status: 'pass' }] }, metadata, clip);
+  assert.match(report('codec').summary, /original quality/);
+  assert.doesNotMatch(report('edit').summary, /original quality/);
+});

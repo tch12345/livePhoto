@@ -12,6 +12,11 @@
 
   const DEVICE_POLL_MS = 4000;
 
+  // Same shape as `ClipEdit::CANVAS` in models.rs, so the preview shows what will be exported.
+  const PHONE_SHAPE = 884 / 1920;
+  const MAX_ZOOM = 3;
+  const NO_EDIT = Object.freeze({ zoom: 1, offsetX: 0, offsetY: 0, blurredBackground: true, settle: 0 });
+
   const VIDEO_EXTENSIONS = new Set(['mov', 'mp4', 'm4v']);
 
   // =========================================================================
@@ -50,6 +55,26 @@
         serial: '00008140-001A45283C84001C',
         vendor_id: '0x05ac',
         product_id: '0x12a8',
+        ios_version: '18.3',
+        marketing_name: 'iPhone 16 Pro',
+      },
+    ],
+    iphoneVideos: [
+      {
+        id: 'IMG_4821.MOV',
+        name: 'IMG_4821.MOV',
+        size_bytes: 28_400_000,
+        duration_sec: 4.2,
+        created_at: '2026-12-24T13:15:00Z',
+        device_name: 'iPhone 16 Pro',
+      },
+      {
+        id: 'IMG_4819.MOV',
+        name: 'IMG_4819.MOV',
+        size_bytes: 16_900_000,
+        duration_sec: 2.8,
+        created_at: '2026-12-23T19:42:00Z',
+        device_name: 'iPhone 16 Pro',
       },
     ],
   };
@@ -97,13 +122,14 @@
   }
 
   // Mirrors crates/livephoto-core/src/wallpaper.rs, for previewing the UI in a browser only.
-  function mockEvaluateWallpaper(metadata, startSec, durationSec, keyframeSec) {
+  function mockEvaluateWallpaper(source, startSec, durationSec, keyframeSec, edited = false) {
+    const metadata = edited ? { ...source, width: 884, height: 1920, is_passthrough_compatible: true } : source;
     const duration = durationSec >= 1.5 && durationSec <= 3 ? 'pass'
       : durationSec >= 1 && durationSec <= 3.5 ? 'warn' : 'fail';
     const offset = keyframeSec - startSec;
     const checks = [
       { id: 'duration', status: duration },
-      { id: 'codec', status: metadata.is_passthrough_compatible ? 'pass' : 'warn' },
+      { id: edited ? 'edit' : 'codec', status: metadata.is_passthrough_compatible ? 'pass' : 'warn' },
       { id: 'fps', status: metadata.fps >= 24 ? 'pass' : 'warn' },
       { id: 'keyframe', status: offset >= 0 && offset <= durationSec ? 'pass' : 'fail' },
       { id: 'aspect', status: metadata.height >= metadata.width ? 'pass' : 'warn' },
@@ -117,6 +143,8 @@
       recommended_start_sec: 0,
       recommended_duration_sec: recommended,
       recommended_keyframe_sec: recommended * 0.75,
+      output_width: metadata.width,
+      output_height: metadata.height,
       checks,
     };
   }
@@ -152,7 +180,7 @@
         return { metadata, readiness };
       }
       case 'evaluate_wallpaper':
-        return mockEvaluateWallpaper(args.metadata, args.startSec, args.durationSec, args.keyframeSec);
+        return mockEvaluateWallpaper(args.metadata, args.startSec, args.durationSec, args.keyframeSec, args.edited);
       case 'extract_frame_preview':
         return {
           data_url: renderMockFrameDataUrl(args.timeSec ?? 0),
@@ -166,7 +194,7 @@
           image_path: `/tmp/LivePhoto_${assetId.slice(0, 8)}.heic`,
           video_path: `/tmp/LivePhoto_${assetId.slice(0, 8)}.mov`,
           pvt_path: `/tmp/LivePhoto_${assetId.slice(0, 8)}.pvt`,
-          mode: req.lossless_passthrough ? 'passthrough' : 'reencode',
+          mode: req.lossless_passthrough && !req.edit ? 'passthrough' : 'hevc',
           duration_sec: req.duration_sec,
           keyframe_offset_sec: Math.max(0, req.keyframe_sec - req.start_sec),
           width: state.metadata?.width || 2160,
@@ -216,8 +244,20 @@
         };
       case 'open_photos_app':
         return null;
+      case 'open_image_capture_app':
+        return null;
+      case 'check_permissions':
+        return { photos: 'authorized', photos_ready: true, requires_gate: false };
+      case 'request_photos_permission':
+        return { photos: 'authorized', photos_ready: true, requires_gate: false };
+      case 'open_privacy_settings':
+        return { success: true, channel: 'settings' };
       case 'list_connected_iphones':
         return [...mockStore.devices];
+      case 'list_iphone_videos':
+        return [...mockStore.iphoneVideos];
+      case 'pull_iphone_video':
+        return { local_path: `/Users/demo/Movies/${args.itemName || 'IMG_4821.MOV'}` };
       case 'get_history':
         return [...mockStore.history];
       case 'delete_history_record':
@@ -241,12 +281,19 @@
     keyframeSec: 1.2,
     losslessPassthrough: true,
     lockscreenMode: false,
+    edit: { ...NO_EDIT },
     isConverting: false,
     lastResult: null,
     history: [],
     historyQuery: '',
     devices: [],
     frameReqId: 0,
+    lastResult: null,
+    iphoneVideos: [],
+    isLoadingIphoneVideos: false,
+    pullingVideoId: null,
+    permissionStatus: null,
+    permissionBypassed: false,
     evalReqId: 0,
   };
 
@@ -288,6 +335,7 @@
     btnModeLockscreen: $('btn-mode-lockscreen'),
     previewMediaWrap: $('preview-media-wrap'),
     previewImage: $('preview-image'),
+    previewBackdrop: $('preview-backdrop'),
     previewVideo: $('preview-video'),
     btnPlayPreview: $('btn-play-preview'),
     previewLoading: $('preview-loading'),
@@ -321,6 +369,18 @@
     readinessSummary: $('readiness-summary'),
     readinessChecks: $('readiness-checks'),
 
+    btnAdjustReset: $('btn-adjust-reset'),
+    btnAdjustFill: $('btn-adjust-fill'),
+    btnAdjustFit: $('btn-adjust-fit'),
+    rangeZoom: $('range-zoom'),
+    valZoom: $('val-zoom'),
+    adjustBackgroundRow: $('adjust-background-row'),
+    btnBackgroundBlur: $('btn-background-blur'),
+    btnBackgroundBlack: $('btn-background-black'),
+    rangeSettle: $('range-settle'),
+    valSettle: $('val-settle'),
+    adjustNote: $('adjust-note'),
+
     togglePassthrough: $('toggle-passthrough'),
     btnConvert: $('btn-convert'),
     btnConvertLabel: $('btn-convert-label'),
@@ -337,6 +397,17 @@
 
     deviceList: $('device-list'),
     btnOpenPhotosApp: $('btn-open-photos-app'),
+    btnOpenImageCapture: $('btn-open-image-capture'),
+    btnLoadIphoneVideos: $('btn-load-iphone-videos'),
+    btnLoadIphoneVideosLabel: $('btn-load-iphone-videos-label'),
+    iphoneVideoList: $('iphone-video-list'),
+
+    permissionGate: $('permission-gate'),
+    permissionDesc: $('permission-desc'),
+    btnPermAllow: $('btn-perm-allow'),
+    btnPermSettings: $('btn-perm-settings'),
+    btnPermRecheck: $('btn-perm-recheck'),
+    btnPermSkip: $('btn-perm-skip'),
 
     dragOverlay: $('drag-overlay'),
     btnShortcutsPopover: $('btn-shortcuts-popover'),
@@ -498,7 +569,7 @@
       state.readiness = readiness;
       state.lastResult = null;
       state.losslessPassthrough = Boolean(metadata.is_passthrough_compatible);
-      dom.togglePassthrough.checked = state.losslessPassthrough;
+      state.edit = { ...NO_EDIT };
 
       // Apply recommended clip window & keyframe from backend
       const total = Math.max(0.5, Number(metadata.duration_sec) || 0.5);
@@ -518,6 +589,7 @@
       updateTitleBarActions();
       renderSourceSpecs();
       renderReadiness();
+      renderAdjust();
       syncTimelineUI();
       await requestFramePreview(state.keyframeSec);
 
@@ -542,6 +614,7 @@
       if (reqId !== state.frameReqId) return;
 
       dom.previewImage.src = res.data_url;
+      dom.previewBackdrop.src = res.data_url;
       dom.stageTimecode.textContent = formatTimecode(res.actual_time_sec ?? timeSec);
     } catch (err) {
       if (reqId === state.frameReqId) {
@@ -573,6 +646,7 @@
     try {
       if (video.src !== src) video.src = src;
       video.currentTime = state.startSec;
+      video.playbackRate = settleRate(0);
       await video.play();
       video.hidden = false;
       dom.btnPlayPreview.classList.add('playing');
@@ -585,8 +659,12 @@
     }
     const watch = () => {
       if (video.hidden) return;
-      if (video.ended || video.currentTime >= end) stopPreviewPlayback();
-      else requestAnimationFrame(watch);
+      if (video.ended || video.currentTime >= end) {
+        stopPreviewPlayback();
+        return;
+      }
+      video.playbackRate = settleRate(video.currentTime - state.startSec);
+      requestAnimationFrame(watch);
     };
     watch();
   }
@@ -604,6 +682,7 @@
         startSec: state.startSec,
         durationSec: state.durationSec,
         keyframeSec: state.keyframeSec,
+        edited: isEdited(),
       });
       if (reqId !== state.evalReqId) return;
       state.readiness = readiness;
@@ -741,18 +820,20 @@
     updateRecommendedButtonVisibility();
   }
 
+  /** The finished Live Photo no longer matches the settings, so stop offering to send it. */
+  function discardLastResult() {
+    if (!state.lastResult) return;
+    state.lastResult = null;
+    dom.deliverySection.hidden = true;
+  }
+
   function setTimelineValues({ startSec, durationSec, keyframeSec }, refreshFrame = false) {
     if (startSec !== undefined) state.startSec = startSec;
     if (durationSec !== undefined) state.durationSec = durationSec;
     if (keyframeSec !== undefined) state.keyframeSec = keyframeSec;
     stopPreviewPlayback();
 
-    // Reset previous conversion card if user adjusts trim after converting
-    if (state.lastResult) {
-      state.lastResult = null;
-      dom.deliverySection.hidden = true;
-    }
-
+    discardLastResult();
     syncTimelineUI();
     debouncedEvaluateWallpaper();
     if (refreshFrame) {
@@ -913,6 +994,155 @@
     if (enabled) {
       updateLockScreenClock();
     }
+    renderAdjust();
+  }
+
+  // =========================================================================
+  // Fit and Motion
+  // =========================================================================
+
+  function isEdited() {
+    const { zoom, offsetX, offsetY, settle } = state.edit;
+    return zoom !== 1 || offsetX !== 0 || offsetY !== 0 || settle !== 0;
+  }
+
+  /** Size of the video on the phone screen at 100%, where 1 is the full screen width or height. */
+  function fillSize() {
+    const shape = state.metadata.width / state.metadata.height / PHONE_SHAPE;
+    return { width: Math.max(1, shape), height: Math.max(1, 1 / shape) };
+  }
+
+  function fitZoom() {
+    const { width, height } = fillSize();
+    return 1 / Math.max(width, height);
+  }
+
+  /** Smaller than the whole video is allowed too, with background all around it. */
+  function minZoom() {
+    return fitZoom() / 2;
+  }
+
+  // The slider is logarithmic, so each step changes the size by the same proportion.
+  function zoomToSlider(zoom) {
+    return (Math.log(zoom / minZoom()) / Math.log(MAX_ZOOM / minZoom())) * 100;
+  }
+
+  function sliderToZoom(value) {
+    return minZoom() * (MAX_ZOOM / minZoom()) ** (value / 100);
+  }
+
+  function setEdit(change) {
+    if (!state.metadata || state.isConverting) return;
+    const next = { ...state.edit, ...change };
+    next.zoom = clamp(next.zoom, minZoom(), MAX_ZOOM);
+    if (Math.abs(next.zoom - 1) < 0.015) next.zoom = 1;
+    const size = fillSize();
+    const roomX = Math.abs(size.width * next.zoom - 1) / 2;
+    const roomY = Math.abs(size.height * next.zoom - 1) / 2;
+    next.offsetX = clamp(next.offsetX, -roomX, roomX);
+    next.offsetY = clamp(next.offsetY, -roomY, roomY);
+    state.edit = next;
+
+    stopPreviewPlayback();
+    discardLastResult();
+    if (state.lockscreenMode) renderAdjust();
+    else setLockscreenMode(true);
+    debouncedEvaluateWallpaper();
+  }
+
+  /** Playback speed at a moment of the clip. Matches `SettleCurve` in WallpaperEdit.swift. */
+  function settleRate(sourceOffset) {
+    const strength = state.edit.settle;
+    const cover = state.keyframeSec - state.startSec;
+    const rest = state.durationSec - cover;
+    if (sourceOffset < cover) {
+      return Math.sqrt(Math.max(0, (1 + strength) ** 2 - 4 * strength * clamp(sourceOffset / cover, 0, 1)));
+    }
+    return Math.sqrt((1 - strength) ** 2 + 4 * strength * clamp((sourceOffset - cover) / Math.max(rest, 0.001), 0, 1));
+  }
+
+  function renderAdjust() {
+    if (!state.metadata) return;
+    const { zoom, offsetX, offsetY, blurredBackground, settle } = state.edit;
+    const size = fillSize();
+    const width = size.width * zoom;
+    const height = size.height * zoom;
+    const covers = Math.abs(offsetX) <= (width - 1) / 2 + 0.001 && Math.abs(offsetY) <= (height - 1) / 2 + 0.001;
+
+    for (const element of [dom.previewImage, dom.previewVideo]) {
+      element.style.cssText = state.lockscreenMode
+        ? `width:${width * 100}%;height:${height * 100}%;`
+          + `left:${(0.5 + offsetX - width / 2) * 100}%;top:${(0.5 + offsetY - height / 2) * 100}%`
+        : '';
+    }
+    dom.previewBackdrop.hidden = !state.lockscreenMode || covers || !blurredBackground;
+
+    const edited = isEdited();
+    dom.rangeZoom.value = String(zoomToSlider(zoom));
+    dom.valZoom.textContent = `${Math.round(zoom * 100)}%`;
+    dom.adjustBackgroundRow.hidden = covers;
+    dom.btnBackgroundBlur.classList.toggle('active', blurredBackground);
+    dom.btnBackgroundBlur.setAttribute('aria-pressed', String(blurredBackground));
+    dom.btnBackgroundBlack.classList.toggle('active', !blurredBackground);
+    dom.btnBackgroundBlack.setAttribute('aria-pressed', String(!blurredBackground));
+    dom.rangeSettle.value = String(Math.round(settle * 100));
+    dom.valSettle.textContent = settle ? `${Math.round(settle * 100)}%` : t('adjust.settleOff');
+    dom.btnAdjustReset.hidden = !edited;
+    dom.adjustNote.hidden = !edited;
+    dom.adjustNote.textContent = t(state.metadata.is_hdr ? 'adjust.noteHdr' : 'adjust.note');
+
+    // Changing the picture rules out copying the original stream.
+    dom.togglePassthrough.disabled = edited;
+    dom.togglePassthrough.checked = !edited && state.losslessPassthrough;
+  }
+
+  function setupAdjustInteractions() {
+    dom.rangeZoom.addEventListener('input', () => setEdit({ zoom: sliderToZoom(Number(dom.rangeZoom.value)) }));
+    dom.rangeSettle.addEventListener('input', () => setEdit({ settle: Number(dom.rangeSettle.value) / 100 }));
+    dom.btnAdjustFill.addEventListener('click', () => setEdit({ zoom: 1, offsetX: 0, offsetY: 0 }));
+    dom.btnAdjustFit.addEventListener('click', () => setEdit({ zoom: fitZoom(), offsetX: 0, offsetY: 0 }));
+    dom.btnAdjustReset.addEventListener('click', () => setEdit({ ...NO_EDIT }));
+    dom.btnBackgroundBlur.addEventListener('click', () => setEdit({ blurredBackground: true }));
+    dom.btnBackgroundBlack.addEventListener('click', () => setEdit({ blurredBackground: false }));
+
+    const wrap = dom.previewMediaWrap;
+    let drag = null;
+    wrap.addEventListener('pointerdown', (e) => {
+      if (!state.lockscreenMode || !state.metadata || e.button !== 0) return;
+      e.preventDefault();
+      drag = { x: e.clientX, y: e.clientY, offsetX: state.edit.offsetX, offsetY: state.edit.offsetY };
+      wrap.setPointerCapture(e.pointerId);
+      wrap.classList.add('dragging');
+    });
+    wrap.addEventListener('pointermove', (e) => {
+      if (!drag) return;
+      setEdit({
+        offsetX: drag.offsetX + (e.clientX - drag.x) / wrap.clientWidth,
+        offsetY: drag.offsetY + (e.clientY - drag.y) / wrap.clientHeight,
+      });
+    });
+    const endDrag = () => {
+      drag = null;
+      wrap.classList.remove('dragging');
+    };
+    wrap.addEventListener('pointerup', endDrag);
+    wrap.addEventListener('pointercancel', endDrag);
+
+    wrap.addEventListener('wheel', (e) => {
+      if (!state.lockscreenMode || !state.metadata) return;
+      e.preventDefault();
+      setEdit({ zoom: state.edit.zoom * Math.exp(-e.deltaY * (e.ctrlKey ? 0.01 : 0.002)) });
+    }, { passive: false });
+    // WebKit reports a trackpad pinch as gesture events.
+    let pinchStart = 1;
+    wrap.addEventListener('gesturestart', (e) => {
+      e.preventDefault();
+      pinchStart = state.edit.zoom;
+    });
+    wrap.addEventListener('gesturechange', (e) => {
+      e.preventDefault();
+      if (state.lockscreenMode) setEdit({ zoom: pinchStart * e.scale });
+    });
   }
 
   // =========================================================================
@@ -946,8 +1176,15 @@
         start_sec: state.startSec,
         duration_sec: state.durationSec,
         keyframe_sec: state.keyframeSec,
-        lossless_passthrough: dom.togglePassthrough.checked,
+        lossless_passthrough: state.losslessPassthrough,
         output_dir: null,
+        edit: isEdited() ? {
+          zoom: state.edit.zoom,
+          offset_x: state.edit.offsetX,
+          offset_y: state.edit.offsetY,
+          blurred_background: state.edit.blurredBackground,
+          settle: state.edit.settle,
+        } : null,
       };
 
       const { result } = await invokeCommand('convert_video', { request });
@@ -978,6 +1215,11 @@
       showToast(t('outcome.photos_icloud'), outcome.success ? 'success' : 'warn');
       loadHistory();
     } catch (err) {
+      if (err && typeof err === 'object' && err.code === 'photos_denied') {
+        state.permissionBypassed = false;
+        state.permissionStatus = { photos: 'denied', photos_ready: false, requires_gate: true };
+        renderPermissionGate();
+      }
       showToast(t('error.import', { error: describeError(err) }), 'error');
     }
   }
@@ -1159,7 +1401,11 @@
       return;
     }
 
-    dom.deviceList.innerHTML = state.devices.map((dev) => `
+    dom.deviceList.innerHTML = state.devices.map((dev) => {
+      const modelLabel = dev.marketing_name || dev.model;
+      const versionPart = dev.ios_version ? ` · iOS ${dev.ios_version}` : '';
+      const serialPart = dev.serial ? ` · ••••${dev.serial.slice(-4)}` : '';
+      return `
       <div class="device-card">
         <div class="device-icon-box" aria-hidden="true">
           <svg width="20" height="20" viewBox="0 0 20 20" fill="none">
@@ -1170,11 +1416,91 @@
         </div>
         <div class="device-info">
           <div class="device-name">${escapeHtml(dev.name)}</div>
-          <div class="device-detail mono">${escapeHtml(dev.model)}${dev.serial ? ` · ••••${escapeHtml(dev.serial.slice(-4))}` : ''}</div>
+          <div class="device-detail mono">${escapeHtml(modelLabel)}${escapeHtml(versionPart)}${escapeHtml(serialPart)}</div>
         </div>
         <span class="badge badge-green">${escapeHtml(dev.connection || 'USB')}</span>
       </div>
-    `).join('');
+    `;
+    }).join('');
+  }
+
+  async function loadIphoneVideos() {
+    if (state.isLoadingIphoneVideos) return;
+    state.isLoadingIphoneVideos = true;
+    renderIphoneVideos();
+    try {
+      const videos = await invokeCommand('list_iphone_videos');
+      state.iphoneVideos = Array.isArray(videos) ? videos : [];
+      renderIphoneVideos();
+      showToast(t('toast.videosLoaded', { count: state.iphoneVideos.length }), state.iphoneVideos.length > 0 ? 'success' : 'info');
+    } catch (err) {
+      showToast(t('error.listIphoneVideos', { error: describeError(err) }), 'error');
+    } finally {
+      state.isLoadingIphoneVideos = false;
+      renderIphoneVideos();
+    }
+  }
+
+  async function importIphoneVideo(itemName) {
+    if (state.pullingVideoId) return;
+    state.pullingVideoId = itemName;
+    renderIphoneVideos();
+    try {
+      const res = await invokeCommand('pull_iphone_video', { itemName });
+      if (res?.local_path) {
+        showToast(t('toast.videoPulled', { name: itemName }), 'success');
+        switchView('studio');
+        await loadVideoPath(res.local_path);
+      }
+    } catch (err) {
+      showToast(t('error.pullIphoneVideo', { error: describeError(err) }), 'error');
+    } finally {
+      state.pullingVideoId = null;
+      renderIphoneVideos();
+    }
+  }
+
+  function renderIphoneVideos() {
+    if (!dom.iphoneVideoList) return;
+    dom.btnLoadIphoneVideos.disabled = state.isLoadingIphoneVideos;
+    dom.btnLoadIphoneVideosLabel.textContent = state.isLoadingIphoneVideos
+      ? t('devices.loadingVideos')
+      : t('devices.loadVideos');
+
+    if (state.iphoneVideos.length === 0) {
+      dom.iphoneVideoList.innerHTML = `
+        <div class="device-card device-card-empty">
+          <div class="device-info">
+            <div class="device-name">${t('devices.videosEmptyTitle')}</div>
+            <div class="device-detail">${t('devices.videosEmptyHint')}</div>
+          </div>
+        </div>
+      `;
+      return;
+    }
+
+    dom.iphoneVideoList.innerHTML = state.iphoneVideos.map((vid) => {
+      const isPulling = state.pullingVideoId === vid.name;
+      const dur = vid.duration_sec > 0 ? `${vid.duration_sec.toFixed(1)}s` : '—';
+      const size = formatBytes(vid.size_bytes || 0);
+      const dateStr = vid.created_at ? vid.created_at.slice(0, 16).replace('T', ' ') : '';
+      return `
+        <div class="iphone-video-row">
+          <div class="iphone-video-info">
+            <div class="iphone-video-name">${escapeHtml(vid.name)}</div>
+            <div class="iphone-video-meta mono">${escapeHtml(dur)} · ${escapeHtml(size)}${dateStr ? ` · ${escapeHtml(dateStr)}` : ''}</div>
+          </div>
+          <button
+            class="btn-secondary"
+            type="button"
+            data-pull-video="${escapeHtml(vid.name)}"
+            ${state.pullingVideoId ? 'disabled' : ''}
+          >
+            ${isPulling ? t('devices.importingVideo') : t('devices.importToStudio')}
+          </button>
+        </div>
+      `;
+    }).join('');
   }
 
   // =========================================================================
@@ -1372,10 +1698,57 @@
       }
     });
 
+    dom.btnOpenImageCapture.addEventListener('click', async () => {
+      try {
+        await invokeCommand('open_image_capture_app');
+        showToast(t('toast.openingImageCapture'), 'info');
+      } catch (err) {
+        showToast(t('error.openImageCapture', { error: describeError(err) }), 'error');
+      }
+    });
+
+    dom.btnLoadIphoneVideos.addEventListener('click', loadIphoneVideos);
+
+    dom.iphoneVideoList.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-pull-video]');
+      if (!btn) return;
+      importIphoneVideo(btn.dataset.pullVideo);
+    });
+
     dom.btnShortcutsPopover.addEventListener('click', () => toggleShortcutsModal(true));
     dom.btnCloseShortcuts.addEventListener('click', () => toggleShortcutsModal(false));
     dom.shortcutsModal.addEventListener('click', (e) => {
       if (e.target === dom.shortcutsModal) toggleShortcutsModal(false);
+    });
+
+    dom.btnPermAllow.addEventListener('click', async () => {
+      try {
+        state.permissionStatus = await invokeCommand('request_photos_permission');
+        renderPermissionGate();
+        if (state.permissionStatus?.photos_ready) {
+          showToast(t('toast.permissionGranted'), 'success');
+        }
+      } catch (_) {}
+    });
+
+    dom.btnPermSettings.addEventListener('click', async () => {
+      try {
+        await invokeCommand('open_privacy_settings');
+        showToast(t('toast.openingSettings'), 'info');
+      } catch (_) {}
+    });
+
+    dom.btnPermRecheck.addEventListener('click', () => refreshPermissions(true));
+
+    dom.btnPermSkip.addEventListener('click', () => {
+      state.permissionBypassed = true;
+      renderPermissionGate();
+    });
+
+    window.addEventListener('focus', () => {
+      if (state.permissionStatus?.requires_gate && !state.permissionBypassed) {
+        refreshPermissions(false);
+      }
     });
   }
 
@@ -1389,17 +1762,50 @@
   }
 
   /** Redraws everything this file writes itself; I18n.apply() handles the static page text. */
+  function renderPermissionGate() {
+    if (!dom.permissionGate) return;
+    const perm = state.permissionStatus;
+    const show = Boolean(perm && perm.requires_gate && !state.permissionBypassed);
+    dom.permissionGate.hidden = !show;
+    if (!show) return;
+
+    const isAsk = perm.photos === 'not_determined';
+    dom.permissionDesc.textContent = isAsk ? t('perm.descAsk') : t('perm.descDenied');
+    dom.btnPermAllow.hidden = !isAsk;
+    dom.btnPermSettings.hidden = isAsk;
+    dom.btnPermRecheck.hidden = isAsk;
+  }
+
+  async function refreshPermissions(showFeedback = false) {
+    try {
+      const perm = await invokeCommand('check_permissions');
+      const wasGated = Boolean(state.permissionStatus?.requires_gate && !state.permissionBypassed);
+      state.permissionStatus = perm;
+      renderPermissionGate();
+      if (perm?.photos_ready && (wasGated || showFeedback)) {
+        showToast(t('toast.permissionGranted'), 'success');
+      } else if (showFeedback && perm?.requires_gate) {
+        showToast(t('toast.permissionStillDenied'), 'warn');
+      }
+    } catch (_) {
+      // Do not trap the user if permission probing fails unexpectedly
+    }
+  }
+
   function renderAll() {
     dom.languageSelect.value = I18n.language;
     dom.viewTitle.textContent = t(`view.${state.view}`);
     updateLockScreenClock();
     renderSourceSpecs();
     renderReadiness();
+    renderAdjust();
     syncTimelineUI();
     renderConvertLabel();
     renderResult();
     renderHistory();
     renderDevices();
+    renderIphoneVideos();
+    renderPermissionGate();
   }
 
   function init() {
@@ -1407,6 +1813,7 @@
     setupLanguageMenu();
     bindEvents();
     setupTimelineInteractions();
+    setupAdjustInteractions();
     setupDragAndDrop();
     setupKeyboardShortcuts();
     updateLockScreenClock();
@@ -1415,7 +1822,9 @@
     updateTitleBarActions();
     loadHistory();
     renderDevices();
+    renderIphoneVideos();
     refreshDevices(false);
+    refreshPermissions(false);
     // Notices a phone being plugged in or unplugged without a manual refresh.
     setInterval(() => {
       if (!document.hidden) refreshDevices(false);

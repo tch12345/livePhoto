@@ -7,6 +7,7 @@ import ImageIO
 import UniformTypeIdentifiers
 import Photos
 import AppKit
+import ImageCaptureCore
 
 // MARK: - C ABI Helpers
 
@@ -27,12 +28,12 @@ private struct ErrorEnvelope: Encodable {
 
 /// An error the UI translates by `code` (see `problem.*` in ui/i18n/locales).
 /// `detail` is for logs, plus the few messages that show the system's own explanation.
-private struct BridgeFailure: Error {
+struct BridgeFailure: Error {
     let code: String
     let detail: String
 }
 
-private func jsonSuccess<T: Encodable>(_ payload: T) -> UnsafeMutablePointer<CChar> {
+func jsonSuccess<T: Encodable>(_ payload: T) -> UnsafeMutablePointer<CChar> {
     let encoder = JSONEncoder()
     if let data = try? encoder.encode(SuccessEnvelope(ok: true, data: payload)),
        let str = String(data: data, encoding: .utf8) {
@@ -41,7 +42,7 @@ private func jsonSuccess<T: Encodable>(_ payload: T) -> UnsafeMutablePointer<CCh
     return jsonError("internal", "Failed to encode JSON response")
 }
 
-private func jsonError(_ code: String, _ detail: String) -> UnsafeMutablePointer<CChar> {
+func jsonError(_ code: String, _ detail: String) -> UnsafeMutablePointer<CChar> {
     if let data = try? JSONEncoder().encode(ErrorEnvelope(ok: false, code: code, detail: detail)),
        let str = String(data: data, encoding: .utf8) {
         return makeCString(str)
@@ -49,7 +50,7 @@ private func jsonError(_ code: String, _ detail: String) -> UnsafeMutablePointer
     return makeCString("{\"ok\":false,\"code\":\"internal\",\"detail\":\"Unknown serialization error\"}")
 }
 
-private func jsonError(_ error: Error, fallback code: String) -> UnsafeMutablePointer<CChar> {
+func jsonError(_ error: Error, fallback code: String) -> UnsafeMutablePointer<CChar> {
     if let failure = error as? BridgeFailure {
         return jsonError(failure.code, failure.detail)
     }
@@ -72,7 +73,7 @@ private func runBlocking<T>(_ operation: @escaping () async throws -> T) throws 
     return try outcome.get()
 }
 
-private struct LoadedAssetMetadata {
+struct LoadedAssetMetadata {
     let durationSec: Double
     let videoTrack: AVAssetTrack
     let audioTrack: AVAssetTrack?
@@ -83,7 +84,7 @@ private struct LoadedAssetMetadata {
     let audioFormatDescriptions: [CMFormatDescription]
 }
 
-private func loadAssetMetadata(_ asset: AVURLAsset) throws -> LoadedAssetMetadata {
+func loadAssetMetadata(_ asset: AVURLAsset) throws -> LoadedAssetMetadata {
     try runBlocking {
         let duration = try await asset.load(.duration)
         let videoTracks = try await asset.loadTracks(withMediaType: .video)
@@ -138,7 +139,7 @@ private func fourCCString(_ code: FourCharCode) -> String {
     return String(bytes: bytes, encoding: .ascii)?.trimmingCharacters(in: .whitespaces) ?? "unknown"
 }
 
-private func rotationDegrees(from transform: CGAffineTransform) -> Int32 {
+func rotationDegrees(from transform: CGAffineTransform) -> Int32 {
     let angle = atan2(transform.b, transform.a)
     let degrees = Int32(round(angle * 180.0 / .pi))
     let normalized = ((degrees % 360) + 360) % 360
@@ -341,19 +342,131 @@ private func writeHeicKeyFrame(
     }
 }
 
-private func createStillImageTimeMetadataFormat() -> CMMetadataFormatDescription? {
-    let spec: NSDictionary = [
-        kCMMetadataFormatDescriptionMetadataSpecificationKey_Identifier as NSString: "mdta/com.apple.quicktime.still-image-time",
-        kCMMetadataFormatDescriptionMetadataSpecificationKey_DataType as NSString: kCMMetadataBaseDataType_SInt8 as NSString,
-    ]
+// The Lock Screen only plays a Live Photo whose movie also describes its motion, as the Camera app does.
+// Without these two entries iOS says "Motion Not Available", even though Photos plays it normally.
+private let livePhotoInfoIdentifier = "mdta/com.apple.quicktime.live-photo-info"
+private let livePhotoInfoDataType = "com.apple.quicktime.com.apple.quicktime.live-photo-info"
+/// The iOS 17 release of the entry layout written by `livePhotoInfoEntry`.
+private let livePhotoInfoFormatVersion = "446.5.3"
+private let stillImageTimeIdentifier = "mdta/com.apple.quicktime.still-image-time"
+private let stillImageTransformIdentifier = "mdta/com.apple.quicktime.live-photo-still-image-transform"
+
+private func createMetadataFormat(
+    _ entries: [(identifier: String, dataType: String)],
+    setupData: Data? = nil
+) throws -> CMMetadataFormatDescription {
+    let specs = entries.map { entry -> NSDictionary in
+        let spec: NSMutableDictionary = [
+            kCMMetadataFormatDescriptionMetadataSpecificationKey_Identifier as NSString: entry.identifier,
+            kCMMetadataFormatDescriptionMetadataSpecificationKey_DataType as NSString: entry.dataType,
+        ]
+        if let setupData {
+            spec[kCMMetadataFormatDescriptionMetadataSpecificationKey_SetupData as NSString] = setupData
+        }
+        return spec
+    }
     var desc: CMMetadataFormatDescription?
     let status = CMMetadataFormatDescriptionCreateWithMetadataSpecifications(
         allocator: kCFAllocatorDefault,
         metadataType: kCMMetadataFormatType_Boxed,
-        metadataSpecifications: [spec] as CFArray,
+        metadataSpecifications: specs as CFArray,
         formatDescriptionOut: &desc
     )
-    return status == noErr ? desc : nil
+    guard status == noErr, let desc else {
+        throw BridgeFailure(code: "write_failed", detail: "Could not create a metadata format (\(status))")
+    }
+    return desc
+}
+
+/// `frameSize` is the size the frame transforms refer to. Without it, or without the version record,
+/// iOS ignores every transform and reports the metadata as missing.
+private func createLivePhotoInfoFormat(frameSize: CGSize) throws -> CMMetadataFormatDescription {
+    if !CMMetadataDataTypeRegistryDataTypeIsRegistered(livePhotoInfoDataType as CFString) {
+        let status = CMMetadataDataTypeRegistryRegisterDataType(
+            livePhotoInfoDataType as CFString,
+            description: "Live Photo frame info" as CFString,
+            conformingDataTypes: [kCMMetadataBaseDataType_RawData] as CFArray
+        )
+        guard status == noErr else {
+            throw BridgeFailure(code: "write_failed", detail: "Could not register the live-photo-info type (\(status))")
+        }
+    }
+    func bigEndian(_ value: Int) -> Data {
+        withUnsafeBytes(of: UInt32(value).bigEndian) { Data($0) }
+    }
+    func atom(_ type: String, _ payload: Data) -> Data {
+        bigEndian(payload.count + 8) + Data(type.utf8) + payload
+    }
+    let versions: [String: Any] = [
+        "LivePhotoMetadataSetupDataVersion": 1,
+        "FrameworkVersions": ["CMCaptureCore": livePhotoInfoFormatVersion],
+    ]
+    let versionRecord = try PropertyListSerialization.data(fromPropertyList: versions, format: .binary, options: 0)
+    let dimensions = bigEndian(Int(abs(frameSize.width))) + bigEndian(Int(abs(frameSize.height)))
+    return try createMetadataFormat(
+        [(livePhotoInfoIdentifier, livePhotoInfoDataType)],
+        setupData: atom("cfgv", versionRecord) + atom("dims", dimensions)
+    )
+}
+
+/// One version 3 `live-photo-info` entry: 136 little-endian bytes, all zero except the fields set here.
+/// The source is an ordinary video, so the entry only says: this frame, at this time, with no camera
+/// correction, blur or zoom to undo. Camera readings we do not have (exposure, focus) stay unset.
+private func livePhotoInfoEntry(secondsIntoClip: Double) -> Data {
+    var entry = Data(count: 136)
+    func put<T>(_ value: T, at offset: Int) {
+        withUnsafeBytes(of: value) { entry.replaceSubrange(offset..<offset + $0.count, with: $0) }
+    }
+    put(UInt32(3).littleEndian, at: 0x00) // layout version
+    put(UInt16(0b1_1100).littleEndian, at: 0x2A) // present: centre motion, motion blur (both zero), zoom
+    put(Float(1).bitPattern.littleEndian, at: 0x20) // zoom factor
+    put(UInt16(0b111).littleEndian, at: 0x40) // the three fields below are present; iOS rejects an entry with no flags
+    for diagonal in [0, 4, 8] { // 3x3 frame transform: identity
+        put(Float(1).bitPattern.littleEndian, at: 0x44 + diagonal * 4)
+    }
+    let nanoseconds = UInt64(max(0, secondsIntoClip) * 1_000_000_000).littleEndian
+    put(nanoseconds, at: 0x68) // presentation time
+    put(nanoseconds, at: 0x70) // original presentation time
+    return entry
+}
+
+private func metadataItem(_ identifier: String, dataType: String, value: NSCopying & NSObjectProtocol) -> AVMetadataItem {
+    let item = AVMutableMetadataItem()
+    item.identifier = AVMetadataIdentifier(identifier)
+    item.dataType = dataType
+    item.value = value
+    return item
+}
+
+/// The time range of every frame shown in `timeRange`, in display order.
+func frameTimes(of track: AVAssetTrack, in asset: AVAsset, timeRange: CMTimeRange) throws -> [CMTimeRange] {
+    let reader = try AVAssetReader(asset: asset)
+    reader.timeRange = timeRange
+    let output = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
+    output.alwaysCopiesSampleData = false
+    guard reader.canAdd(output) else {
+        throw BridgeFailure(code: "read_failed", detail: "Could not read the video track")
+    }
+    reader.add(output)
+    guard reader.startReading() else {
+        throw reader.error ?? BridgeFailure(code: "read_failed", detail: "Could not start reading the source")
+    }
+    var starts: [CMTime] = []
+    while let sample = output.copyNextSampleBuffer() {
+        let time = CMSampleBufferGetPresentationTimeStamp(sample)
+        if CMSampleBufferGetNumSamples(sample) > 0, time.isNumeric, time < timeRange.end { starts.append(time) }
+    }
+    guard reader.status == .completed else {
+        throw BridgeFailure(code: "read_failed", detail: reader.error?.localizedDescription ?? "The source could not be read completely")
+    }
+    starts.sort { $0 < $1 }
+    // Decoding may start at an earlier key frame, so skip frames that end before the clip. The frame
+    // already on screen when the clip begins counts from the start of the clip.
+    return starts.enumerated().compactMap { index, frameStart in
+        let start = max(frameStart, timeRange.start)
+        let end = index + 1 < starts.count ? starts[index + 1] : timeRange.end
+        return end > start ? CMTimeRange(start: start, end: end) : nil
+    }
 }
 
 private func writePairedMovie(
@@ -452,10 +565,21 @@ private func writePairedMovie(
         }
     }
 
-    // Still-Image-Time Timed Metadata Track
-    guard let metaFormat = createStillImageTimeMetadataFormat() else {
-        throw BridgeFailure(code: "write_failed", detail: "Could not create the still-image-time format")
+    // Per-frame motion description
+    let frames = try frameTimes(of: videoTrack, in: asset, timeRange: timeRange)
+    let infoWriterInput = AVAssetWriterInput(mediaType: .metadata, outputSettings: nil, sourceFormatHint: try createLivePhotoInfoFormat(frameSize: loaded.naturalSize))
+    infoWriterInput.expectsMediaDataInRealTime = false
+    let infoAdaptor = AVAssetWriterInputMetadataAdaptor(assetWriterInput: infoWriterInput)
+    guard writer.canAdd(infoWriterInput) else {
+        throw BridgeFailure(code: "write_failed", detail: "Could not add the live-photo-info track")
     }
+    writer.add(infoWriterInput)
+
+    // Cover frame time, and how the cover lines up with the video (exactly: it is one of its frames)
+    let metaFormat = try createMetadataFormat([
+        (stillImageTimeIdentifier, kCMMetadataBaseDataType_SInt8 as String),
+        (stillImageTransformIdentifier, kCMMetadataBaseDataType_PerspectiveTransformF64 as String),
+    ])
     let metaWriterInput = AVAssetWriterInput(mediaType: .metadata, outputSettings: nil, sourceFormatHint: metaFormat)
     metaWriterInput.expectsMediaDataInRealTime = false
     let metaAdaptor = AVAssetWriterInputMetadataAdaptor(assetWriterInput: metaWriterInput)
@@ -476,17 +600,22 @@ private func writePairedMovie(
     // Because the writer session starts at `timeRange.start`, AVAssetWriter maps this to `clampedOffset`
     // in the output movie timeline and creates a proper edit list for preroll GOP frames.
     let clampedOffset = max(0.0, min(keyframeOffsetSec, clampedDur))
-    let stillItem = AVMutableMetadataItem()
-    stillItem.key = "com.apple.quicktime.still-image-time" as NSString
-    stillItem.keySpace = .quickTimeMetadata
-    stillItem.value = 0 as NSNumber
-    stillItem.dataType = kCMMetadataBaseDataType_SInt8 as String
+    let stillItems = [
+        metadataItem(stillImageTimeIdentifier, dataType: kCMMetadataBaseDataType_SInt8 as String, value: -1 as NSNumber),
+        metadataItem(
+            stillImageTransformIdentifier,
+            dataType: kCMMetadataBaseDataType_PerspectiveTransformF64 as String,
+            value: [1, 0, 0, 0, 1, 0, 0, 0, 1] as NSArray
+        ),
+    ]
     let stillStart = CMTimeAdd(timeRange.start, CMTime(seconds: clampedOffset, preferredTimescale: 600))
     let stillRange = CMTimeRange(
         start: stillStart,
         duration: CMTime(value: 1, timescale: 600)
     )
-    metaAdaptor.append(AVTimedMetadataGroup(items: [stillItem], timeRange: stillRange))
+    guard metaAdaptor.append(AVTimedMetadataGroup(items: stillItems, timeRange: stillRange)) else {
+        throw writer.error ?? BridgeFailure(code: "write_failed", detail: "Could not write the cover frame time")
+    }
     metaWriterInput.markAsFinished()
 
     let incompleteError = BridgeFailure(code: "read_failed", detail: "The source could not be read completely")
@@ -518,6 +647,28 @@ private func writePairedMovie(
                 framesAppended += CMSampleBufferGetNumSamples(sample)
             } else {
                 videoWriterInput.markAsFinished()
+                group.leave()
+                return
+            }
+        }
+    }
+
+    var nextFrame = 0
+    group.enter()
+    infoWriterInput.requestMediaDataWhenReady(on: queue) {
+        while infoWriterInput.isReadyForMoreMediaData {
+            guard nextFrame < frames.count else {
+                infoWriterInput.markAsFinished()
+                group.leave()
+                return
+            }
+            let frame = frames[nextFrame]
+            nextFrame += 1
+            let entry = livePhotoInfoEntry(secondsIntoClip: CMTimeSubtract(frame.start, timeRange.start).seconds)
+            let item = metadataItem(livePhotoInfoIdentifier, dataType: livePhotoInfoDataType, value: entry as NSData)
+            if !infoAdaptor.append(AVTimedMetadataGroup(items: [item], timeRange: frame)) {
+                writeError = writer.error ?? incompleteError
+                infoWriterInput.markAsFinished()
                 group.leave()
                 return
             }
@@ -592,8 +743,15 @@ private func verifyPairedMovie(at url: URL, assetIdentifier: String) throws -> I
         guard try await identifiers.first?.load(.stringValue) == assetIdentifier else {
             throw invalid("The output has no Live Photo identifier")
         }
-        guard try await !movie.loadTracks(withMediaType: .metadata).isEmpty else {
-            throw invalid("The output has no cover frame time")
+        var described: Set<String> = []
+        for track in try await movie.loadTracks(withMediaType: .metadata) {
+            for format in try await track.load(.formatDescriptions) {
+                described.formUnion(CMMetadataFormatDescriptionGetIdentifiers(format) as? [String] ?? [])
+            }
+        }
+        for required in [stillImageTimeIdentifier, stillImageTransformIdentifier, livePhotoInfoIdentifier]
+        where !described.contains(required) {
+            throw invalid("The output has no \(required)")
         }
         guard let track = try await movie.loadTracks(withMediaType: .video).first,
               let cursor = track.makeSampleCursorAtFirstSampleInDecodeOrder() else {
@@ -824,5 +982,276 @@ public func lp_reveal_in_finder(_ pathPtr: UnsafePointer<CChar>?) -> UnsafeMutab
     return jsonSuccess(ActionPayload(
         success: true,
         channel: "finder"
+    ))
+}
+
+// MARK: - 7. Connected iPhone Video Browser & Import (ImageCaptureCore)
+
+private struct DeviceVideoPayload: Encodable {
+    let id: String
+    let name: String
+    let size_bytes: UInt64
+    let duration_sec: Double
+    let created_at: String
+    let device_name: String
+}
+
+private struct PulledVideoPayload: Encodable {
+    let local_path: String
+}
+
+private final class IPhoneCameraCoordinator: NSObject, ICDeviceBrowserDelegate, ICCameraDeviceDelegate {
+    private let browser = ICDeviceBrowser()
+    private var camera: ICCameraDevice?
+    private let readySem = DispatchSemaphore(value: 0)
+    private var signaledReady = false
+    private var catalogReady = false
+    private var sessionError: Error?
+
+    override init() {
+        super.init()
+        browser.delegate = self
+        let mask: UInt = ICDeviceTypeMask.camera.rawValue | ICDeviceLocationTypeMask.local.rawValue
+        browser.browsedDeviceTypeMask = ICDeviceTypeMask(rawValue: mask) ?? .camera
+    }
+
+    private func signalReadyOnce() {
+        if !signaledReady {
+            signaledReady = true
+            readySem.signal()
+        }
+    }
+
+    func openFirstCamera(timeoutSec: Double = 5.0) throws -> ICCameraDevice {
+        DispatchQueue.main.async {
+            self.browser.start()
+        }
+        let waitResult = readySem.wait(timeout: .now() + timeoutSec)
+        if let err = sessionError {
+            cleanup()
+            throw BridgeFailure(code: "device_locked", detail: err.localizedDescription)
+        }
+        guard let cam = camera else {
+            cleanup()
+            throw BridgeFailure(code: "device_not_found", detail: "No connected iPhone camera found")
+        }
+        if waitResult == .timedOut && !catalogReady {
+            let hasFiles = !(cam.mediaFiles ?? []).isEmpty
+            if !hasFiles {
+                cleanup()
+                throw BridgeFailure(code: "device_locked", detail: "Unlock iPhone and tap Trust This Computer")
+            }
+        }
+        return cam
+    }
+
+    func cleanup() {
+        let cam = self.camera
+        DispatchQueue.main.async {
+            cam?.requestCloseSession()
+            self.browser.stop()
+        }
+    }
+
+    // MARK: ICDeviceBrowserDelegate
+
+    func deviceBrowser(_ browser: ICDeviceBrowser, didAdd device: ICDevice, moreComing: Bool) {
+        guard self.camera == nil, let cam = device as? ICCameraDevice else { return }
+        self.camera = cam
+        cam.delegate = self
+        cam.requestOpenSession()
+    }
+
+    func deviceBrowser(_ browser: ICDeviceBrowser, didRemove device: ICDevice, moreGoing: Bool) {
+        if device === self.camera {
+            self.camera = nil
+            signalReadyOnce()
+        }
+    }
+
+    // MARK: ICCameraDeviceDelegate
+
+    func device(_ device: ICDevice, didOpenSessionWithError error: Error?) {
+        if let error = error {
+            self.sessionError = error
+            signalReadyOnce()
+        }
+    }
+
+    func device(_ device: ICDevice, didCloseSessionWithError error: Error?) {}
+
+    func didRemove(_ device: ICDevice) {
+        if device === self.camera {
+            self.camera = nil
+            signalReadyOnce()
+        }
+    }
+
+    func deviceDidBecomeReady(withCompleteContentCatalog device: ICCameraDevice) {
+        self.catalogReady = true
+        signalReadyOnce()
+    }
+
+    func cameraDevice(_ camera: ICCameraDevice, didAdd items: [ICCameraItem]) {}
+    func cameraDevice(_ camera: ICCameraDevice, didRemove items: [ICCameraItem]) {}
+    func cameraDevice(_ camera: ICCameraDevice, didRenameItems items: [ICCameraItem]) {}
+    func cameraDevice(_ camera: ICCameraDevice, didReceiveThumbnail thumbnail: CGImage?, for item: ICCameraItem, error: Error?) {}
+    func cameraDevice(_ camera: ICCameraDevice, didReceiveMetadata metadata: [AnyHashable : Any]?, for item: ICCameraItem, error: Error?) {}
+    func cameraDeviceDidChangeCapability(_ camera: ICCameraDevice) {}
+    func cameraDevice(_ camera: ICCameraDevice, didReceivePTPEvent eventData: Data) {}
+    func cameraDeviceDidRemoveAccessRestriction(_ device: ICDevice) {}
+    func cameraDeviceDidEnableAccessRestriction(_ device: ICDevice) {}
+}
+
+private func isVideoCameraFile(_ file: ICCameraFile) -> Bool {
+    if let uti = file.uti, let type = UTType(uti), type.conforms(to: .movie) {
+        return true
+    }
+    let ext = (file.name ?? "").lowercased()
+    return ext.hasSuffix(".mov") || ext.hasSuffix(".mp4") || ext.hasSuffix(".m4v")
+}
+
+@_cdecl("lp_list_iphone_videos")
+public func lp_list_iphone_videos() -> UnsafeMutablePointer<CChar> {
+    let coordinator = IPhoneCameraCoordinator()
+    do {
+        let cam = try coordinator.openFirstCamera(timeoutSec: 5.0)
+        defer { coordinator.cleanup() }
+
+        let deviceName = cam.name ?? "iPhone"
+        let formatter = ISO8601DateFormatter()
+        let allFiles = (cam.mediaFiles ?? []).compactMap { $0 as? ICCameraFile }
+        let videos = allFiles
+            .filter { isVideoCameraFile($0) }
+            .sorted { ($0.creationDate ?? .distantPast) > ($1.creationDate ?? .distantPast) }
+            .prefix(60)
+
+        let payload: [DeviceVideoPayload] = videos.compactMap { file in
+            guard let name = file.name else { return nil }
+            let created = file.creationDate.map { formatter.string(from: $0) } ?? ""
+            return DeviceVideoPayload(
+                id: name,
+                name: name,
+                size_bytes: UInt64(max(0, file.fileSize)),
+                duration_sec: max(0.0, file.duration),
+                created_at: created,
+                device_name: deviceName
+            )
+        }
+        return jsonSuccess(payload)
+    } catch {
+        return jsonError(error, fallback: "device_not_found")
+    }
+}
+
+@_cdecl("lp_pull_iphone_video")
+public func lp_pull_iphone_video(
+    _ itemNamePtr: UnsafePointer<CChar>?,
+    _ destDirPtr: UnsafePointer<CChar>?
+) -> UnsafeMutablePointer<CChar> {
+    guard let itemNamePtr = itemNamePtr, let destDirPtr = destDirPtr else {
+        return jsonError("internal", "Null argument")
+    }
+    let targetName = String(cString: itemNamePtr)
+    let destDir = String(cString: destDirPtr)
+    let destURL = URL(fileURLWithPath: destDir, isDirectory: true)
+
+    let coordinator = IPhoneCameraCoordinator()
+    do {
+        try FileManager.default.createDirectory(at: destURL, withIntermediateDirectories: true)
+        let cam = try coordinator.openFirstCamera(timeoutSec: 5.0)
+        defer { coordinator.cleanup() }
+
+        let allFiles = (cam.mediaFiles ?? []).compactMap { $0 as? ICCameraFile }
+        guard let targetFile = allFiles.first(where: { $0.name == targetName }) else {
+            return jsonError("file_missing", "Video not found on iPhone: \(targetName)")
+        }
+
+        let dlSem = DispatchSemaphore(value: 0)
+        var savedName: String?
+        var dlError: Error?
+
+        let opts: [ICDownloadOption: Any] = [
+            .downloadsDirectoryURL: destURL,
+            .overwrite: true,
+            .deleteAfterSuccessfulDownload: false,
+        ]
+
+        DispatchQueue.main.async {
+            targetFile.requestDownload(options: opts) { filename, error in
+                savedName = filename
+                dlError = error
+                dlSem.signal()
+            }
+        }
+        let waitRes = dlSem.wait(timeout: .now() + 120.0)
+        if waitRes == .timedOut {
+            return jsonError("device_download_failed", "Timed out downloading video from iPhone")
+        }
+        if let err = dlError {
+            return jsonError("device_download_failed", err.localizedDescription)
+        }
+        let finalFile = destURL.appendingPathComponent(savedName ?? targetName)
+        guard FileManager.default.fileExists(atPath: finalFile.path) else {
+            return jsonError("device_download_failed", "Downloaded file missing at destination")
+        }
+        return jsonSuccess(PulledVideoPayload(local_path: finalFile.path))
+    } catch {
+        return jsonError(error, fallback: "device_download_failed")
+    }
+}
+
+// MARK: - 8. macOS Photos Permission Check, Request & System Settings Deep-Link
+
+private struct PermissionStatusPayload: Encodable {
+    let photos: String
+    let photos_ready: Bool
+    let requires_gate: Bool
+}
+
+private func mapPhotosAuthStatus(_ status: PHAuthorizationStatus) -> PermissionStatusPayload {
+    switch status {
+    case .authorized:
+        return PermissionStatusPayload(photos: "authorized", photos_ready: true, requires_gate: false)
+    case .limited:
+        return PermissionStatusPayload(photos: "limited", photos_ready: true, requires_gate: false)
+    case .notDetermined:
+        return PermissionStatusPayload(photos: "not_determined", photos_ready: false, requires_gate: true)
+    case .denied:
+        return PermissionStatusPayload(photos: "denied", photos_ready: false, requires_gate: true)
+    case .restricted:
+        return PermissionStatusPayload(photos: "restricted", photos_ready: false, requires_gate: true)
+    @unknown default:
+        return PermissionStatusPayload(photos: "denied", photos_ready: false, requires_gate: true)
+    }
+}
+
+@_cdecl("lp_check_permissions")
+public func lp_check_permissions() -> UnsafeMutablePointer<CChar> {
+    let status = PHPhotoLibrary.authorizationStatus(for: .addOnly)
+    return jsonSuccess(mapPhotosAuthStatus(status))
+}
+
+@_cdecl("lp_request_photos_permission")
+public func lp_request_photos_permission() -> UnsafeMutablePointer<CChar> {
+    let sem = DispatchSemaphore(value: 0)
+    var resultStatus: PHAuthorizationStatus = PHPhotoLibrary.authorizationStatus(for: .addOnly)
+    PHPhotoLibrary.requestAuthorization(for: .addOnly) { status in
+        resultStatus = status
+        sem.signal()
+    }
+    sem.wait()
+    return jsonSuccess(mapPhotosAuthStatus(resultStatus))
+}
+
+@_cdecl("lp_open_privacy_settings")
+public func lp_open_privacy_settings() -> UnsafeMutablePointer<CChar> {
+    let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Photos")!
+    DispatchQueue.main.async {
+        NSWorkspace.shared.open(url)
+    }
+    return jsonSuccess(ActionPayload(
+        success: true,
+        channel: "settings"
     ))
 }

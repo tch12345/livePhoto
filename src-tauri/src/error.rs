@@ -1,7 +1,8 @@
 use device_sync::DeviceSyncError;
 use livephoto_core::StorageError;
-use macos_bridge::BridgeError;
 use serde::Serialize;
+
+use crate::platform::BridgeError;
 
 /// What the UI receives when a command fails. It shows `problem.<code>` from
 /// `ui/i18n/locales`, so no user-facing text is written in Rust or Swift.
@@ -12,7 +13,7 @@ pub struct CommandError {
 }
 
 impl CommandError {
-    fn new(code: &str, detail: impl ToString) -> Self {
+    pub fn new(code: &str, detail: impl ToString) -> Self {
         Self { code: code.to_string(), detail: detail.to_string() }
     }
 
@@ -29,6 +30,7 @@ impl From<BridgeError> for CommandError {
     fn from(error: BridgeError) -> Self {
         match error {
             BridgeError::Native { code, detail } => Self { code, detail },
+            #[allow(unreachable_patterns)]
             other => Self::internal(other),
         }
     }

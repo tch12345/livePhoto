@@ -1,5 +1,6 @@
 mod commands;
 mod error;
+mod platform;
 mod state;
 
 use state::AppState;
@@ -20,7 +21,13 @@ pub fn run() {
             commands::airdrop_live_photo,
             commands::reveal_in_finder,
             commands::open_photos_app,
+            commands::open_image_capture_app,
+            commands::check_permissions,
+            commands::request_photos_permission,
+            commands::open_privacy_settings,
             commands::list_connected_iphones,
+            commands::list_iphone_videos,
+            commands::pull_iphone_video,
             commands::get_history,
             commands::delete_history_record,
         ])

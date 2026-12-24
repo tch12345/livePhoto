@@ -719,6 +719,7 @@ dependencies = [
  "macos-bridge",
  "serde_json",
  "thiserror 2.0.24",
+ "windows-bridge",
 ]
 
 [[package]]
@@ -1920,6 +1921,7 @@ dependencies = [
  "tauri",
  "tauri-build",
  "uuid",
+ "windows-bridge",
 ]
 
 [[package]]
@@ -4187,6 +4189,17 @@ dependencies = [
  "windows-core",
  "windows-future",
  "windows-numerics",
+]
+
+[[package]]
+name = "windows-bridge"
+version = "0.1.0"
+dependencies = [
+ "livephoto-core",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.24",
+ "uuid",
 ]
 
 [[package]]

@@ -1,7 +1,9 @@
 use std::path::Path;
 
-use livephoto_core::{evaluate_wallpaper_readiness, CheckStatus};
-use macos_bridge::{convert_video_to_live_photo, extract_frame_preview, probe_video};
+use livephoto_core::{evaluate_wallpaper_readiness, CheckStatus, ClipEdit};
+use macos_bridge::{
+    convert_video_to_live_photo, extract_frame_preview, probe_video, render_wallpaper_edit,
+};
 
 /// End-to-end black-box integration test for the Live Photo conversion pipeline.
 ///
@@ -102,6 +104,8 @@ fn blackbox_end_to_end_live_photo_conversion() {
         result.duration_sec
     );
 
+    assert_lock_screen_metadata(&result.video_path, (1080, 1920), 75);
+
     // Verify files exist
     let image_path = Path::new(&result.image_path);
     let out_video_path = Path::new(&result.video_path);
@@ -123,6 +127,36 @@ fn blackbox_end_to_end_live_photo_conversion() {
     assert!(pvt_heic.is_file(), "PVT missing {}.heic", stem);
     assert!(pvt_mov.is_file(), "PVT missing {}.mov", stem);
     assert!(pvt_plist.is_file(), "PVT missing metadata.plist");
+}
+
+/// iOS answers "Motion Not Available" when any of this is missing, although Photos still plays the file.
+fn assert_lock_screen_metadata(movie: &str, size: (u32, u32), frames: usize) {
+    let bytes = std::fs::read(movie).expect("read finished movie");
+    let count = |needle: &[u8]| bytes.windows(needle.len()).filter(|w| *w == needle).count();
+
+    for key in ["still-image-time", "live-photo-still-image-transform", "live-photo-info"] {
+        assert!(count(format!("com.apple.quicktime.{key}").as_bytes()) > 0, "{key} is missing");
+    }
+    assert!(count(b"CMCaptureCore") > 0, "the version record is missing");
+    let dimensions = [&b"dims"[..], &size.0.to_be_bytes(), &size.1.to_be_bytes()].concat();
+    assert_eq!(count(&dimensions), 1, "the frame size is missing");
+
+    // Each entry: 144-byte item, local key 1, then a 136-byte version 3 record.
+    let header = [0, 0, 0, 144, 0, 0, 0, 1, 3, 0, 0, 0];
+    let entries: Vec<&[u8]> = bytes.windows(144).filter(|w| w.starts_with(&header)).map(|w| &w[8..]).collect();
+    assert!(
+        (frames..=frames + 1).contains(&entries.len()),
+        "expected one entry per frame ({frames}), got {}",
+        entries.len()
+    );
+    let mut previous = None;
+    for entry in entries {
+        assert_eq!(entry[0x40], 0b111, "transform and times must be marked as present");
+        assert_ne!(entry[0x2A] & 0b1000, 0, "motion blur must be marked as present");
+        let time = u64::from_le_bytes(entry[0x68..0x70].try_into().unwrap());
+        assert!(previous < Some(time), "frame times must increase");
+        previous = Some(time);
+    }
 }
 
 #[test]
@@ -159,4 +193,43 @@ fn blackbox_truncated_video_is_an_error() {
     let _ = std::fs::remove_dir_all(&dir);
     assert!(opened.is_ok(), "the cut file should still open: {opened:?}");
     assert!(result.is_err(), "a partly read video must not succeed: {result:?}");
+}
+
+#[test]
+fn blackbox_framing_and_settling_give_a_phone_shaped_live_photo() {
+    let Ok(video_path) = std::env::var("LP_BLACKBOX_VIDEO") else {
+        eprintln!("Skipping blackbox_framing_and_settling (LP_BLACKBOX_VIDEO not set)");
+        return;
+    };
+    let dir = std::env::temp_dir().join(format!("lp-edit-{}", std::process::id()));
+    let has_audio = probe_video(&video_path).expect("probe source").has_audio;
+
+    // Framing alone keeps the 75 source frames; settling is always written at 60 fps.
+    for (name, zoom, settle, frames) in [("framed", 0.7, 0.0, 75), ("settled", 1.0, 0.6, 150)] {
+        let out = dir.join(name);
+        std::fs::create_dir_all(&out).unwrap();
+        let movie = out.join("edited.mov");
+        let edit = ClipEdit { zoom, offset_x: 0.1, offset_y: 0.0, blurred_background: true, settle };
+        let edited = render_wallpaper_edit(&video_path, movie.to_str().unwrap(), 0.5, 2.5, 2.4, &edit)
+            .expect("render the edit");
+        // The cover stays at its place in the clip, whatever happens to the speed.
+        assert!((edited.keyframe_sec - 1.9).abs() < 0.04, "{name}: cover at {}", edited.keyframe_sec);
+
+        let result = convert_video_to_live_photo(
+            &edited.video_path,
+            out.join("export").to_str().unwrap(),
+            0.0,
+            edited.duration_sec,
+            edited.keyframe_sec,
+            true,
+        )
+        .expect("convert the edited movie");
+        assert_eq!(result.mode, "passthrough", "{name}: must not be encoded twice");
+        assert_eq!((result.width, result.height), ClipEdit::CANVAS);
+        assert!((frames - 2..=frames + 2).contains(&result.frame_count), "{name}: {} frames", result.frame_count);
+        assert!((result.duration_sec - 2.5).abs() < 0.1, "{name}: {}s", result.duration_sec);
+        assert_eq!(probe_video(&result.video_path).unwrap().has_audio, has_audio, "{name}: sound");
+        assert_lock_screen_metadata(&result.video_path, ClipEdit::CANVAS, result.frame_count as usize);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }

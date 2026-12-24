@@ -35,14 +35,37 @@ pub struct AppPaths {
 
 impl AppPaths {
     pub fn resolve() -> Result<Self, StorageError> {
-        let home = std::env::var_os("HOME")
-            .map(PathBuf::from)
-            .ok_or(StorageError::NoHomeDir)?;
+        #[cfg(target_os = "windows")]
+        let (app_support_dir, cache_dir, default_export_dir) = {
+            let user_profile = std::env::var_os("USERPROFILE")
+                .map(PathBuf::from)
+                .ok_or(StorageError::NoHomeDir)?;
+            let roaming = std::env::var_os("APPDATA")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| user_profile.join("AppData\\Roaming"));
+            let local = std::env::var_os("LOCALAPPDATA")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| user_profile.join("AppData\\Local"));
+            (
+                roaming.join("LivePhoto Studio"),
+                local.join("LivePhoto Studio").join("Cache"),
+                user_profile.join("Pictures").join("LivePhoto Studio"),
+            )
+        };
 
-        let app_support_dir = home.join("Library/Application Support").join(BUNDLE_ID);
-        let cache_dir = home.join("Library/Caches").join(BUNDLE_ID);
+        #[cfg(not(target_os = "windows"))]
+        let (app_support_dir, cache_dir, default_export_dir) = {
+            let home = std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .ok_or(StorageError::NoHomeDir)?;
+            (
+                home.join("Library/Application Support").join(BUNDLE_ID),
+                home.join("Library/Caches").join(BUNDLE_ID),
+                home.join("Pictures/LivePhoto Studio"),
+            )
+        };
+
         let staging_root = cache_dir.join("staging");
-        let default_export_dir = home.join("Pictures/LivePhoto Studio");
         let history_file = app_support_dir.join("history.json");
 
         for dir in [&app_support_dir, &cache_dir, &staging_root, &default_export_dir] {

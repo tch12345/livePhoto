@@ -2,6 +2,7 @@
 members = [
     "crates/livephoto-core",
     "crates/macos-bridge",
+    "crates/windows-bridge",
     "crates/device-sync",
     "src-tauri",
 ]

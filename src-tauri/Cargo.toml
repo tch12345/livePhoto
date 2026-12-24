@@ -21,5 +21,10 @@ rfd = "0.15"
 chrono = "0.4"
 uuid = { version = "1", features = ["v4"] }
 livephoto-core = { path = "../crates/livephoto-core" }
-macos-bridge = { path = "../crates/macos-bridge" }
 device-sync = { path = "../crates/device-sync" }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+macos-bridge = { path = "../crates/macos-bridge" }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-bridge = { path = "../crates/windows-bridge" }

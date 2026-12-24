@@ -195,7 +195,8 @@
                 <!-- Preview Canvas -->
                 <div class="preview-frame-host" id="preview-frame-host">
                   <div class="preview-media-wrap" id="preview-media-wrap">
-                    <img id="preview-image" class="preview-image" data-i18n-alt="preview.alt" />
+                    <img id="preview-backdrop" class="preview-backdrop" alt="" hidden />
+                    <img id="preview-image" class="preview-image" data-i18n-alt="preview.alt" draggable="false" />
                     <video id="preview-video" class="preview-video" muted playsinline preload="auto" hidden></video>
                     <div class="preview-loading" id="preview-loading" hidden>
                       <span class="spinner"></span>
@@ -320,6 +321,38 @@
                 </div>
               </section>
 
+              <!-- Framing and settling -->
+              <section class="inspector-section">
+                <div class="section-head">
+                  <h3 class="section-title" data-i18n="adjust.title"></h3>
+                  <button class="btn-ghost btn-sm" id="btn-adjust-reset" type="button" data-i18n="adjust.reset" hidden></button>
+                </div>
+                <label class="adjust-row">
+                  <span class="adjust-label" data-i18n="adjust.size"></span>
+                  <input type="range" id="range-zoom" min="0" max="100" step="0.5" value="50" />
+                  <span class="adjust-value mono" id="val-zoom">100%</span>
+                </label>
+                <div class="adjust-buttons">
+                  <button class="btn-secondary btn-sm" id="btn-adjust-fill" type="button" data-i18n="adjust.fill"></button>
+                  <button class="btn-secondary btn-sm" id="btn-adjust-fit" type="button" data-i18n="adjust.fit"></button>
+                </div>
+                <div class="adjust-row" id="adjust-background-row" hidden>
+                  <span class="adjust-label" data-i18n="adjust.background"></span>
+                  <div class="segmented-control" role="group" data-i18n-aria-label="adjust.background">
+                    <button class="seg-btn active" id="btn-background-blur" type="button" aria-pressed="true" data-i18n="adjust.blur"></button>
+                    <button class="seg-btn" id="btn-background-black" type="button" aria-pressed="false" data-i18n="adjust.black"></button>
+                  </div>
+                </div>
+                <p class="adjust-hint" data-i18n="adjust.dragHint"></p>
+                <label class="adjust-row adjust-settle">
+                  <span class="adjust-label" data-i18n="adjust.settle"></span>
+                  <input type="range" id="range-settle" min="0" max="80" step="5" value="0" />
+                  <span class="adjust-value mono" id="val-settle"></span>
+                </label>
+                <p class="adjust-hint" data-i18n="adjust.settleHint"></p>
+                <p class="adjust-hint adjust-note" id="adjust-note" hidden></p>
+              </section>
+
               <!-- iOS Lock Screen Live Wallpaper Readiness -->
               <section class="inspector-section">
                 <div class="section-head">
@@ -338,7 +371,7 @@
                     <div class="toggle-desc" data-i18n="inspector.passthroughHint"></div>
                   </div>
                   <label class="mac-switch">
-                    <input type="checkbox" id="toggle-passthrough" checked />
+                    <input type="checkbox" id="toggle-passthrough" checked data-i18n-aria-label="inspector.passthrough" />
                     <span class="mac-switch-track"></span>
                   </label>
                 </div>
@@ -445,12 +478,31 @@
                   <h2 class="block-title" data-i18n="devices.connectedTitle"></h2>
                   <p class="block-subtitle" data-i18n="devices.connectedHint"></p>
                 </div>
-                <button class="btn-secondary" id="btn-open-photos-app" type="button">
-                  <span data-i18n="devices.openPhotos"></span>
-                </button>
+                <div class="device-header-actions">
+                  <button class="btn-secondary" id="btn-open-image-capture" type="button">
+                    <span data-i18n="devices.openImageCapture"></span>
+                  </button>
+                  <button class="btn-secondary" id="btn-open-photos-app" type="button">
+                    <span data-i18n="devices.openPhotos"></span>
+                  </button>
+                </div>
               </div>
 
               <div class="device-list" id="device-list"></div>
+            </section>
+
+            <section class="devices-block" id="iphone-videos-section">
+              <div class="block-header">
+                <div>
+                  <h2 class="block-title" data-i18n="devices.videosTitle"></h2>
+                  <p class="block-subtitle" data-i18n="devices.videosHint"></p>
+                </div>
+                <button class="btn-primary" id="btn-load-iphone-videos" type="button">
+                  <span id="btn-load-iphone-videos-label" data-i18n="devices.loadVideos"></span>
+                </button>
+              </div>
+
+              <div class="iphone-video-list" id="iphone-video-list"></div>
             </section>
 
             <section class="devices-block">
@@ -564,6 +616,28 @@
           <span data-i18n="shortcuts.toggle"></span>
           <kbd class="kbd">⌘/</kbd>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Blocking Permission Gate -->
+  <div class="permission-backdrop" id="permission-gate" hidden>
+    <div class="permission-sheet" role="dialog" aria-modal="true" data-i18n-aria-label="perm.dialog">
+      <div class="permission-icon" aria-hidden="true">
+        <svg width="34" height="34" viewBox="0 0 24 24" fill="none">
+          <circle cx="12" cy="7.5" r="3.4" stroke="currentColor" stroke-width="1.7" />
+          <circle cx="16.5" cy="12" r="3.4" stroke="currentColor" stroke-width="1.7" />
+          <circle cx="12" cy="16.5" r="3.4" stroke="currentColor" stroke-width="1.7" />
+          <circle cx="7.5" cy="12" r="3.4" stroke="currentColor" stroke-width="1.7" />
+        </svg>
+      </div>
+      <h2 class="permission-title" data-i18n="perm.title"></h2>
+      <p class="permission-desc" id="permission-desc" data-i18n="perm.descAsk"></p>
+      <div class="permission-actions">
+        <button class="btn-primary btn-block" id="btn-perm-allow" type="button" data-i18n="perm.allowBtn"></button>
+        <button class="btn-primary btn-block" id="btn-perm-settings" type="button" data-i18n="perm.openSettingsBtn" hidden></button>
+        <button class="btn-secondary btn-block" id="btn-perm-recheck" type="button" data-i18n="perm.recheckBtn" hidden></button>
+        <button class="btn-link" id="btn-perm-skip" type="button" data-i18n="perm.skipBtn"></button>
       </div>
     </div>
   </div>

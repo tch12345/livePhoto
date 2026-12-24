@@ -1,4 +1,4 @@
-use crate::models::{CheckStatus, VideoMetadata, WallpaperCheckItem, WallpaperReadiness};
+use crate::models::{CheckStatus, ClipEdit, VideoMetadata, WallpaperCheckItem, WallpaperReadiness};
 
 /// The UI words each check from its id and status (`check.*` in ui/i18n/locales).
 /// Evaluates iOS 17+ Lock Screen Live Wallpaper compatibility for a video clip window.
@@ -103,8 +103,26 @@ pub fn evaluate_wallpaper_readiness(
         recommended_start_sec,
         recommended_duration_sec,
         recommended_keyframe_sec,
+        output_width: meta.width,
+        output_height: meta.height,
         checks,
     }
+}
+
+/// Same checks for a clip the user has framed or settled: it is exported phone-shaped, encoded once.
+pub fn evaluate_edited_readiness(
+    meta: &VideoMetadata,
+    start_sec: f64,
+    duration_sec: f64,
+    keyframe_sec: f64,
+) -> WallpaperReadiness {
+    let (width, height) = ClipEdit::CANVAS;
+    let exported = VideoMetadata { width, height, is_passthrough_compatible: true, ..meta.clone() };
+    let mut report = evaluate_wallpaper_readiness(&exported, start_sec, duration_sec, keyframe_sec);
+    for check in report.checks.iter_mut().filter(|check| check.id == "codec") {
+        check.id = "edit".into();
+    }
+    report
 }
 
 #[cfg(test)]
@@ -173,5 +191,24 @@ mod tests {
         assert_eq!(aspect.status, CheckStatus::Warn);
         assert!(report.ready);
         assert_eq!(report.score, 90);
+
+        // Once framed for the phone nothing is cropped, and the report must not promise passthrough.
+        let edited = evaluate_edited_readiness(&meta, 0.0, 2.5, 1.8);
+        assert_eq!((edited.score, edited.output_width, edited.output_height), (100, 884, 1920));
+        assert!(edited.checks.iter().any(|c| c.id == "edit"));
+        assert!(!edited.checks.iter().any(|c| c.id == "codec"));
+    }
+
+    #[test]
+    fn broken_edit_values_fall_back_to_safe_ones() {
+        let edit = ClipEdit {
+            zoom: f64::NAN,
+            offset_x: f64::INFINITY,
+            offset_y: -90.0,
+            blurred_background: true,
+            settle: 5.0,
+        }
+        .sanitized();
+        assert_eq!((edit.zoom, edit.offset_x, edit.offset_y, edit.settle), (1.0, 0.0, -4.0, 0.8));
     }
 }

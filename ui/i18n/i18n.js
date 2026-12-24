@@ -134,7 +134,7 @@
       duration: Number(clip.durationSec).toFixed(2),
       fps: Number(metadata.fps).toFixed(1),
       codec: String(metadata.codec).toUpperCase(),
-      size: `${metadata.width}×${metadata.height}`,
+      size: `${readiness.output_width}×${readiness.output_height}`,
       offset: (clip.keyframeSec - clip.startSec).toFixed(2),
     };
     const checks = readiness.checks.map((check) => {
@@ -145,6 +145,8 @@
     let summary = 'readiness.notReady';
     if (readiness.ready) {
       summary = checks.every((c) => c.status === 'pass') ? 'readiness.perfect' : 'readiness.ready';
+      // An adjusted clip is encoded, so it must not promise the original quality.
+      if (summary === 'readiness.perfect' && checks.some((c) => c.id === 'edit')) summary = 'readiness.edited';
     }
     return { ...readiness, summary: t(summary), checks };
   }

@@ -2,7 +2,10 @@
 
 use std::ffi::{c_char, CStr, CString};
 
-use livephoto_core::{ConversionResult, ImportOutcome, VideoMetadata};
+use livephoto_core::{
+    ClipEdit, ConversionResult, DeviceVideoItem, EditedClip, ImportOutcome, PermissionStatus,
+    PulledVideo, VideoMetadata,
+};
 use serde::Deserialize;
 use thiserror::Error;
 
@@ -47,6 +50,20 @@ extern "C" {
         keyframe_sec: f64,
         lossless_passthrough: bool,
     ) -> *mut c_char;
+    fn lp_render_wallpaper_edit(
+        video_path: *const c_char,
+        output_path: *const c_char,
+        start_sec: f64,
+        duration_sec: f64,
+        keyframe_sec: f64,
+        zoom: f64,
+        offset_x: f64,
+        offset_y: f64,
+        blurred_background: bool,
+        settle: f64,
+        canvas_width: u32,
+        canvas_height: u32,
+    ) -> *mut c_char;
     fn lp_import_to_macos_photos(image_path: *const c_char, video_path: *const c_char) -> *mut c_char;
     fn lp_airdrop_live_photo(
         image_path: *const c_char,
@@ -54,6 +71,11 @@ extern "C" {
         pvt_path: *const c_char,
     ) -> *mut c_char;
     fn lp_reveal_in_finder(path: *const c_char) -> *mut c_char;
+    fn lp_list_iphone_videos() -> *mut c_char;
+    fn lp_pull_iphone_video(item_name: *const c_char, dest_dir: *const c_char) -> *mut c_char;
+    fn lp_check_permissions() -> *mut c_char;
+    fn lp_request_photos_permission() -> *mut c_char;
+    fn lp_open_privacy_settings() -> *mut c_char;
 }
 
 /// Takes ownership of a C string allocated by Swift, copies it into Rust, and frees it via `lp_free_string`.
@@ -127,6 +149,39 @@ pub fn convert_video_to_live_photo(
     }
 }
 
+/// Renders the framing and settling choices into a phone-shaped movie at `output_path`.
+/// The clip in that movie starts at 0; convert it with passthrough so it is encoded only once.
+pub fn render_wallpaper_edit(
+    video_path: &str,
+    output_path: &str,
+    start_sec: f64,
+    duration_sec: f64,
+    keyframe_sec: f64,
+    edit: &ClipEdit,
+) -> Result<EditedClip, BridgeError> {
+    let c_video = CString::new(video_path).map_err(|_| BridgeError::InvalidString)?;
+    let c_out = CString::new(output_path).map_err(|_| BridgeError::InvalidString)?;
+    let edit = edit.sanitized();
+    let (width, height) = ClipEdit::CANVAS;
+    // SAFETY: both C strings remain alive during the synchronous Swift call.
+    unsafe {
+        consume_c_json(lp_render_wallpaper_edit(
+            c_video.as_ptr(),
+            c_out.as_ptr(),
+            start_sec,
+            duration_sec,
+            keyframe_sec,
+            edit.zoom,
+            edit.offset_x,
+            edit.offset_y,
+            edit.blurred_background,
+            edit.settle,
+            width,
+            height,
+        ))
+    }
+}
+
 pub fn import_to_macos_photos(
     image_path: &str,
     video_path: &str,
@@ -161,6 +216,33 @@ pub fn reveal_in_finder(path: &str) -> Result<ImportOutcome, BridgeError> {
     unsafe { consume_c_json(lp_reveal_in_finder(c_path.as_ptr())) }
 }
 
+pub fn list_iphone_videos() -> Result<Vec<DeviceVideoItem>, BridgeError> {
+    // SAFETY: lp_list_iphone_videos returns an owned strdup JSON string freed by consume_c_json.
+    unsafe { consume_c_json(lp_list_iphone_videos()) }
+}
+
+pub fn pull_iphone_video(item_name: &str, dest_dir: &str) -> Result<PulledVideo, BridgeError> {
+    let c_name = CString::new(item_name).map_err(|_| BridgeError::InvalidString)?;
+    let c_dir = CString::new(dest_dir).map_err(|_| BridgeError::InvalidString)?;
+    // SAFETY: both C strings remain alive during the synchronous Swift call.
+    unsafe { consume_c_json(lp_pull_iphone_video(c_name.as_ptr(), c_dir.as_ptr())) }
+}
+
+pub fn check_permissions() -> Result<PermissionStatus, BridgeError> {
+    // SAFETY: lp_check_permissions returns an owned strdup JSON string freed by consume_c_json.
+    unsafe { consume_c_json(lp_check_permissions()) }
+}
+
+pub fn request_photos_permission() -> Result<PermissionStatus, BridgeError> {
+    // SAFETY: lp_request_photos_permission returns an owned strdup JSON string freed by consume_c_json.
+    unsafe { consume_c_json(lp_request_photos_permission()) }
+}
+
+pub fn open_privacy_settings() -> Result<ImportOutcome, BridgeError> {
+    // SAFETY: lp_open_privacy_settings returns an owned strdup JSON string freed by consume_c_json.
+    unsafe { consume_c_json(lp_open_privacy_settings()) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -169,6 +251,8 @@ mod tests {
     fn reject_interior_nul_argument() {
         let err = probe_video("/tmp/bad\0path.mov").unwrap_err();
         assert!(matches!(err, BridgeError::InvalidString));
+        let err2 = pull_iphone_video("bad\0name.mov", "/tmp").unwrap_err();
+        assert!(matches!(err2, BridgeError::InvalidString));
     }
 
     #[test]

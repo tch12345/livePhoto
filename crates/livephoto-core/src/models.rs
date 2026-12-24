@@ -37,6 +37,9 @@ pub struct WallpaperReadiness {
     pub recommended_start_sec: f64,
     pub recommended_duration_sec: f64,
     pub recommended_keyframe_sec: f64,
+    /// Size of the video that will be exported.
+    pub output_width: u32,
+    pub output_height: u32,
     pub checks: Vec<WallpaperCheckItem>,
 }
 
@@ -48,6 +51,48 @@ pub struct ConversionRequest {
     pub keyframe_sec: f64,
     pub lossless_passthrough: bool,
     pub output_dir: Option<String>,
+    #[serde(default)]
+    pub edit: Option<ClipEdit>,
+}
+
+/// How the user placed the video on the phone screen, and how its motion settles.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ClipEdit {
+    /// 1 fills the screen; smaller shows more of the video.
+    pub zoom: f64,
+    /// Movement from the centre, as a share of the screen width and height. Positive is right and down.
+    pub offset_x: f64,
+    pub offset_y: f64,
+    /// Fill empty space with a blurred copy of the video instead of black.
+    pub blurred_background: bool,
+    /// 0 keeps the original speed; higher slows down more on the way into the cover frame.
+    pub settle: f64,
+}
+
+impl ClipEdit {
+    /// iPhone screen shape, no longer than the 1920 pixels of the Camera app's own Live Photo videos.
+    pub const CANVAS: (u32, u32) = (884, 1920);
+
+    pub fn sanitized(&self) -> Self {
+        let within = |value: f64, min: f64, max: f64, fallback: f64| {
+            if value.is_finite() { value.clamp(min, max) } else { fallback }
+        };
+        Self {
+            zoom: within(self.zoom, 0.1, 4.0, 1.0),
+            offset_x: within(self.offset_x, -4.0, 4.0, 0.0),
+            offset_y: within(self.offset_y, -4.0, 4.0, 0.0),
+            blurred_background: self.blurred_background,
+            settle: within(self.settle, 0.0, 0.8, 0.0),
+        }
+    }
+}
+
+/// The movie rendered from a `ClipEdit`, before it becomes a Live Photo.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EditedClip {
+    pub video_path: String,
+    pub duration_sec: f64,
+    pub keyframe_sec: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -98,10 +143,37 @@ pub struct ConnectedDevice {
     pub serial: String,
     pub vendor_id: String,
     pub product_id: String,
+    #[serde(default)]
+    pub ios_version: Option<String>,
+    #[serde(default)]
+    pub marketing_name: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeviceVideoItem {
+    pub id: String,
+    pub name: String,
+    pub size_bytes: u64,
+    pub duration_sec: f64,
+    pub created_at: String,
+    pub device_name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PulledVideo {
+    pub local_path: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ImportOutcome {
     pub success: bool,
     pub channel: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PermissionStatus {
+    /// "authorized" | "limited" | "not_determined" | "denied" | "restricted" | "not_applicable"
+    pub photos: String,
+    pub photos_ready: bool,
+    pub requires_gate: bool,
 }
