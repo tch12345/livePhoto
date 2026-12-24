@@ -1,2 +1,3 @@
 "NSPhotoLibraryUsageDescription" = "LivePhoto Studio needs access to your photo library to add the Live Photos you create.";
 "NSPhotoLibraryAddUsageDescription" = "LivePhoto Studio adds the Live Photos you create to your photo library.";
+"NSHumanReadableCopyright" = "Copyright © 2026 LivePhoto Studio · MIT License";
