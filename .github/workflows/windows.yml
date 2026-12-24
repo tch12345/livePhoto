@@ -1,0 +1,75 @@
+name: Windows
+
+# Runs the real FFmpeg conversion on Windows and starts the app.
+# The results page offers the app and a finished Live Photo to try on an iPhone.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  windows:
+    name: Test on Windows
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      # Without FFmpeg the conversion test skips itself and still reports a pass, so this must succeed.
+      - name: Install FFmpeg
+        run: |
+          command -v ffmpeg || choco install ffmpeg --yes --no-progress
+          ffmpeg -hide_banner -version
+          ffprobe -hide_banner -version
+      - name: Make a test video
+        run: |
+          mkdir -p "$RUNNER_TEMP/out"
+          ffmpeg -v error -f lavfi -i testsrc2=size=1080x1920:rate=30:duration=4 \
+            -f lavfi -i sine=frequency=440:duration=4 \
+            -c:v libx264 -pix_fmt yuv420p -c:a aac "$RUNNER_TEMP/clip.mov"
+
+      - name: Clippy
+        run: cargo clippy --locked --workspace --exclude macos-bridge --all-targets -- -D warnings
+      - name: Tests and real conversion
+        run: |
+          export LP_BLACKBOX_VIDEO="$RUNNER_TEMP/clip.mov" LP_BLACKBOX_OUT="$RUNNER_TEMP/out"
+          cargo test --locked --workspace --exclude macos-bridge
+          test -s "$RUNNER_TEMP/out/windows/settled/settled.mov"
+
+      - name: Build the app
+        run: cargo build --locked --release -p livephoto-studio
+      - name: Start the app
+        shell: pwsh
+        run: |
+          $app = Start-Process target/release/livephoto-studio.exe -PassThru
+          Start-Sleep -Seconds 15
+          if ($app.HasExited) { throw "The app closed by itself with code $($app.ExitCode)" }
+          Stop-Process -Id $app.Id
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: LivePhoto-Studio-windows-app
+          path: target/release/livephoto-studio.exe
+          if-no-files-found: error
+      # Kept when a later step fails too, because it helps to find out why.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: LivePhoto-made-on-Windows
+          path: ${{ runner.temp }}/out/windows
+          if-no-files-found: warn
