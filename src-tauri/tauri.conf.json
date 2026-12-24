@@ -39,6 +39,9 @@
       "icons/icon.ico",
       "icons/icon.png"
     ],
+    "windows": {
+      "nsis": { "languages": ["English", "SimpChinese"] }
+    },
     "macOS": {
       "minimumSystemVersion": "13.0"
     }
