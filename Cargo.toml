@@ -3,6 +3,7 @@ members = [
     "crates/livephoto-core",
     "crates/macos-bridge",
     "crates/device-sync",
+    "src-tauri",
 ]
 resolver = "2"
 

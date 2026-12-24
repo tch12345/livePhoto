@@ -1,0 +1,28 @@
+mod commands;
+mod state;
+
+use state::AppState;
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let app_state = AppState::init().expect("failed to initialize LivePhoto Studio state");
+
+    tauri::Builder::default()
+        .manage(app_state)
+        .invoke_handler(tauri::generate_handler![
+            commands::pick_video_file,
+            commands::probe_video,
+            commands::evaluate_wallpaper,
+            commands::extract_frame_preview,
+            commands::convert_video,
+            commands::import_to_photos,
+            commands::airdrop_live_photo,
+            commands::reveal_in_finder,
+            commands::open_photos_app,
+            commands::list_connected_iphones,
+            commands::get_history,
+            commands::delete_history_record,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running LivePhoto Studio");
+}
