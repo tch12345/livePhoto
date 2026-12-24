@@ -845,6 +845,30 @@ button {
   box-shadow: var(--shadow-card);
 }
 
+.live-badge:hover,
+.live-badge.playing {
+  color: var(--accent);
+}
+
+.live-badge:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.live-badge.playing svg {
+  animation: live-pulse 1s ease-in-out infinite;
+}
+
+@keyframes live-pulse {
+  50% { transform: scale(0.8); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .live-badge.playing svg {
+    animation: none;
+  }
+}
+
 .live-badge-sep {
   width: 1px;
   height: 10px;
@@ -913,6 +937,18 @@ button {
   height: auto;
   object-fit: contain;
   transition: opacity var(--duration-fast) var(--ease-out);
+}
+
+.preview-video {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.lockscreen-mode .preview-video {
+  object-fit: cover;
 }
 
 /* Realistic iPhone 16 Pro Lock Screen Frame */

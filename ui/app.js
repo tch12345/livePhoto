@@ -287,6 +287,8 @@
     btnModeLockscreen: $('btn-mode-lockscreen'),
     previewMediaWrap: $('preview-media-wrap'),
     previewImage: $('preview-image'),
+    previewVideo: $('preview-video'),
+    btnPlayPreview: $('btn-play-preview'),
     previewLoading: $('preview-loading'),
     lockscreenOverlay: $('lockscreen-overlay'),
     lsDate: $('ls-date'),
@@ -490,6 +492,7 @@
       const response = await invokeCommand('probe_video', { path });
       const { metadata, readiness } = response;
 
+      stopPreviewPlayback();
       state.metadata = metadata;
       state.readiness = readiness;
       state.lastResult = null;
@@ -548,6 +551,43 @@
         dom.previewLoading.hidden = true;
       }
     }
+  }
+
+  function stopPreviewPlayback() {
+    dom.previewVideo.pause();
+    dom.previewVideo.hidden = true;
+    dom.btnPlayPreview.classList.remove('playing');
+  }
+
+  /** Plays the selected clip once and settles on the cover frame, like a Live Photo. */
+  async function playPreview() {
+    if (!state.metadata || !isTauri()) return;
+    const video = dom.previewVideo;
+    if (!video.hidden) {
+      stopPreviewPlayback();
+      return;
+    }
+    const src = window.__TAURI__.core.convertFileSrc(state.metadata.path);
+    const end = state.startSec + state.durationSec;
+    try {
+      if (video.src !== src) video.src = src;
+      video.currentTime = state.startSec;
+      await video.play();
+      video.hidden = false;
+      dom.btnPlayPreview.classList.add('playing');
+    } catch (err) {
+      if (err.name === 'AbortError') return; // stopped before it began
+      console.error(err);
+      stopPreviewPlayback();
+      showToast(t('error.playPreview'), 'error');
+      return;
+    }
+    const watch = () => {
+      if (video.hidden) return;
+      if (video.ended || video.currentTime >= end) stopPreviewPlayback();
+      else requestAnimationFrame(watch);
+    };
+    watch();
   }
 
   const debouncedFramePreview = debounce((timeSec) => {
@@ -704,6 +744,7 @@
     if (startSec !== undefined) state.startSec = startSec;
     if (durationSec !== undefined) state.durationSec = durationSec;
     if (keyframeSec !== undefined) state.keyframeSec = keyframeSec;
+    stopPreviewPlayback();
 
     // Reset previous conversion card if user adjusts trim after converting
     if (state.lastResult) {
@@ -1217,6 +1258,12 @@
         return;
       }
 
+      if (e.key === ' ' && state.view === 'studio' && !e.target.closest('button, input, select, [role=button]')) {
+        e.preventDefault();
+        playPreview();
+        return;
+      }
+
       const mod = e.metaKey || e.ctrlKey;
       if (!mod) return;
 
@@ -1281,6 +1328,7 @@
       }
     });
 
+    dom.btnPlayPreview.addEventListener('click', playPreview);
     dom.btnModeOriginal.addEventListener('click', () => setLockscreenMode(false));
     dom.btnModeLockscreen.addEventListener('click', () => setLockscreenMode(true));
 

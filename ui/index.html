@@ -174,7 +174,7 @@
               <div class="stage-viewport" id="stage-viewport">
                 <!-- Top floating controls inside stage -->
                 <div class="stage-overlay-top">
-                  <div class="live-badge" id="stage-live-badge">
+                  <button class="live-badge" id="btn-play-preview" type="button" data-i18n-title="preview.play" data-i18n-aria-label="preview.play">
                     <svg width="13" height="13" viewBox="0 0 20 20" fill="none" aria-hidden="true">
                       <circle cx="10" cy="10" r="7.5" stroke="currentColor" stroke-width="1.6" stroke-dasharray="2 2" />
                       <circle cx="10" cy="10" r="4.2" stroke="currentColor" stroke-width="1.6" />
@@ -183,7 +183,7 @@
                     <span>LIVE</span>
                     <span class="live-badge-sep"></span>
                     <span class="mono" id="stage-timecode">00:00.00</span>
-                  </div>
+                  </button>
 
                   <div class="segmented-control" role="tablist" data-i18n-aria-label="preview.mode">
                     <button class="seg-btn active" id="btn-mode-original" type="button" role="tab" aria-selected="true" data-i18n="preview.original"></button>
@@ -195,6 +195,7 @@
                 <div class="preview-frame-host" id="preview-frame-host">
                   <div class="preview-media-wrap" id="preview-media-wrap">
                     <img id="preview-image" class="preview-image" data-i18n-alt="preview.alt" />
+                    <video id="preview-video" class="preview-video" muted playsinline preload="auto" hidden></video>
                     <div class="preview-loading" id="preview-loading" hidden>
                       <span class="spinner"></span>
                       <span data-i18n="preview.loading"></span>
@@ -537,6 +538,10 @@
         <div class="shortcut-row">
           <span data-i18n="shortcuts.openVideo"></span>
           <kbd class="kbd">⌘O</kbd>
+        </div>
+        <div class="shortcut-row">
+          <span data-i18n="shortcuts.playPreview"></span>
+          <kbd class="kbd" data-i18n="shortcuts.space"></kbd>
         </div>
         <div class="shortcut-row">
           <span data-i18n="convert.button"></span>

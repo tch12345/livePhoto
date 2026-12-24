@@ -6,7 +6,7 @@ use livephoto_core::{
     HistoryRecord, ImportOutcome, VideoMetadata, WallpaperReadiness,
 };
 use serde::Serialize;
-use tauri::State;
+use tauri::{AppHandle, Manager, State};
 use uuid::Uuid;
 
 use crate::error::CommandError;
@@ -44,9 +44,11 @@ pub async fn pick_video_file(title: String, filter_name: String) -> Result<Optio
 
 /// Probes a video via AVFoundation and evaluates initial iOS 17+ Lock Screen Wallpaper readiness.
 #[tauri::command]
-pub async fn probe_video(path: String) -> Result<ProbeResponse, CommandError> {
+pub async fn probe_video(path: String, app: AppHandle) -> Result<ProbeResponse, CommandError> {
     tauri::async_runtime::spawn_blocking(move || {
         let metadata = macos_bridge::probe_video(&path).map_err(CommandError::from)?;
+        // Lets the preview play this one video; the page can read no other file.
+        app.asset_protocol_scope().allow_file(&path).map_err(CommandError::internal)?;
         let rec_duration = metadata.duration_sec.clamp(0.5, 2.5);
         let rec_start = 0.0;
         let rec_keyframe = (rec_start + rec_duration * 0.75).min(metadata.duration_sec.max(0.0));
