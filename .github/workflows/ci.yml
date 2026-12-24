@@ -1,0 +1,56 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  web:
+    name: UI and translations
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: node --check ui/app.js
+      - run: node --test tests/i18n.test.mjs
+
+  lint:
+    name: Clippy
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+
+  test:
+    name: Tests and real conversion
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # Without a real clip the end-to-end test skips itself and still reports a pass.
+      - name: Make a test video
+        run: swift .github/scripts/make-test-clip.swift "$RUNNER_TEMP/clip.mov"
+      - name: Run all tests
+        run: |
+          export LP_BLACKBOX_VIDEO="$RUNNER_TEMP/clip.mov" LP_BLACKBOX_OUT="$RUNNER_TEMP/out"
+          cargo test --locked --workspace
+          test -s "$RUNNER_TEMP/out/clip.heic"
+          test -s "$RUNNER_TEMP/out/clip.mov"

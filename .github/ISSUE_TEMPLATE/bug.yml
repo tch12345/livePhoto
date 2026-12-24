@@ -1,0 +1,37 @@
+name: 问题反馈 · Bug report
+description: 转换、导入或界面出现问题 · Something went wrong
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: 发生了什么？ · What happened?
+      description: 请写出操作步骤和错误提示 · Include the steps and any error message
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: 哪个部分？ · Which part?
+      options:
+        - 生成实况照片 · Creating a Live Photo
+        - 导入照片 App · Adding to Photos
+        - 隔空投送 · AirDrop
+        - iPhone 识别 · iPhone detection
+        - 锁屏壁纸不动 · Wallpaper does not move
+        - 界面或语言 · Interface or language
+        - 其他 · Other
+    validations:
+      required: true
+  - type: input
+    id: versions
+    attributes:
+      label: 版本 · Versions
+      placeholder: LivePhoto Studio 0.1.0, macOS 27.3, iOS 27, iPhone 16 Pro
+    validations:
+      required: true
+  - type: input
+    id: video
+    attributes:
+      label: 视频信息 · Video details
+      placeholder: MOV, HEVC, 2160×3840, 60 fps, HDR

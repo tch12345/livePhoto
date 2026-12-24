@@ -1,7 +1,7 @@
 # Rust
 /target/
 **/*.rs.bk
-Cargo.lock
+.agents/**/Cargo.lock
 
 # macOS
 .DS_Store
