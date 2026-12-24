@@ -1,0 +1,74 @@
+# Project guide
+
+What the app is and how it fits together. The rules themselves are in `/AGENTS.md`.
+
+## The product
+
+The user opens a video, picks a 1.5–3.0 s clip and a cover frame, and gets a Live Photo that can be
+an iPhone Lock Screen wallpaper. Three promises matter most: original quality, honest results, and a
+native Mac feel in English and Simplified Chinese.
+
+## Where things live
+
+| Path                                          | Job                                                                                                                             |
+| --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `ui/index.html`, `styles.css`, `app.js` | The whole interface. Plain JS, no framework, no build step, no npm                                                              |
+| `ui/i18n/`                                  | `i18n.js` library and one file per language in `locales/`                                                                   |
+| `src-tauri/src/commands.rs`                 | Every command the UI can call. Thin: it calls the crates                                                                        |
+| `src-tauri/src/error.rs`                    | `CommandError { code, detail }`, the only error shape the UI receives                                                         |
+| `src-tauri/tauri.conf.json`                 | Window, CSP and asset protocol                                                                                                  |
+| `crates/livephoto-core/`                    | Pure Rust: `models.rs` shared types, `wallpaper.rs` checks and score, `storage.rs` paths and history                      |
+| `crates/macos-bridge/`                      | Rust wrapper around `swift/LivePhotoBridge.swift` (AVFoundation, ImageIO, PhotoKit, AirDrop). `build.rs` compiles the Swift |
+| `crates/device-sync/`                       | Finds iPhones over USB; passes import and AirDrop to the bridge                                                                 |
+| `packaging/`                                | `build-dmg.sh`, `generate-icon.swift`, `Info.plist`, `*.lproj` permission text                                          |
+| `tests/i18n.test.mjs`                       | Language, text and error code tests                                                                                             |
+| `.github/`                                  | CI, DMG build, test clip generator                                                                                              |
+
+## From video to iPhone
+
+1. `pick_video_file` or drag and drop gives a path.
+2. `probe_video` reads the metadata, lets the page play that one file, and returns the first wallpaper report.
+3. Moving the timeline calls `evaluate_wallpaper` and `extract_frame_preview` (debounced).
+4. If the user changed the framing or settling, `render_wallpaper_edit` first renders a phone-shaped movie (see below).
+5. `convert_video` works in a staging folder: Swift writes the HEIC, then the MOV, reopens the MOV to verify it,
+   and builds the `.pvt`. Rust moves all three to the export folder and adds a history record.
+6. The user sends it with `import_to_photos` (then iCloud) or `airdrop_live_photo`.
+
+**The USB cable only detects the iPhone.** Apple gives Mac apps no way to add a Live Photo to the iPhone's
+Photos over USB. Never promise it or build a `/DCIM` copy.
+
+## Fit and Motion (`ClipEdit`)
+Optional framing (zoom, position, background) and settling (slowing into the cover frame). macOS only.
+- Without an edit the video is passed through untouched. With one it is encoded **once**: `WallpaperEdit.swift`
+  renders 884×1920 HEVC, then the normal conversion copies that movie with passthrough.
+- `offset` is a share of the phone screen, positive is right and down. `zoom` 1 fills the screen.
+- Settling keeps the clip length, the cover time and the sound. Only the picture speed changes.
+- The preview must match the export. `PHONE_SHAPE` and `settleRate` in `app.js` copy `ClipEdit::CANVAS` and `SettleCurve`.
+- iOS adds its own settling animation, and apps cannot control it. Never claim otherwise.
+
+## Contracts between layers
+
+- **UI to Rust:** top-level arguments are camelCase in JS (`timeSec`) and snake_case in Rust (`time_sec`).
+  Fields inside an object such as `request` stay snake_case.
+- **Swift to Rust:** a JSON string, `{ok: true, data}` or `{ok: false, code, detail}`, freed with `lp_free_string`.
+  A field added in Swift must also be added in `models.rs`, and in the mock in `app.js`.
+- **Errors:** `code` becomes the text `problem.<code>`. `detail` is for logs, and shown only where that text has `{detail}`.
+- **Wallpaper checks:** Rust returns `id` and `status`. The UI words them from `check.<id>.<status>.label` and `.detail`.
+
+## Files the app writes
+
+| What                       | Where                                                                  |
+| -------------------------- | ---------------------------------------------------------------------- |
+| Exports                    | `~/Pictures/LivePhoto Studio/<name>_<date>_<time>/`                  |
+| History (newest 100)       | `~/Library/Application Support/com.livephotostudio.app/history.json` |
+| Staging, emptied at launch | `~/Library/Caches/com.livephotostudio.app/staging/`                  |
+
+These are the user's real files. Do not delete or edit them while testing.
+
+## Look and feel
+
+- Use the colour variables at the top of `styles.css`, never fixed colours. Check light and dark.
+- Blue is the accent, gold marks the cover frame, green means good, orange is a warning, red is an error.
+- The icon shows video frames becoming a photo. The sidebar symbol matches it. Edit `generate-icon.swift`, never the PNGs.
+- The Create button must stay visible, and messages must not cover controls.
+- Write short, plain labels. Say what happened and what to do next.

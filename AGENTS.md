@@ -3,6 +3,15 @@
 macOS app that turns videos into Live Photos usable as iPhone lock screen wallpapers.
 `ui/` (vanilla JS, no build step) → Tauri commands in `src-tauri/` → `crates/` → Swift bridge.
 
+## Start here
+Before your first change, read these three short files completely:
+1. `.agents/rules/1-project.md`: what the app does, where things live, how the layers talk
+2. `.agents/rules/2-how-to.md`: steps for common changes
+3. `.agents/rules/3-traps.md`: mistakes already made, and what is not proven yet
+
+If they disagree with a skill, follow them. If they disagree with the code, trust the code and tell the user.
+When your change makes one of them wrong, update it in the same change.
+
 ## Honesty
 1. Never claim what was not measured. `frame_count`, `dropped_frames` and "wallpaper ready" come from reopening the output file.
 2. A skipped test is not a pass. The `blackbox_*` tests skip themselves unless `LP_BLACKBOX_VIDEO` is set, so say whether they really ran.
@@ -11,7 +20,7 @@ macOS app that turns videos into Live Photos usable as iPhone lock screen wallpa
 ## Conversion
 4. H.264/HEVC is passed through, never re-encoded. Re-encode only when passthrough is impossible, and tell the user when it happens.
 5. A partial file is an error, never a success. Keep the reader status check, the audio error check and `verifyPairedMovie`.
-6. The HEIC and MOV must share one asset ID, and the cover must be the same frame as `still-image-time`.
+6. The HEIC and MOV must share one asset ID, and the cover must be the same frame as `still-image-time`. Keep all three Lock Screen metadata entries (see `3-traps.md`).
 7. Any change to conversion needs a real end-to-end run that reopens the output and checks frame count, duration, asset ID and orientation.
 
 ## Architecture
