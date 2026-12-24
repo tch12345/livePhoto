@@ -29,6 +29,8 @@
 - 严格遵循 `macos-design` 与 Apple Human Interface Guidelines：毛玻璃侧边栏、融合红绿灯标题栏（`titleBarStyle: Overlay`）、独立设计的深浅色模式、原生拖拽导入、完整快捷键支持（`⌘O` / `⌘E` / `⌘I` / `⌘⇧A` / `⌘R` / `⌘/`）。
 - **中文 / English 双语界面**：左下角随时切换并记住选择；新增语言见 [`docs/i18n.md`](docs/i18n.md)。
 - **实况预览**：导出前点按 LIVE 或空格键即可播放所选片段。
+- **设置（`⌘,`）**：自选导出文件夹，查看并清理本地缓存。
+- **历史记录**：显示封面缩略图，可一键在工作台重新打开原视频。
 - 原子持久化历史记录（`~/Library/Application Support/com.livephotostudio.app/history.json`）与启动自动清理临时缓存。
 
 ---
@@ -42,7 +44,7 @@ livePhoto/
 │   ├── livephoto-core/                # 纯 Rust 领域模型、iOS 17+ 锁屏壁纸合规引擎、原子持久化存储
 │   ├── macos-bridge/                  # 安全 Rust <-> Swift FFI（AVFoundation / ImageIO / PhotoKit / AirDrop）
 │   └── device-sync/                   # iPhone USB 实时检测与多通道导入编排
-├── src-tauri/                         # 薄 Tauri v2 桌面壳层（窗口、最小权限、12 个异步 IPC 命令、应用图标）
+├── src-tauri/                         # 薄 Tauri v2 桌面壳层（窗口、最小权限、24 个 IPC 命令、应用图标）
 ├── ui/                                # 零构建依赖的原生质感 macOS 前端（HTML / CSS / ES2022）
 ├── packaging/
 │   ├── Info.plist                     # macOS 13.0+ 应用包与相册权限声明
