@@ -17,11 +17,14 @@ native Mac feel in English and Simplified Chinese.
 | `src-tauri/src/commands.rs`                 | Every command the UI can call. Thin: it calls the crates                                                                        |
 | `src-tauri/src/error.rs`                    | `CommandError { code, detail }`, the only error shape the UI receives                                                         |
 | `src-tauri/tauri.conf.json`                 | Window, CSP and asset protocol                                                                                                  |
-| `crates/livephoto-core/`                    | Pure Rust: `models.rs` shared types, `wallpaper.rs` checks and score, `storage.rs` paths and history                      |
+| `crates/livephoto-core/`                    | Pure Rust: `models.rs` shared types, `wallpaper.rs` checks and score, `motion_photo.rs` Android Motion Photo (Samsung SEFT + Google XMP v2/v1), `storage.rs` paths and history |
 | `crates/macos-bridge/`                      | Rust wrapper around `swift/LivePhotoBridge.swift` (AVFoundation, ImageIO, PhotoKit, AirDrop). `build.rs` compiles the Swift |
-| `crates/device-sync/`                       | Finds iPhones over USB; passes import and AirDrop to the bridge                                                                 |
-| `packaging/`                                | `build-dmg.sh`, `generate-icon.swift`, `Info.plist`, `*.lproj` permission text                                          |
-| `tests/i18n.test.mjs`                       | Language, text and error code tests                                                                                             |
+| `crates/windows-bridge/`                    | Windows FFmpeg conversion, high-res cover still, Apple MakerNote EXIF, and QuickTime Lock Screen metadata injection |
+| `crates/device-sync/`                       | Finds iPhones over USB (macOS `system_profiler` + Windows PnP); passes import and AirDrop to the bridge |
+| `ios-companion/`                            | Standalone iPhone & iPad native SwiftUI app (25 Clean/MVVM modules under `Sources/`): on-device Video → Lock Screen Live Photo Studio + iPhone ↔ Android/PC transfers + iPadOS Split View |
+| `android-companion/`                        | Standalone Android Phone & Tablet native Kotlin + Jetpack Compose app (Gradle Kotlin DSL): on-device lossless MediaExtractor/MediaMuxer Video → Samsung SEFT/XMP Motion Photo Studio + CameraX/ZXing QR transfers + tablet NavigationRail |
+| `packaging/`                                | `build-dmg.sh`, `build-windows.ps1`, `build-ios-ipa.sh`, `build-android-apk.sh`, `generate-icon.swift`, `Info.plist`, `*.lproj` permission text |
+| `tests/i18n.test.mjs`, `tests/qr.test.mjs`  | Language, text, error code, and QR SVG tests |
 | `.github/`                                  | CI, DMG build, test clip generator                                                                                              |
 
 ## From video to iPhone

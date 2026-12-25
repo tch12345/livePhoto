@@ -21,6 +21,10 @@ Each of these cost time once. Do not undo the fixes.
 | **Tests that pass by skipping** | `blackbox_*` print ok without `LP_BLACKBOX_VIDEO`. Under a second is normal for a real run; 0.00 s means skipped |
 | **Page cannot play a video** | The asset protocol scope is empty on purpose. `probe_video` allows one file at a time. Do not widen it |
 | **WKWebView snapshots off screen** | Animations freeze there, so colours look wrong. Turn transitions off before judging |
+| **Samsung Gallery ignores Motion Photo without SEFT** | Google XMP alone plays in Google Photos, but Samsung One UI Gallery requires the Samsung SEF trailer (`MotionPhoto_Data` tag `00 00 30 0A` + `MotionPhoto_Version="mpv3"` tag `00 00 31 0A` + `SEFH` v107 + `SEFT`), with XMP `Primary Item:Padding="24"` and `MotionPhoto Item:Length = V + 75`. Always write both |
+| **iOS HEIC -> JPEG MPF HDR Gain Map** | `CGImageDestinationAddImageFromSource` copies Apple's secondary HDR Gain Map JPEG after primary `FF D9`, corrupting Android Motion Photo container offsets. Decode `CGImage` and copy only clean EXIF/TIFF/GPS/Orientation |
+| **iOS `AVAssetExportPresetPassthrough` `.mp4` fails on `.mov`** | Silently falling back to raw `.mov` (`ftypqt`) makes Android galleries treat the Motion Photo as static. Use `AVAssetReader` + `AVAssetWriter(fileType: .mp4)` passthrough with H.264 `.mp4` fallback and verify the brand is not `qt  ` |
+| **Kotlin nested `/*` in KDoc** | Kotlin nests `/* ... */` block comments. Never write `video/*` or `image/*` inside `/** ... */` KDoc comments |
 
 ## Lock Screen metadata
 Apple does not document this. It was worked out on 24 December 2026 from Apple's own analyzer in macOS 27.3,
