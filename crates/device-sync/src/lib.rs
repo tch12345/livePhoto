@@ -1,4 +1,9 @@
+#[cfg(target_os = "windows")]
+use std::os::windows::process::CommandExt;
 use std::process::Command;
+
+#[cfg(target_os = "windows")]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 use livephoto_core::{ConnectedDevice, DeviceVideoItem, ImportOutcome, PulledVideo};
 use serde_json::Value;
@@ -53,6 +58,7 @@ pub fn list_connected_iphones() -> Result<Vec<ConnectedDevice>, DeviceSyncError>
     let script = "Get-PnpDevice -Status OK | Where-Object { $_.InstanceId -match 'VID_05AC' -and ($_.FriendlyName -match 'iPhone|iPad|Apple Mobile Device') } | Select-Object FriendlyName,InstanceId | ConvertTo-Json -Compress";
     let output = Command::new("powershell")
         .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .creation_flags(CREATE_NO_WINDOW)
         .output()?;
     if !output.status.success() || output.stdout.is_empty() {
         return Ok(Vec::new());
@@ -240,7 +246,10 @@ pub fn open_photos_app() -> Result<(), DeviceSyncError> {
     }
     #[cfg(target_os = "windows")]
     {
-        Command::new("cmd").args(["/C", "start", "", "ms-photos:"]).spawn()?;
+        Command::new("cmd")
+            .args(["/C", "start", "", "ms-photos:"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()?;
     }
     Ok(())
 }

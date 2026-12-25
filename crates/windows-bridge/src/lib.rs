@@ -60,9 +60,23 @@ fn find_tool(name: &str) -> PathBuf {
     PathBuf::from(exe_name)
 }
 
+#[cfg(target_os = "windows")]
+fn hidden_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let mut cmd = Command::new(program);
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    cmd
+}
+
+#[cfg(not(target_os = "windows"))]
+fn hidden_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    Command::new(program)
+}
+
 fn run_command_checked(tool: &str, args: &[&str], err_code: &str) -> Result<Vec<u8>, BridgeError> {
     let bin = find_tool(tool);
-    let output = Command::new(&bin).args(args).output().map_err(|e| {
+    let output = hidden_command(&bin).args(args).output().map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
             BridgeError::native("ffmpeg_missing", format!("{tool} not found on PATH"))
         } else {
@@ -696,7 +710,7 @@ pub fn request_photos_permission() -> Result<PermissionStatus, BridgeError> {
 }
 
 pub fn open_privacy_settings() -> Result<ImportOutcome, BridgeError> {
-    Command::new("cmd")
+    hidden_command("cmd")
         .args(["/C", "start", "", "ms-settings:privacy"])
         .spawn()
         .map_err(|e| BridgeError::native("internal", e))?;
@@ -810,7 +824,7 @@ mod tests {
             eprintln!("Skipping blackbox_ffmpeg (LP_BLACKBOX_VIDEO not set)");
             return;
         };
-        if Command::new(find_tool("ffmpeg")).arg("-version").output().is_err() {
+        if hidden_command(find_tool("ffmpeg")).arg("-version").output().is_err() {
             eprintln!("Skipping blackbox_ffmpeg (FFmpeg not installed)");
             return;
         }
