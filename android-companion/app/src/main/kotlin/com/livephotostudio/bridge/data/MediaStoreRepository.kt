@@ -1,0 +1,261 @@
+package com.livephotostudio.bridge.data
+
+import android.content.ContentValues
+import android.content.Context
+import android.media.MediaScannerConnection
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
+import android.provider.OpenableColumns
+import com.livephotostudio.bridge.codec.MotionPhotoCodec
+import com.livephotostudio.bridge.codec.MotionPhotoInfo
+import com.livephotostudio.bridge.domain.MediaRepository
+import com.livephotostudio.bridge.domain.PickedMedia
+import com.livephotostudio.bridge.domain.SavedMedia
+import com.livephotostudio.bridge.domain.TransferProtocol
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.io.IOException
+import java.util.Locale
+
+/**
+ * Android Scoped Storage (API 29+) and legacy DCIM (API 26-28) MediaStore repository.
+ */
+class MediaStoreRepository(
+    private val context: Context,
+) : MediaRepository {
+
+    companion object {
+        const val GALLERY_SUBFOLDER = "LivePhotoStudio"
+        private const val COPY_BUFFER_BYTES = 64 * 1024
+        private const val MAX_INSPECT_BYTES = 120L * 1024L * 1024L
+    }
+
+    override suspend fun inspectMedia(uriString: String, fromShareSheet: Boolean): PickedMedia =
+        withContext(Dispatchers.IO) {
+            val uri = Uri.parse(uriString)
+            val resolver = context.contentResolver
+            var displayName = "media_${System.currentTimeMillis()}"
+            var sizeBytes = -1L
+
+            resolver.query(
+                uri,
+                arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+                null,
+                null,
+                null,
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                    if (nameIdx >= 0 && !cursor.isNull(nameIdx)) {
+                        displayName = cursor.getString(nameIdx)
+                    }
+                    if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
+                        sizeBytes = cursor.getLong(sizeIdx)
+                    }
+                }
+            }
+
+            val mimeType = resolver.getType(uri) ?: guessMimeType(displayName)
+            val isVideo = mimeType.startsWith("video/", ignoreCase = true)
+            val isJpeg = mimeType.equals("image/jpeg", ignoreCase = true) ||
+                displayName.endsWith(".jpg", ignoreCase = true) ||
+                displayName.endsWith(".jpeg", ignoreCase = true)
+
+            var motionInfo: MotionPhotoInfo? = null
+            if (isJpeg && (sizeBytes <= 0L || sizeBytes <= MAX_INSPECT_BYTES)) {
+                val bytes = resolver.openInputStream(uri)?.use { it.readBytes() }
+                if (bytes != null) {
+                    if (sizeBytes <= 0L) sizeBytes = bytes.size.toLong()
+                    motionInfo = MotionPhotoCodec.inspectOrNull(bytes)
+                }
+            } else if (sizeBytes < 0L) {
+                sizeBytes = resolver.openAssetFileDescriptor(uri, "r")?.use { it.length } ?: 0L
+            }
+
+            PickedMedia(
+                uriString = uriString,
+                displayName = TransferProtocol.sanitizeFilename(displayName, "media.jpg"),
+                sizeBytes = sizeBytes.coerceAtLeast(0L),
+                mimeType = mimeType,
+                motionPhotoInfo = motionInfo,
+                isVideo = isVideo,
+                fromShareSheet = fromShareSheet,
+            )
+        }
+
+    override suspend fun copyToTempFile(uriString: String, prefix: String): File =
+        withContext(Dispatchers.IO) {
+            val uri = Uri.parse(uriString)
+            val tempDir = File(context.cacheDir, "bridge-staging").apply { mkdirs() }
+            val dest = File.createTempFile(prefix, ".tmp", tempDir)
+            try {
+                val input = context.contentResolver.openInputStream(uri)
+                    ?: throw IOException("Unable to open selected file")
+                input.use { src ->
+                    FileOutputStream(dest).use { out ->
+                        val buffer = ByteArray(COPY_BUFFER_BYTES)
+                        while (true) {
+                            val read = src.read(buffer)
+                            if (read <= 0) break
+                            out.write(buffer, 0, read)
+                        }
+                        out.flush()
+                    }
+                }
+                dest
+            } catch (e: Exception) {
+                dest.delete()
+                throw e
+            }
+        }
+
+    override suspend fun saveMotionPhotoToGallery(
+        sourceFile: File,
+        suggestedFilename: String,
+    ): SavedMedia = withContext(Dispatchers.IO) {
+        if (!sourceFile.isFile || sourceFile.length() <= 0L) {
+            throw IOException("Downloaded file is empty")
+        }
+
+        val motionInfo = if (sourceFile.length() <= MAX_INSPECT_BYTES) {
+            MotionPhotoCodec.inspectOrNull(sourceFile.readBytes())
+        } else {
+            null
+        }
+
+        val finalFilename = TransferProtocol.ensureMotionPhotoFilename(
+            rawName = suggestedFilename,
+            isMotionPhoto = motionInfo != null,
+            timestampSec = System.currentTimeMillis() / 1000L,
+        )
+        val relativePath = "${Environment.DIRECTORY_DCIM}/$GALLERY_SUBFOLDER"
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            saveViaScopedStorage(sourceFile, finalFilename, relativePath, motionInfo)
+        } else {
+            saveViaLegacyDcim(sourceFile, finalFilename, relativePath, motionInfo)
+        }
+    }
+
+    private fun saveViaScopedStorage(
+        sourceFile: File,
+        filename: String,
+        relativePath: String,
+        motionInfo: MotionPhotoInfo?,
+    ): SavedMedia {
+        val resolver = context.contentResolver
+        val values = ContentValues().apply {
+            put(MediaStore.Images.Media.DISPLAY_NAME, filename)
+            put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+            put(MediaStore.Images.Media.RELATIVE_PATH, relativePath)
+            put(MediaStore.Images.Media.IS_PENDING, 1)
+        }
+        val itemUri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+            ?: throw IOException("MediaStore failed to allocate gallery entry")
+
+        try {
+            val out = resolver.openOutputStream(itemUri)
+                ?: throw IOException("MediaStore failed to open output stream")
+            out.use { dst ->
+                FileInputStream(sourceFile).use { src ->
+                    val buffer = ByteArray(COPY_BUFFER_BYTES)
+                    while (true) {
+                        val read = src.read(buffer)
+                        if (read <= 0) break
+                        dst.write(buffer, 0, read)
+                    }
+                    dst.flush()
+                }
+            }
+            val publishValues = ContentValues().apply {
+                put(MediaStore.Images.Media.IS_PENDING, 0)
+            }
+            resolver.update(itemUri, publishValues, null, null)
+            return SavedMedia(
+                uriString = itemUri.toString(),
+                displayName = filename,
+                relativePath = relativePath,
+                sizeBytes = sourceFile.length(),
+                motionPhotoInfo = motionInfo,
+            )
+        } catch (e: Exception) {
+            resolver.delete(itemUri, null, null)
+            throw e
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun saveViaLegacyDcim(
+        sourceFile: File,
+        filename: String,
+        relativePath: String,
+        motionInfo: MotionPhotoInfo?,
+    ): SavedMedia {
+        val dcimDir = File(
+            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DCIM),
+            GALLERY_SUBFOLDER,
+        )
+        val targetDir = if (dcimDir.exists() || dcimDir.mkdirs()) {
+            dcimDir
+        } else {
+            File(context.getExternalFilesDir(Environment.DIRECTORY_PICTURES), GALLERY_SUBFOLDER)
+                .apply { mkdirs() }
+        }
+
+        val destFile = nextCollisionSafeFile(targetDir, filename)
+        FileInputStream(sourceFile).use { src ->
+            FileOutputStream(destFile).use { dst ->
+                val buffer = ByteArray(COPY_BUFFER_BYTES)
+                while (true) {
+                    val read = src.read(buffer)
+                    if (read <= 0) break
+                    dst.write(buffer, 0, read)
+                }
+                dst.flush()
+            }
+        }
+        MediaScannerConnection.scanFile(
+            context,
+            arrayOf(destFile.absolutePath),
+            arrayOf("image/jpeg"),
+            null,
+        )
+        return SavedMedia(
+            uriString = Uri.fromFile(destFile).toString(),
+            displayName = destFile.name,
+            relativePath = relativePath,
+            sizeBytes = destFile.length(),
+            motionPhotoInfo = motionInfo,
+        )
+    }
+
+    private fun nextCollisionSafeFile(dir: File, filename: String): File {
+        var candidate = File(dir, filename)
+        if (!candidate.exists()) return candidate
+        val stem = filename.substringBeforeLast('.')
+        val ext = filename.substringAfterLast('.', "jpg")
+        var counter = 1
+        while (candidate.exists()) {
+            candidate = File(dir, "${stem}_$counter.$ext")
+            counter++
+        }
+        return candidate
+    }
+
+    private fun guessMimeType(filename: String): String {
+        val lower = filename.lowercase(Locale.US)
+        return when {
+            lower.endsWith(".jpg") || lower.endsWith(".jpeg") -> "image/jpeg"
+            lower.endsWith(".mp4") -> "video/mp4"
+            lower.endsWith(".mov") -> "video/quicktime"
+            lower.endsWith(".heic") || lower.endsWith(".heif") -> "image/heic"
+            else -> "application/octet-stream"
+        }
+    }
+}

@@ -15,7 +15,17 @@ rm -rf "$STAGING_DIR" "$IPA_PATH"
 mkdir -p "$APP_BUNDLE"
 
 SDK_PATH="$(xcrun --sdk iphoneos --show-sdk-path)"
-echo "==> [2/4] Compiling LivePhotoReceiverApp.swift for arm64-apple-ios16.0..."
+SWIFT_SOURCES=()
+while IFS= read -r f; do
+  SWIFT_SOURCES+=("$f")
+done < <(find "$REPO_ROOT/ios-companion/Sources" -name '*.swift' | sort)
+
+if [[ ${#SWIFT_SOURCES[@]} -eq 0 ]]; then
+  echo "Error: no Swift sources found under $REPO_ROOT/ios-companion/Sources" >&2
+  exit 1
+fi
+
+echo "==> [2/4] Compiling ${#SWIFT_SOURCES[@]} Swift source files for arm64-apple-ios16.0..."
 xcrun --sdk iphoneos swiftc \
   -O \
   -parse-as-library \
@@ -24,14 +34,16 @@ xcrun --sdk iphoneos swiftc \
   -framework SwiftUI \
   -framework UIKit \
   -framework AVFoundation \
+  -framework CoreGraphics \
   -framework CoreImage \
   -framework CoreMedia \
+  -framework CoreVideo \
   -framework ImageIO \
   -framework UniformTypeIdentifiers \
   -framework Network \
   -framework Photos \
   -framework PhotosUI \
-  "$REPO_ROOT/ios-companion/LivePhotoReceiverApp.swift" \
+  "${SWIFT_SOURCES[@]}" \
   -o "$APP_BUNDLE/LivePhotoReceiver"
 chmod +x "$APP_BUNDLE/LivePhotoReceiver"
 

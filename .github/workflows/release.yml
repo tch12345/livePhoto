@@ -41,6 +41,30 @@ jobs:
           path: dist/*.ipa
           if-no-files-found: error
 
+  android-apk:
+    name: Build Android Bridge APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Set up Gradle 8.11.1
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.11.1
+      - run: bash packaging/build-android-apk.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: LivePhoto-Bridge-android
+          path: dist/*.apk
+          if-no-files-found: error
+
   windows:
     name: Build Windows installers
     runs-on: windows-latest
@@ -81,7 +105,7 @@ jobs:
 
   publish-release:
     name: Publish release
-    needs: [dmg, ios-ipa, windows]
+    needs: [dmg, ios-ipa, android-apk, windows]
     if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -96,12 +120,14 @@ jobs:
           NOTES: |
             **Mac:** open the `.dmg` (Apple Silicon, macOS 13 or later).
             **Windows:** run the `-setup.exe` or the `.msi`. FFmpeg 9.1 (GPLv3, source at https://ffmpeg.org/) is bundled inside — no extra setup needed.
-            **iPhone / iPad (for Windows → iPhone lossless Live Photos):** install `LivePhoto-Receiver-ios.ipa` via Sideloadly / AltStore / SideStore, then scan the QR code in LivePhoto Studio to save native 4K-cover Live Photos directly into Photos.
+            **iPhone / iPad:** install `LivePhoto-Receiver-ios.ipa` via Sideloadly / AltStore / SideStore for direct iPhone ↔ Android and PC ↔ iPhone lossless Live Photos.
+            **Android:** install `LivePhoto-Bridge-android.apk` directly on any Android 8+ phone (zero Google Play Services required; supports Gallery Share Sheet + QR transfer with iPhone & PC).
             The apps are not signed by Apple or Microsoft yet, so the first launch shows a warning.
         run: |
           gh run download "$GITHUB_RUN_ID" --name LivePhoto-Studio-dmg --dir files
           gh run download "$GITHUB_RUN_ID" --name LivePhoto-Receiver-ios --dir files
+          gh run download "$GITHUB_RUN_ID" --name LivePhoto-Bridge-android --dir files
           gh run download "$GITHUB_RUN_ID" --name LivePhoto-Studio-windows --dir files
           ls -l files
-          gh release create "$GITHUB_REF_NAME" files/*.dmg files/*.ipa files/*.exe files/*.msi \
+          gh release create "$GITHUB_REF_NAME" files/*.dmg files/*.ipa files/*.apk files/*.exe files/*.msi \
             --verify-tag --generate-notes --notes "$NOTES"
