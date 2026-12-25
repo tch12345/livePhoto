@@ -1,6 +1,6 @@
 name: Release
 
-# Run by hand to get test builds. Push a tag such as v0.1.0 to also create a draft release with both.
+# Run by hand to get test builds. Push a tag such as v0.1.0 to also publish a release with both.
 on:
   workflow_dispatch:
   push:
@@ -44,8 +44,8 @@ jobs:
             dist/windows/*.msi
           if-no-files-found: error
 
-  draft-release:
-    name: Draft release
+  publish-release:
+    name: Publish release
     needs: [dmg, windows]
     if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
@@ -54,7 +54,7 @@ jobs:
       actions: read
       contents: write
     steps:
-      - name: Download both builds and create a draft
+      - name: Download both builds and publish release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -67,4 +67,4 @@ jobs:
           gh run download "$GITHUB_RUN_ID" --name LivePhoto-Studio-windows --dir files
           ls -l files
           gh release create "$GITHUB_REF_NAME" files/*.dmg files/*.exe files/*.msi \
-            --draft --verify-tag --generate-notes --notes "$NOTES"
+            --verify-tag --generate-notes --notes "$NOTES"
