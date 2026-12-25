@@ -1,4 +1,4 @@
-import AVFoundation
+@preconcurrency import AVFoundation
 import CoreImage
 import CoreImage.CIFilterBuiltins
 import CoreMedia
@@ -2663,7 +2663,7 @@ struct ReceiverView: View {
                     .font(.title3)
                 Text(model.status)
                     .font(.footnote)
-                    .foregroundStyle(model.isSuccess ? .primary : (model.isError ? .red : .secondary))
+                    .foregroundStyle(model.isSuccess ? Color.primary : (model.isError ? Color.red : Color.secondary))
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
