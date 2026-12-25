@@ -14,7 +14,10 @@ use uuid::Uuid;
 use crate::error::CommandError;
 use crate::platform;
 use crate::state::AppState;
-use crate::transfer::{self, AndroidMotionExport, AndroidPushResult, PhoneTransferInfo, PhoneTransferStatus};
+use crate::transfer::{
+    self, AndroidMotionExport, AndroidPushResult, IcloudCopyResult, PhoneTransferInfo,
+    PhoneTransferStatus, PhoneUploadInfo, PhoneUploadStatus, PlatformInfo,
+};
 
 #[derive(Debug, Serialize)]
 pub struct ProbeResponse {
@@ -526,6 +529,68 @@ pub fn get_phone_transfer_status(
 ) -> Result<Option<PhoneTransferStatus>, CommandError> {
     let guard = state.transfer.lock().map_err(CommandError::internal)?;
     Ok(guard.as_ref().map(transfer::TransferSession::status))
+}
+
+/// Returns basic host platform capabilities (OS, ADB availability, iCloud Photos folder on Windows).
+#[tauri::command]
+pub fn get_platform_info() -> PlatformInfo {
+    transfer::get_platform_info()
+}
+
+/// Starts a temporary LAN HTTP server so a phone on the same Wi-Fi can upload videos or Live Photo
+/// halves directly into the local imports directory.
+#[tauri::command]
+pub async fn start_phone_upload(
+    state: State<'_, AppState>,
+) -> Result<PhoneUploadInfo, CommandError> {
+    let dest_dir = state.paths.imports_dir().join(Uuid::new_v4().to_string());
+    let upload_slot = state.upload.clone();
+    let cache_use = state.cache_use.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _using_cache = cache_use.read().map_err(CommandError::internal)?;
+        let (session, info) = transfer::start_upload(dest_dir)?;
+        let mut guard = upload_slot.lock().map_err(CommandError::internal)?;
+        if let Some(prev) = guard.take() {
+            prev.stop();
+        }
+        *guard = Some(session);
+        Ok(info)
+    })
+    .await
+    .map_err(CommandError::internal)?
+}
+
+/// Stops the active LAN phone upload server, if any.
+#[tauri::command]
+pub fn stop_phone_upload(state: State<'_, AppState>) -> Result<(), CommandError> {
+    let mut guard = state.upload.lock().map_err(CommandError::internal)?;
+    if let Some(prev) = guard.take() {
+        prev.stop();
+    }
+    Ok(())
+}
+
+/// Returns whether the LAN phone upload server is active and the list of uploaded files.
+#[tauri::command]
+pub fn get_phone_upload_status(
+    state: State<'_, AppState>,
+) -> Result<Option<PhoneUploadStatus>, CommandError> {
+    let guard = state.upload.lock().map_err(CommandError::internal)?;
+    Ok(guard.as_ref().map(transfer::UploadSession::status))
+}
+
+/// Copies an exported Live Photo pair (still + .mov) into the Windows iCloud Photos folder without
+/// overwriting existing files.
+#[tauri::command]
+pub async fn copy_to_icloud_photos(
+    image_path: String,
+    video_path: String,
+) -> Result<IcloudCopyResult, CommandError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        transfer::copy_to_icloud_photos(&image_path, &video_path)
+    })
+    .await
+    .map_err(CommandError::internal)?
 }
 
 /// Reveals a file or `.pvt` bundle in macOS Finder.

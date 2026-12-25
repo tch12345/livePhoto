@@ -80,7 +80,7 @@
             <circle cx="8" cy="14" r="2.4" stroke="currentColor" stroke-width="1.5" />
           </svg>
           <span data-i18n="settings.title"></span>
-          <kbd class="kbd">⌘,</kbd>
+          <kbd class="kbd" data-kbd-mac="⌘," data-kbd-win="Ctrl+,">⌘,</kbd>
         </button>
         <button class="shortcuts-trigger" id="btn-shortcuts-popover" type="button" data-i18n-title="shortcuts.view">
           <svg width="14" height="14" viewBox="0 0 20 20" fill="none" aria-hidden="true">
@@ -88,7 +88,7 @@
             <path d="M5 8H6.5M8.5 8H10M12 8H13.5M5 11.5H15" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
           </svg>
           <span data-i18n="shortcuts.title"></span>
-          <kbd class="kbd">⌘/</kbd>
+          <kbd class="kbd" data-kbd-mac="⌘/" data-kbd-win="Ctrl+/">⌘/</kbd>
         </button>
       </div>
     </aside>
@@ -131,7 +131,7 @@
               <path d="M3 6.5A2 2 0 015 4.5H8.2L9.8 6.3H15A2 2 0 0117 8.3V14A2 2 0 0115 16H5A2 2 0 013 14V6.5Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" />
             </svg>
             <span data-i18n="title.changeVideo"></span>
-            <kbd class="kbd">⌘O</kbd>
+            <kbd class="kbd" data-kbd-mac="⌘O" data-kbd-win="Ctrl+O">⌘O</kbd>
           </button>
 
           <button class="toolbar-btn" id="title-action-refresh" type="button" hidden>
@@ -139,7 +139,7 @@
               <path d="M16 10A6 6 0 1114.2 5.7M16 3.5V6.5H13" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
             </svg>
             <span data-i18n="title.refreshDevices"></span>
-            <kbd class="kbd">⌘R</kbd>
+            <kbd class="kbd" data-kbd-mac="⌘R" data-kbd-win="Ctrl+R">⌘R</kbd>
           </button>
         </div>
       </header>
@@ -164,7 +164,16 @@
               <div class="empty-actions">
                 <button class="btn-primary btn-lg" id="btn-empty-open" type="button">
                   <span data-i18n="empty.chooseVideo"></span>
-                  <kbd class="kbd kbd-on-accent">⌘O</kbd>
+                  <kbd class="kbd kbd-on-accent" data-kbd-mac="⌘O" data-kbd-win="Ctrl+O">⌘O</kbd>
+                </button>
+                <button class="btn-secondary btn-lg" id="btn-empty-upload-phone" type="button">
+                  <svg width="15" height="15" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                    <rect x="3" y="3" width="5" height="5" rx="1" stroke="currentColor" stroke-width="1.5" />
+                    <rect x="12" y="3" width="5" height="5" rx="1" stroke="currentColor" stroke-width="1.5" />
+                    <rect x="3" y="12" width="5" height="5" rx="1" stroke="currentColor" stroke-width="1.5" />
+                    <path d="M12 12h2v2h-2zM15 15h2v2h-2zM15 12h2M12 15v2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+                  </svg>
+                  <span data-i18n="empty.uploadPhone"></span>
                 </button>
                 <button class="btn-secondary btn-lg" id="btn-empty-ios-to-android" type="button">
                   <span data-i18n="android.convertIosBtn"></span>
@@ -411,7 +420,7 @@
                 </div>
                 <button class="btn-primary btn-block" id="btn-convert" type="button">
                   <span id="btn-convert-label" data-i18n="convert.button"></span>
-                  <kbd class="kbd kbd-on-accent">⌘E</kbd>
+                  <kbd class="kbd kbd-on-accent" data-kbd-mac="⌘E" data-kbd-win="Ctrl+E">⌘E</kbd>
                 </button>
               </section>
 
@@ -439,48 +448,7 @@
                 </div>
 
                 <div class="delivery-actions">
-                  <button class="delivery-card" id="btn-send-phone" type="button">
-                    <span class="delivery-icon icon-phone" aria-hidden="true">
-                      <svg width="16" height="16" viewBox="0 0 20 20" fill="none">
-                        <rect x="3" y="3" width="5" height="5" rx="1" stroke="currentColor" stroke-width="1.5" />
-                        <rect x="12" y="3" width="5" height="5" rx="1" stroke="currentColor" stroke-width="1.5" />
-                        <rect x="3" y="12" width="5" height="5" rx="1" stroke="currentColor" stroke-width="1.5" />
-                        <path d="M12 12h2v2h-2zM15 15h2v2h-2zM15 12h2M12 15v2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
-                      </svg>
-                    </span>
-                    <span class="delivery-copy">
-                      <span class="delivery-title" data-i18n="delivery.sendPhone"></span>
-                      <span class="delivery-sub" data-i18n="delivery.sendPhoneHint"></span>
-                    </span>
-                  </button>
-
-                  <button class="delivery-card" id="btn-push-android" type="button">
-                    <span class="delivery-icon icon-android" aria-hidden="true">
-                      <svg width="16" height="16" viewBox="0 0 20 20" fill="none">
-                        <rect x="5.5" y="2.5" width="9" height="15" rx="2" stroke="currentColor" stroke-width="1.5" />
-                        <path d="M10 6.5v5m0 0l-2-2m2 2l2-2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
-                      </svg>
-                    </span>
-                    <span class="delivery-copy">
-                      <span class="delivery-title" data-i18n="delivery.pushAndroid"></span>
-                      <span class="delivery-sub" data-i18n="delivery.pushAndroidHint"></span>
-                    </span>
-                  </button>
-
-                  <button class="delivery-card" id="btn-export-android" type="button">
-                    <span class="delivery-icon icon-android" aria-hidden="true">
-                      <svg width="16" height="16" viewBox="0 0 20 20" fill="none">
-                        <path d="M10 3.5v8.5m0 0l-3-3m3 3l3-3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
-                        <path d="M4 13.5v2A1.5 1.5 0 005.5 17h9a1.5 1.5 0 001.5-1.5v-2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
-                      </svg>
-                    </span>
-                    <span class="delivery-copy">
-                      <span class="delivery-title" data-i18n="delivery.exportAndroid"></span>
-                      <span class="delivery-sub" data-i18n="delivery.exportAndroidHint"></span>
-                    </span>
-                  </button>
-
-                  <button class="delivery-card" id="btn-import-photos" type="button">
+                  <button class="delivery-card delivery-card-photos" id="btn-import-photos" type="button" data-macos-only="true">
                     <span class="delivery-icon icon-photos" aria-hidden="true">
                       <svg width="16" height="16" viewBox="0 0 20 20" fill="none">
                         <circle cx="10" cy="6.5" r="2.7" stroke="currentColor" stroke-width="1.5" />
@@ -496,7 +464,7 @@
                     <kbd class="kbd">⌘I</kbd>
                   </button>
 
-                  <button class="delivery-card" id="btn-airdrop" type="button">
+                  <button class="delivery-card delivery-card-airdrop" id="btn-airdrop" type="button" data-macos-only="true">
                     <span class="delivery-icon icon-airdrop" aria-hidden="true">
                       <svg width="16" height="16" viewBox="0 0 20 20" fill="none">
                         <path d="M4.5 14.5A7.5 7.5 0 1115.5 14.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
@@ -511,15 +479,68 @@
                     <kbd class="kbd">⌘⇧A</kbd>
                   </button>
 
-                  <button class="delivery-card" id="btn-reveal-finder" type="button">
+                  <button class="delivery-card delivery-card-phone" id="btn-send-phone" type="button">
+                    <span class="delivery-icon icon-phone" aria-hidden="true">
+                      <svg width="16" height="16" viewBox="0 0 20 20" fill="none">
+                        <rect x="3" y="3" width="5" height="5" rx="1" stroke="currentColor" stroke-width="1.5" />
+                        <rect x="12" y="3" width="5" height="5" rx="1" stroke="currentColor" stroke-width="1.5" />
+                        <rect x="3" y="12" width="5" height="5" rx="1" stroke="currentColor" stroke-width="1.5" />
+                        <path d="M12 12h2v2h-2zM15 15h2v2h-2zM15 12h2M12 15v2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+                      </svg>
+                    </span>
+                    <span class="delivery-copy">
+                      <span class="delivery-title" data-i18n="delivery.sendPhone"></span>
+                      <span class="delivery-sub" data-i18n="delivery.sendPhoneHint"></span>
+                    </span>
+                  </button>
+
+                  <button class="delivery-card delivery-card-icloud" id="btn-copy-icloud" type="button" hidden>
+                    <span class="delivery-icon icon-icloud" aria-hidden="true">
+                      <svg width="16" height="16" viewBox="0 0 20 20" fill="none">
+                        <path d="M6 15.5h8.5a3.2 3.2 0 00.5-6.36A4.5 4.5 0 006.3 7.4 3.5 3.5 0 006 15.5z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" />
+                      </svg>
+                    </span>
+                    <span class="delivery-copy">
+                      <span class="delivery-title" data-i18n="delivery.icloud"></span>
+                      <span class="delivery-sub" data-i18n="delivery.icloudHint"></span>
+                    </span>
+                  </button>
+
+                  <button class="delivery-card delivery-card-push" id="btn-push-android" type="button">
+                    <span class="delivery-icon icon-android" aria-hidden="true">
+                      <svg width="16" height="16" viewBox="0 0 20 20" fill="none">
+                        <rect x="5.5" y="2.5" width="9" height="15" rx="2" stroke="currentColor" stroke-width="1.5" />
+                        <path d="M10 6.5v5m0 0l-2-2m2 2l2-2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+                      </svg>
+                    </span>
+                    <span class="delivery-copy">
+                      <span class="delivery-title" data-i18n="delivery.pushAndroid"></span>
+                      <span class="delivery-sub" data-i18n="delivery.pushAndroidHint"></span>
+                    </span>
+                  </button>
+
+                  <button class="delivery-card delivery-card-export" id="btn-export-android" type="button">
+                    <span class="delivery-icon icon-android" aria-hidden="true">
+                      <svg width="16" height="16" viewBox="0 0 20 20" fill="none">
+                        <path d="M10 3.5v8.5m0 0l-3-3m3 3l3-3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+                        <path d="M4 13.5v2A1.5 1.5 0 005.5 17h9a1.5 1.5 0 001.5-1.5v-2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+                      </svg>
+                    </span>
+                    <span class="delivery-copy">
+                      <span class="delivery-title" data-i18n="delivery.exportAndroid"></span>
+                      <span class="delivery-sub" data-i18n="delivery.exportAndroidHint"></span>
+                    </span>
+                  </button>
+
+                  <button class="delivery-card delivery-card-finder" id="btn-reveal-finder" type="button">
                     <span class="delivery-icon icon-finder" aria-hidden="true">
                       <svg width="16" height="16" viewBox="0 0 20 20" fill="none">
                         <path d="M3 6.5A2 2 0 015 4.5H8.2L9.8 6.3H15A2 2 0 0117 8.3V14A2 2 0 0115 16H5A2 2 0 013 14V6.5Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" />
                       </svg>
                     </span>
                     <span class="delivery-copy">
-                      <span class="delivery-title" data-i18n="delivery.finder"></span>
-                      <span class="delivery-sub" data-i18n="delivery.finderHint"></span>
+                      <span class="delivery-title" id="reveal-finder-title" data-i18n="delivery.finder"></span>
+                      <span class="delivery-sub" id="reveal-finder-sub" data-i18n="delivery.finderHint"></span>
                     </span>
                   </button>
                 </div>
@@ -552,6 +573,26 @@
         <section class="view" id="view-devices" data-i18n-aria-label="view.devices" hidden>
           <div class="devices-container">
             <section class="devices-block">
+              <div class="wifi-import-card">
+                <div class="wifi-import-left">
+                  <span class="delivery-icon icon-phone wifi-import-icon" aria-hidden="true">
+                    <svg width="20" height="20" viewBox="0 0 20 20" fill="none">
+                      <rect x="3" y="3" width="5" height="5" rx="1" stroke="currentColor" stroke-width="1.5" />
+                      <rect x="12" y="3" width="5" height="5" rx="1" stroke="currentColor" stroke-width="1.5" />
+                      <rect x="3" y="12" width="5" height="5" rx="1" stroke="currentColor" stroke-width="1.5" />
+                      <path d="M12 12h2v2h-2zM15 15h2v2h-2zM15 12h2M12 15v2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+                    </svg>
+                  </span>
+                  <div class="device-info">
+                    <h2 class="block-title" data-i18n="devices.wifiImportTitle"></h2>
+                    <p class="block-subtitle" data-i18n="devices.wifiImportHint"></p>
+                  </div>
+                </div>
+                <button class="btn-primary" id="btn-devices-upload-phone" type="button" data-i18n="devices.wifiImportBtn"></button>
+              </div>
+            </section>
+
+            <section class="devices-block">
               <div class="block-header">
                 <div>
                   <h2 class="block-title" data-i18n="devices.connectedTitle"></h2>
@@ -559,9 +600,9 @@
                 </div>
                 <div class="device-header-actions">
                   <button class="btn-secondary" id="btn-open-image-capture" type="button">
-                    <span data-i18n="devices.openImageCapture"></span>
+                    <span id="label-open-image-capture" data-i18n="devices.openImageCapture"></span>
                   </button>
-                  <button class="btn-secondary" id="btn-open-photos-app" type="button">
+                  <button class="btn-secondary" id="btn-open-photos-app" type="button" data-macos-only="true">
                     <span data-i18n="devices.openPhotos"></span>
                   </button>
                 </div>
@@ -587,12 +628,12 @@
             <section class="devices-block">
               <div class="block-header">
                 <div>
-                  <h2 class="block-title" data-i18n="channels.title"></h2>
-                  <p class="block-subtitle" data-i18n="channels.hint"></p>
+                  <h2 class="block-title" id="channels-title" data-i18n="channels.title"></h2>
+                  <p class="block-subtitle" id="channels-hint" data-i18n="channels.hint"></p>
                 </div>
               </div>
 
-              <div class="channels-grid">
+              <div class="channels-grid" id="channels-grid-mac" data-macos-only="true">
                 <article class="channel-card">
                   <div class="channel-head">
                     <span class="delivery-icon icon-photos" aria-hidden="true">
@@ -637,6 +678,51 @@
                   <p class="channel-desc" data-i18n="channels.exportText"></p>
                 </article>
               </div>
+
+              <div class="channels-grid" id="channels-grid-win" data-windows-only="true" hidden>
+                <article class="channel-card">
+                  <div class="channel-head">
+                    <span class="delivery-icon icon-phone" aria-hidden="true">
+                      <svg width="18" height="18" viewBox="0 0 20 20" fill="none">
+                        <rect x="3" y="3" width="5" height="5" rx="1" stroke="currentColor" stroke-width="1.5" />
+                        <rect x="12" y="3" width="5" height="5" rx="1" stroke="currentColor" stroke-width="1.5" />
+                        <rect x="3" y="12" width="5" height="5" rx="1" stroke="currentColor" stroke-width="1.5" />
+                        <path d="M12 12h2v2h-2zM15 15h2v2h-2zM15 12h2M12 15v2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+                      </svg>
+                    </span>
+                    <span class="badge badge-green" data-i18n="channels.wifiBadge"></span>
+                  </div>
+                  <h3 class="channel-title" data-i18n="channels.wifiTitle"></h3>
+                  <p class="channel-desc" data-i18n="channels.wifiText"></p>
+                </article>
+
+                <article class="channel-card">
+                  <div class="channel-head">
+                    <span class="delivery-icon icon-icloud" aria-hidden="true">
+                      <svg width="18" height="18" viewBox="0 0 20 20" fill="none">
+                        <path d="M6 15.5h8.5a3.2 3.2 0 00.5-6.36A4.5 4.5 0 006.3 7.4 3.5 3.5 0 006 15.5z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" />
+                      </svg>
+                    </span>
+                    <span class="badge badge-blue" data-i18n="channels.icloudWinBadge"></span>
+                  </div>
+                  <h3 class="channel-title" data-i18n="channels.icloudWinTitle"></h3>
+                  <p class="channel-desc" data-i18n="channels.icloudWinText"></p>
+                </article>
+
+                <article class="channel-card">
+                  <div class="channel-head">
+                    <span class="delivery-icon icon-android" aria-hidden="true">
+                      <svg width="18" height="18" viewBox="0 0 20 20" fill="none">
+                        <rect x="5.5" y="2.5" width="9" height="15" rx="2" stroke="currentColor" stroke-width="1.5" />
+                        <path d="M10 6.5v5m0 0l-2-2m2 2l2-2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+                      </svg>
+                    </span>
+                    <span class="badge badge-neutral" data-i18n="channels.androidBadge"></span>
+                  </div>
+                  <h3 class="channel-title" data-i18n="channels.androidTitle"></h3>
+                  <p class="channel-desc" data-i18n="channels.androidText"></p>
+                </article>
+              </div>
             </section>
           </div>
         </section>
@@ -669,7 +755,7 @@
       <div class="shortcuts-list">
         <div class="shortcut-row">
           <span data-i18n="shortcuts.openVideo"></span>
-          <kbd class="kbd">⌘O</kbd>
+          <kbd class="kbd" data-kbd-mac="⌘O" data-kbd-win="Ctrl+O">⌘O</kbd>
         </div>
         <div class="shortcut-row">
           <span data-i18n="shortcuts.playPreview"></span>
@@ -677,27 +763,27 @@
         </div>
         <div class="shortcut-row">
           <span data-i18n="convert.button"></span>
-          <kbd class="kbd">⌘E</kbd>
+          <kbd class="kbd" data-kbd-mac="⌘E" data-kbd-win="Ctrl+E">⌘E</kbd>
         </div>
-        <div class="shortcut-row">
+        <div class="shortcut-row" data-macos-only="true">
           <span data-i18n="shortcuts.importPhotos"></span>
           <kbd class="kbd">⌘I</kbd>
         </div>
-        <div class="shortcut-row">
+        <div class="shortcut-row" data-macos-only="true">
           <span data-i18n="delivery.airdrop"></span>
           <kbd class="kbd">⌘⇧A</kbd>
         </div>
         <div class="shortcut-row">
           <span data-i18n="shortcuts.refreshDevices"></span>
-          <kbd class="kbd">⌘R</kbd>
+          <kbd class="kbd" data-kbd-mac="⌘R" data-kbd-win="Ctrl+R">⌘R</kbd>
         </div>
         <div class="shortcut-row">
           <span data-i18n="settings.title"></span>
-          <kbd class="kbd">⌘,</kbd>
+          <kbd class="kbd" data-kbd-mac="⌘," data-kbd-win="Ctrl+,">⌘,</kbd>
         </div>
         <div class="shortcut-row">
           <span data-i18n="shortcuts.toggle"></span>
-          <kbd class="kbd">⌘/</kbd>
+          <kbd class="kbd" data-kbd-mac="⌘/" data-kbd-win="Ctrl+/">⌘/</kbd>
         </div>
       </div>
     </div>
@@ -741,22 +827,22 @@
     </div>
   </div>
 
-  <!-- Wi-Fi QR Phone Transfer Modal -->
+  <!-- Wi-Fi QR Phone Transfer Modal (Two-way: Send & Upload) -->
   <div class="popover-backdrop" id="transfer-modal" hidden>
     <div class="shortcuts-popover transfer-sheet" role="dialog" aria-modal="true" data-i18n-aria-label="transfer.title">
       <div class="popover-header">
-        <h3 data-i18n="transfer.title"></h3>
+        <h3 id="transfer-title" data-i18n="transfer.title"></h3>
         <button class="icon-close-btn" id="btn-close-transfer" type="button" data-i18n-aria-label="transfer.close">✕</button>
       </div>
       <div class="transfer-body">
-        <p class="transfer-subtitle" data-i18n="transfer.subtitle"></p>
+        <p class="transfer-subtitle" id="transfer-subtitle" data-i18n="transfer.subtitle"></p>
         <div class="transfer-qr-frame" id="transfer-qr"></div>
         <div class="transfer-url-row">
           <code class="transfer-url mono" id="transfer-url">—</code>
           <button class="btn-secondary btn-sm" id="btn-copy-transfer-url" type="button" data-i18n="transfer.copyUrl"></button>
         </div>
         <div class="transfer-status" id="transfer-status"></div>
-        <p class="transfer-tips" data-i18n="transfer.tips"></p>
+        <p class="transfer-tips" id="transfer-tips" data-i18n="transfer.tips"></p>
       </div>
     </div>
   </div>

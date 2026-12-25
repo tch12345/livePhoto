@@ -63,13 +63,12 @@ pub fn build_android_motion_photo(
             "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\" x:xmptk=\"LivePhoto Studio\">",
             "<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">",
             "<rdf:Description rdf:about=\"\" ",
-            "xmlns:Camera=\"http://ns.google.com/photos/1.0/camera/\" ",
             "xmlns:GCamera=\"http://ns.google.com/photos/1.0/camera/\" ",
             "xmlns:Container=\"http://ns.google.com/photos/1.0/container/\" ",
             "xmlns:Item=\"http://ns.google.com/photos/1.0/container/item/\" ",
-            "Camera:MotionPhoto=\"1\" ",
-            "Camera:MotionPhotoVersion=\"1\" ",
-            "Camera:MotionPhotoPresentationTimestampUs=\"{pts_us}\" ",
+            "GCamera:MotionPhoto=\"1\" ",
+            "GCamera:MotionPhotoVersion=\"1\" ",
+            "GCamera:MotionPhotoPresentationTimestampUs=\"{pts_us}\" ",
             "GCamera:MicroVideo=\"1\" ",
             "GCamera:MicroVideoVersion=\"1\" ",
             "GCamera:MicroVideoOffset=\"{video_len}\" ",
@@ -175,7 +174,8 @@ pub fn verify_android_motion_photo(bytes: &[u8]) -> Result<MotionPhotoInfo, Moti
     let video_size = extract_xml_attr(&xmp, "GCamera:MicroVideoOffset")
         .and_then(|v| v.parse::<usize>().ok())
         .ok_or(MotionPhotoError::InvalidOffsets)?;
-    let presentation_timestamp_us = extract_xml_attr(&xmp, "Camera:MotionPhotoPresentationTimestampUs")
+    let presentation_timestamp_us = extract_xml_attr(&xmp, "GCamera:MotionPhotoPresentationTimestampUs")
+        .or_else(|| extract_xml_attr(&xmp, "Camera:MotionPhotoPresentationTimestampUs"))
         .and_then(|v| v.parse::<i64>().ok())
         .unwrap_or(-1);
 

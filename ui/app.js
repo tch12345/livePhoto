@@ -266,6 +266,14 @@
           success: true,
           channel: 'airdrop',
         };
+      case 'get_platform_info': {
+        const win = navigator.userAgent.includes('Windows');
+        return {
+          os: win ? 'windows' : 'macos',
+          has_adb: false,
+          icloud_photos_dir: win ? 'C:\\Users\\demo\\Pictures\\iCloud Photos\\Photos' : null,
+        };
+      }
       case 'start_phone_transfer':
         return {
           url: 'http://192.168.1.24:54321/demotoken/',
@@ -278,6 +286,26 @@
         return null;
       case 'get_phone_transfer_status':
         return { active: true, url: 'http://192.168.1.24:54321/demotoken/', downloads: 0 };
+      case 'start_phone_upload':
+        return {
+          url: 'http://192.168.1.24:54322/uploadtoken/',
+          host: '192.168.1.24',
+          port: 54322,
+          expires_in_sec: 600,
+          dest_dir: '/Users/demo/Library/Caches/com.livephotostudio.app/imports/demo',
+        };
+      case 'stop_phone_upload':
+        return null;
+      case 'get_phone_upload_status':
+        return {
+          active: true,
+          url: 'http://192.168.1.24:54322/uploadtoken/',
+          files: [],
+        };
+      case 'copy_to_icloud_photos':
+        return {
+          dest_dir: state.platform?.icloud_photos_dir || 'C:\\Users\\demo\\Pictures\\iCloud Photos\\Photos',
+        };
       case 'push_to_android':
         return { device_path: '/sdcard/DCIM/Camera/MVIMG_Demo.jpg', file_size_bytes: 1_850_000 };
       case 'export_android_motion_photo':
@@ -335,6 +363,7 @@
 
   const state = {
     view: 'studio',
+    platform: { os: 'macos', has_adb: false, icloud_photos_dir: null },
     metadata: null,
     readiness: null,
     startSec: 0,
@@ -353,7 +382,6 @@
     isClearingCache: false,
     devices: [],
     frameReqId: 0,
-    lastResult: null,
     iphoneVideos: [],
     isLoadingIphoneVideos: false,
     pullingVideoId: null,
@@ -362,8 +390,11 @@
     evalReqId: 0,
     autoAdjustSnapshot: null,
     autoAdjustChanges: [],
+    transferMode: null,
     transferInfo: null,
     transferDownloads: 0,
+    uploadFilesCount: 0,
+    transferHandledUpload: false,
     transferPollTimer: null,
   };
 
@@ -398,6 +429,7 @@
     studioEmpty: $('studio-empty'),
     studioDropzone: $('studio-dropzone'),
     btnEmptyOpen: $('btn-empty-open'),
+    btnEmptyUploadPhone: $('btn-empty-upload-phone'),
     btnEmptyIosToAndroid: $('btn-empty-ios-to-android'),
     studioWorkspace: $('studio-workspace'),
 
@@ -469,19 +501,26 @@
     wallpaperWarningText: $('wallpaper-warning-text'),
     btnFixWallpaper: $('btn-fix-wallpaper'),
     btnSendPhone: $('btn-send-phone'),
+    btnCopyIcloud: $('btn-copy-icloud'),
     btnPushAndroid: $('btn-push-android'),
     btnExportAndroid: $('btn-export-android'),
     btnImportPhotos: $('btn-import-photos'),
     btnAirdrop: $('btn-airdrop'),
     btnRevealFinder: $('btn-reveal-finder'),
+    revealFinderTitle: $('reveal-finder-title'),
+    revealFinderSub: $('reveal-finder-sub'),
 
     libraryEmpty: $('library-empty'),
     libraryList: $('library-list'),
     btnLibraryGotoStudio: $('btn-library-goto-studio'),
 
     deviceList: $('device-list'),
+    btnDevicesUploadPhone: $('btn-devices-upload-phone'),
     btnOpenPhotosApp: $('btn-open-photos-app'),
     btnOpenImageCapture: $('btn-open-image-capture'),
+    labelOpenImageCapture: $('label-open-image-capture'),
+    channelsTitle: $('channels-title'),
+    channelsHint: $('channels-hint'),
     btnLoadIphoneVideos: $('btn-load-iphone-videos'),
     btnLoadIphoneVideosLabel: $('btn-load-iphone-videos-label'),
     iphoneVideoList: $('iphone-video-list'),
@@ -509,10 +548,13 @@
     btnClearCache: $('btn-clear-cache'),
     transferModal: $('transfer-modal'),
     btnCloseTransfer: $('btn-close-transfer'),
+    transferTitle: $('transfer-title'),
+    transferSubtitle: $('transfer-subtitle'),
     transferQr: $('transfer-qr'),
     transferUrl: $('transfer-url'),
     btnCopyTransferUrl: $('btn-copy-transfer-url'),
     transferStatus: $('transfer-status'),
+    transferTips: $('transfer-tips'),
     btnCloseShortcuts: $('btn-close-shortcuts'),
     toastContainer: $('toast-container'),
   };
@@ -1482,24 +1524,135 @@
     }
   }
 
+  const isWindows = () => state.platform?.os === 'windows';
+  const hasIcloudDir = () => Boolean(isWindows() && state.platform?.icloud_photos_dir);
+
+  async function loadPlatformInfo() {
+    try {
+      const info = await invokeCommand('get_platform_info');
+      if (info && typeof info === 'object') {
+        state.platform = {
+          os: info.os === 'windows' ? 'windows' : 'macos',
+          has_adb: Boolean(info.has_adb),
+          icloud_photos_dir: info.icloud_photos_dir || null,
+        };
+      }
+    } catch (err) {
+      console.warn('get_platform_info failed:', err);
+    }
+    renderPlatformUI();
+    renderHistory();
+    renderSettings();
+  }
+
+  function renderPlatformUI() {
+    const win = isWindows();
+    document.body.classList.toggle('platform-windows', win);
+
+    document.querySelectorAll('[data-kbd-mac][data-kbd-win]').forEach((el) => {
+      el.textContent = win ? el.dataset.kbdWin : el.dataset.kbdMac;
+    });
+
+    document.querySelectorAll('[data-macos-only]').forEach((el) => {
+      el.hidden = win;
+    });
+
+    document.querySelectorAll('[data-windows-only]').forEach((el) => {
+      el.hidden = !win;
+    });
+
+    if (dom.btnCopyIcloud) {
+      dom.btnCopyIcloud.hidden = !hasIcloudDir();
+    }
+    if (dom.btnSendPhone) {
+      dom.btnSendPhone.classList.toggle('delivery-primary', win);
+    }
+    if (dom.btnImportPhotos) {
+      dom.btnImportPhotos.classList.toggle('delivery-primary', !win);
+    }
+    if (dom.revealFinderTitle) {
+      dom.revealFinderTitle.textContent = t(win ? 'delivery.explorer' : 'delivery.finder');
+    }
+    if (dom.revealFinderSub) {
+      dom.revealFinderSub.textContent = t(win ? 'delivery.explorerHint' : 'delivery.finderHint');
+    }
+    if (dom.labelOpenImageCapture) {
+      dom.labelOpenImageCapture.textContent = t(win ? 'devices.openExplorerDevices' : 'devices.openImageCapture');
+    }
+    if (dom.channelsTitle) {
+      dom.channelsTitle.textContent = t(win ? 'channels.titleWindows' : 'channels.title');
+    }
+    if (dom.channelsHint) {
+      dom.channelsHint.textContent = t(win ? 'channels.hintWindows' : 'channels.hint');
+    }
+  }
+
+  async function runCopyToIcloudPhotos(imagePath, videoPath) {
+    try {
+      const res = await invokeCommand('copy_to_icloud_photos', { imagePath, videoPath });
+      showToast(t('toast.copiedIcloud', { dir: res?.dest_dir || state.platform.icloud_photos_dir || '' }), 'success');
+    } catch (err) {
+      showToast(t('error.copyIcloud', { error: describeError(err) }), 'error');
+    }
+  }
+
   async function runRevealInFinder(path) {
     try {
       const outcome = await invokeCommand('reveal_in_finder', { path });
-      showToast(t('outcome.finder'), outcome.success ? 'info' : 'warn');
+      showToast(t(isWindows() ? 'outcome.explorer' : 'outcome.finder'), outcome.success ? 'info' : 'warn');
     } catch (err) {
-      showToast(t('error.finder', { error: describeError(err) }), 'error');
+      showToast(t(isWindows() ? 'error.explorer' : 'error.finder', { error: describeError(err) }), 'error');
     }
   }
 
   function renderTransferStatus() {
     if (!dom.transferStatus) return;
+    if (state.transferMode === 'upload') {
+      dom.transferStatus.textContent = state.uploadFilesCount > 0
+        ? t('upload.received', { count: state.uploadFilesCount })
+        : t('upload.waiting');
+      return;
+    }
     dom.transferStatus.textContent = state.transferDownloads > 0
       ? t('transfer.downloaded', { count: state.transferDownloads })
       : t('transfer.waiting');
   }
 
+  function renderTransferModal() {
+    const isUpload = state.transferMode === 'upload';
+    if (dom.transferTitle) {
+      dom.transferTitle.textContent = t(isUpload ? 'upload.title' : 'transfer.title');
+    }
+    if (dom.transferSubtitle) {
+      dom.transferSubtitle.textContent = t(isUpload ? 'upload.subtitle' : 'transfer.subtitle');
+    }
+    if (dom.transferTips) {
+      dom.transferTips.textContent = t(isUpload ? 'upload.tips' : 'transfer.tips');
+    }
+    renderTransferStatus();
+  }
+
+  async function stopActiveTransferServer() {
+    if (state.transferPollTimer) {
+      clearInterval(state.transferPollTimer);
+      state.transferPollTimer = null;
+    }
+    const prevMode = state.transferMode;
+    state.transferMode = null;
+    state.transferInfo = null;
+    state.transferHandledUpload = false;
+    try {
+      if (prevMode === 'upload') {
+        await invokeCommand('stop_phone_upload');
+      } else if (prevMode === 'send') {
+        await invokeCommand('stop_phone_transfer');
+      }
+    } catch (_) {}
+  }
+
   async function openPhoneTransfer(imagePath, videoPath, pvtPath, title, keyframeOffsetSec) {
     try {
+      await stopActiveTransferServer();
       const info = await invokeCommand('start_phone_transfer', {
         imagePath,
         videoPath,
@@ -1507,15 +1660,15 @@
         title: title || null,
         keyframeOffsetSec: Number.isFinite(keyframeOffsetSec) ? keyframeOffsetSec : null,
       });
+      state.transferMode = 'send';
       state.transferInfo = info;
       state.transferDownloads = 0;
       dom.transferUrl.textContent = info.url;
       dom.transferQr.innerHTML = globalThis.QrCode ? globalThis.QrCode.toSvg(info.url) : '';
-      renderTransferStatus();
+      renderTransferModal();
       dom.transferModal.hidden = false;
-      if (state.transferPollTimer) clearInterval(state.transferPollTimer);
       state.transferPollTimer = setInterval(async () => {
-        if (dom.transferModal.hidden) return;
+        if (dom.transferModal.hidden || state.transferMode !== 'send') return;
         try {
           const status = await invokeCommand('get_phone_transfer_status');
           if (status) {
@@ -1529,16 +1682,47 @@
     }
   }
 
-  async function closePhoneTransfer() {
-    if (state.transferPollTimer) {
-      clearInterval(state.transferPollTimer);
-      state.transferPollTimer = null;
-    }
-    dom.transferModal.hidden = true;
-    state.transferInfo = null;
+  async function openPhoneUpload() {
     try {
-      await invokeCommand('stop_phone_transfer');
-    } catch (_) {}
+      await stopActiveTransferServer();
+      const info = await invokeCommand('start_phone_upload');
+      state.transferMode = 'upload';
+      state.transferInfo = info;
+      state.uploadFilesCount = 0;
+      state.transferHandledUpload = false;
+      dom.transferUrl.textContent = info.url;
+      dom.transferQr.innerHTML = globalThis.QrCode ? globalThis.QrCode.toSvg(info.url) : '';
+      renderTransferModal();
+      dom.transferModal.hidden = false;
+      state.transferPollTimer = setInterval(async () => {
+        if (dom.transferModal.hidden || state.transferMode !== 'upload' || state.transferHandledUpload) return;
+        try {
+          const status = await invokeCommand('get_phone_upload_status');
+          if (!status || !Array.isArray(status.files)) return;
+          state.uploadFilesCount = status.files.length;
+          renderTransferStatus();
+          const video = status.files.find((f) => f.kind === 'video');
+          if (!video || !video.path) return;
+          const image = status.files.find((f) => f.kind === 'image');
+          state.transferHandledUpload = true;
+          await closePhoneTransfer();
+          switchView('studio');
+          await loadVideoPath(video.path);
+          if (image) {
+            showToast(t('upload.toastPairReceived', { name: video.name || '' }), 'success');
+          } else {
+            showToast(t('upload.toastVideoReceived', { name: video.name || '' }), 'success');
+          }
+        } catch (_) {}
+      }, 1200);
+    } catch (err) {
+      showToast(t('error.upload', { error: describeError(err) }), 'error');
+    }
+  }
+
+  async function closePhoneTransfer() {
+    dom.transferModal.hidden = true;
+    await stopActiveTransferServer();
   }
 
   async function runPushToAndroid(imagePath, videoPath, keyframeOffsetSec) {
@@ -1648,9 +1832,32 @@
       return;
     }
 
+    const win = isWindows();
+    const showIcloud = hasIcloudDir();
     dom.libraryList.innerHTML = filtered.map((rec) => {
       const isPassthrough = rec.mode === 'passthrough';
       const disabledAttr = rec.files_missing ? 'disabled' : '';
+      const actions = [
+        `<button class="btn-secondary" data-action="edit" data-id="${escapeHtml(rec.id)}" type="button" ${rec.source_missing ? `disabled title="${escapeHtml(t('library.sourceMissing'))}"` : ''}>${t('library.openInStudio')}</button>`,
+      ];
+      if (win) {
+        actions.push(`<button class="btn-secondary btn-history-primary" data-action="phone" data-id="${escapeHtml(rec.id)}" type="button" ${disabledAttr}>${t('library.sendPhone')}</button>`);
+        if (showIcloud) {
+          actions.push(`<button class="btn-secondary" data-action="icloud" data-id="${escapeHtml(rec.id)}" type="button" ${disabledAttr}>${t('library.icloud')}</button>`);
+        }
+        actions.push(`<button class="btn-secondary" data-action="android" data-id="${escapeHtml(rec.id)}" type="button" ${disabledAttr}>${t('library.pushAndroid')}</button>`);
+        actions.push(`<button class="btn-secondary" data-action="export-android" data-id="${escapeHtml(rec.id)}" type="button" ${disabledAttr}>${t('library.exportAndroid')}</button>`);
+        actions.push(`<button class="btn-secondary" data-action="finder" data-id="${escapeHtml(rec.id)}" type="button" ${disabledAttr}>${t('library.explorer')}</button>`);
+      } else {
+        actions.push(`<button class="btn-secondary btn-history-primary" data-action="photos" data-id="${escapeHtml(rec.id)}" type="button" ${disabledAttr}>${t('library.import')}</button>`);
+        actions.push(`<button class="btn-secondary" data-action="airdrop" data-id="${escapeHtml(rec.id)}" type="button" ${disabledAttr}>AirDrop</button>`);
+        actions.push(`<button class="btn-secondary" data-action="phone" data-id="${escapeHtml(rec.id)}" type="button" ${disabledAttr}>${t('library.sendPhone')}</button>`);
+        actions.push(`<button class="btn-secondary" data-action="android" data-id="${escapeHtml(rec.id)}" type="button" ${disabledAttr}>${t('library.pushAndroid')}</button>`);
+        actions.push(`<button class="btn-secondary" data-action="export-android" data-id="${escapeHtml(rec.id)}" type="button" ${disabledAttr}>${t('library.exportAndroid')}</button>`);
+        actions.push(`<button class="btn-secondary" data-action="finder" data-id="${escapeHtml(rec.id)}" type="button" ${disabledAttr}>${t('library.finder')}</button>`);
+      }
+      actions.push(`<button class="btn-ghost btn-danger-ghost" data-action="delete" data-id="${escapeHtml(rec.id)}" type="button">${t('library.delete')}</button>`);
+
       return `
         <article class="history-card" data-id="${escapeHtml(rec.id)}">
           <div class="history-card-top">
@@ -1670,14 +1877,7 @@
           </div>
 
           <div class="history-actions">
-            <button class="btn-secondary" data-action="edit" data-id="${escapeHtml(rec.id)}" type="button" ${rec.source_missing ? `disabled title="${escapeHtml(t('library.sourceMissing'))}"` : ''}>${t('library.openInStudio')}</button>
-            <button class="btn-secondary" data-action="phone" data-id="${escapeHtml(rec.id)}" type="button" ${disabledAttr}>${t('library.sendPhone')}</button>
-            <button class="btn-secondary" data-action="android" data-id="${escapeHtml(rec.id)}" type="button" ${disabledAttr}>${t('library.pushAndroid')}</button>
-            <button class="btn-secondary" data-action="export-android" data-id="${escapeHtml(rec.id)}" type="button" ${disabledAttr}>${t('library.exportAndroid')}</button>
-            <button class="btn-secondary" data-action="photos" data-id="${escapeHtml(rec.id)}" type="button" ${disabledAttr}>${t('library.import')}</button>
-            <button class="btn-secondary" data-action="airdrop" data-id="${escapeHtml(rec.id)}" type="button" ${disabledAttr}>AirDrop</button>
-            <button class="btn-secondary" data-action="finder" data-id="${escapeHtml(rec.id)}" type="button" ${disabledAttr}>${t('library.finder')}</button>
-            <button class="btn-ghost btn-danger-ghost" data-action="delete" data-id="${escapeHtml(rec.id)}" type="button">${t('library.delete')}</button>
+            ${actions.join('\n            ')}
           </div>
         </article>
       `;
@@ -1696,6 +1896,8 @@
       await loadVideoPath(rec.source_path);
     } else if (action === 'phone') {
       await openPhoneTransfer(rec.image_path, rec.video_path, rec.pvt_path, rec.source_name, -1);
+    } else if (action === 'icloud') {
+      await runCopyToIcloudPhotos(rec.image_path, rec.video_path);
     } else if (action === 'android') {
       await runPushToAndroid(rec.image_path, rec.video_path, -1);
     } else if (action === 'export-android') {
@@ -1985,7 +2187,7 @@
   function renderSettings() {
     const { settings, cache } = state;
     const size = (bytes) => (cache ? (bytes ? formatBytes(bytes) : '0 B') : '—');
-    dom.btnOpenExport.textContent = t(navigator.userAgent.includes('Windows') ? 'settings.openExplorer' : 'settings.openFinder');
+    dom.btnOpenExport.textContent = t(isWindows() ? 'settings.openExplorer' : 'settings.openFinder');
     dom.settingsExportPath.textContent = settings ? settings.export_dir || settings.default_export_dir : '—';
     dom.btnOpenExport.disabled = !settings;
     dom.btnResetExport.hidden = !settings?.export_dir;
@@ -2074,16 +2276,16 @@
         if (state.metadata) {
           convertCurrentVideo();
         } else {
-          showToast(t('toast.needVideo'), 'info');
+          showToast(t('toast.needVideo', { shortcut: isWindows() ? 'Ctrl+O' : '⌘O' }), 'info');
         }
-      } else if (key === 'i' && !e.shiftKey) {
+      } else if (key === 'i' && !e.shiftKey && !isWindows()) {
         e.preventDefault();
         if (state.lastResult) {
           runImportToPhotos(state.lastResult.image_path, state.lastResult.video_path, state.lastResult.asset_id);
         } else {
           showToast(t('toast.needLivePhotoImport'), 'info');
         }
-      } else if (key === 'a' && e.shiftKey) {
+      } else if (key === 'a' && e.shiftKey && !isWindows()) {
         e.preventDefault();
         if (state.lastResult) {
           runAirDrop(state.lastResult.image_path, state.lastResult.video_path, state.lastResult.pvt_path);
@@ -2119,6 +2321,10 @@
     dom.btnEmptyOpen.addEventListener('click', (e) => {
       e.stopPropagation();
       openVideoDialog();
+    });
+    dom.btnEmptyUploadPhone.addEventListener('click', (e) => {
+      e.stopPropagation();
+      openPhoneUpload();
     });
     dom.btnEmptyIosToAndroid.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -2161,6 +2367,11 @@
         state.metadata?.file_name,
         state.lastResult.keyframe_offset_sec,
       );
+    });
+
+    dom.btnCopyIcloud.addEventListener('click', () => {
+      if (!state.lastResult) return;
+      runCopyToIcloudPhotos(state.lastResult.image_path, state.lastResult.video_path);
     });
 
     dom.btnPushAndroid.addEventListener('click', () => {
@@ -2215,6 +2426,8 @@
 
     dom.libraryList.addEventListener('click', handleHistoryAction);
     dom.btnLibraryGotoStudio.addEventListener('click', () => switchView('studio'));
+
+    dom.btnDevicesUploadPhone.addEventListener('click', openPhoneUpload);
 
     dom.btnOpenPhotosApp.addEventListener('click', async () => {
       try {
@@ -2334,6 +2547,7 @@
   function renderAll() {
     dom.languageSelect.value = I18n.language;
     dom.viewTitle.textContent = t(`view.${state.view}`);
+    renderPlatformUI();
     updateLockScreenClock();
     renderSourceSpecs();
     renderReadiness();
@@ -2346,7 +2560,7 @@
     renderIphoneVideos();
     renderPermissionGate();
     renderSettings();
-    renderTransferStatus();
+    renderTransferModal();
   }
 
   function init() {
@@ -2357,10 +2571,12 @@
     setupAdjustInteractions();
     setupDragAndDrop();
     setupKeyboardShortcuts();
+    renderPlatformUI();
     updateLockScreenClock();
     setInterval(updateLockScreenClock, 30_000);
 
     updateTitleBarActions();
+    loadPlatformInfo();
     loadHistory();
     renderDevices();
     renderIphoneVideos();

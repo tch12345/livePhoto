@@ -1,10 +1,10 @@
-use std::fs;
+use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::net::{IpAddr, TcpListener, TcpStream, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -16,6 +16,9 @@ use crate::error::CommandError;
 
 const SESSION_TTL_SECS: u64 = 600;
 const MAX_CONCURRENT_REQUESTS: usize = 16;
+const MAX_UPLOAD_HEADER_BYTES: usize = 16 * 1024;
+const MAX_UPLOAD_BODY_BYTES: u64 = 2 * 1024 * 1024 * 1024; // 2 GiB
+const UPLOAD_CHUNK_BYTES: usize = 64 * 1024;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct PhoneTransferInfo {
@@ -43,6 +46,42 @@ pub struct AndroidPushResult {
 pub struct AndroidMotionExport {
     pub output_path: String,
     pub file_size_bytes: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PhoneUploadInfo {
+    pub url: String,
+    pub host: String,
+    pub port: u16,
+    pub expires_in_sec: u64,
+    pub dest_dir: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct UploadedFileItem {
+    pub name: String,
+    pub path: String,
+    pub size_bytes: u64,
+    pub kind: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PhoneUploadStatus {
+    pub active: bool,
+    pub url: String,
+    pub files: Vec<UploadedFileItem>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PlatformInfo {
+    pub os: String,
+    pub has_adb: bool,
+    pub icloud_photos_dir: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct IcloudCopyResult {
+    pub dest_dir: String,
 }
 
 struct SharedPayload {
@@ -411,23 +450,132 @@ fn render_mobile_page(payload: &SharedPayload) -> String {
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>{title} — LivePhoto Studio</title>
 <style>
-  :root {{ color-scheme: light dark; }}
+  :root {{
+    color-scheme: light dark;
+    --bg: #f3f5f9;
+    --card: #ffffff;
+    --border: rgba(15, 23, 42, 0.08);
+    --text: #0f172a;
+    --muted: #526071;
+    --preview-bg: #e7ecf3;
+    --sec-bg: #eef2f7;
+    --sec-text: #0f172a;
+    --tip-bg: #f6f8fb;
+    --blue: #007aff;
+    --green: #28b446;
+    --green-text: #ffffff;
+    --shadow: 0 12px 32px rgba(15, 23, 42, 0.08);
+  }}
+  @media (prefers-color-scheme: dark) {{
+    :root {{
+      --bg: #0c0e12;
+      --card: #171b22;
+      --border: rgba(255, 255, 255, 0.08);
+      --text: #f5f7fa;
+      --muted: #98a2b3;
+      --preview-bg: #090b0f;
+      --sec-bg: #242a35;
+      --sec-text: #f5f7fa;
+      --tip-bg: #1e232d;
+      --blue: #0a84ff;
+      --green: #30d158;
+      --green-text: #06170b;
+      --shadow: 0 16px 38px rgba(0, 0, 0, 0.45);
+    }}
+  }}
   * {{ box-sizing: border-box; }}
-  body {{ margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-         background: #0f1115; color: #f5f7fa; padding: 20px 16px 36px; }}
-  .card {{ max-width: 440px; margin: 0 auto; background: #191d24; border-radius: 20px;
-           padding: 20px; box-shadow: 0 12px 32px rgba(0,0,0,0.35); }}
-  h1 {{ font-size: 18px; margin: 0 0 4px; word-break: break-word; }}
-  .sub {{ font-size: 13px; color: #9aa4b2; margin: 0 0 16px; }}
-  .preview {{ width: 100%; max-height: 360px; object-fit: contain; border-radius: 14px;
-              background: #0a0c10; display: block; margin-bottom: 16px; }}
-  .btn {{ display: block; width: 100%; text-align: center; text-decoration: none;
-          padding: 13px 16px; border-radius: 12px; font-weight: 600; font-size: 15px;
-          margin-bottom: 10px; }}
-  .primary {{ background: #0a84ff; color: #fff; }}
-  .secondary {{ background: #262c36; color: #f5f7fa; }}
+  body {{
+    margin: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    padding: 20px 16px 40px;
+    -webkit-font-smoothing: antialiased;
+  }}
+  .card {{
+    max-width: 460px;
+    margin: 0 auto;
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 22px;
+    padding: 20px;
+    box-shadow: var(--shadow);
+  }}
+  h1 {{ font-size: 19px; line-height: 1.3; margin: 0 0 4px; word-break: break-word; }}
+  .sub {{ font-size: 13px; color: var(--muted); margin: 0 0 16px; }}
+  .preview {{
+    width: 100%;
+    max-height: 360px;
+    object-fit: contain;
+    border-radius: 14px;
+    background: var(--preview-bg);
+    display: block;
+    margin-bottom: 16px;
+  }}
+  .actions {{ display: flex; flex-direction: column; gap: 10px; }}
+  .section {{ display: flex; flex-direction: column; gap: 10px; }}
+  .btn {{
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+    min-height: 48px;
+    text-align: center;
+    text-decoration: none;
+    padding: 12px 16px;
+    border-radius: 13px;
+    font-weight: 600;
+    font-size: 15px;
+    line-height: 1.3;
+    transition: opacity 0.15s ease, transform 0.12s ease;
+  }}
+  .btn:active {{ transform: scale(0.985); opacity: 0.9; }}
+  .btn-ios {{ background: var(--blue); color: #ffffff; }}
+  .btn-android {{ background: var(--green); color: var(--green-text); }}
+  .btn-sec {{ background: var(--sec-bg); color: var(--sec-text); font-size: 14px; }}
   .row {{ display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }}
-  .note {{ font-size: 12px; line-height: 1.5; color: #9aa4b2; margin-top: 12px; }}
+  .tip {{
+    background: var(--tip-bg);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 12px 14px;
+    font-size: 13px;
+    line-height: 1.55;
+    color: var(--muted);
+  }}
+  .tip b {{ color: var(--text); }}
+  .tip ol {{ margin: 6px 0 0; padding-left: 18px; }}
+  .tip li {{ margin-bottom: 4px; }}
+  .platform-ios .section-ios {{ order: 1; }}
+  .platform-ios .tip-ios {{ order: 2; }}
+  .platform-ios .section-android {{ order: 3; }}
+  .platform-ios .tip-android {{ display: none; }}
+  .platform-ios .btn-android {{ background: var(--sec-bg); color: var(--sec-text); font-weight: 500; }}
+  .platform-android .section-android {{ order: 1; }}
+  .platform-android .tip-android {{ order: 2; }}
+  .platform-android .section-ios {{ order: 3; }}
+  .platform-android .tip-ios {{ display: none; }}
+  .platform-android .btn-ios {{ background: var(--sec-bg); color: var(--sec-text); font-weight: 500; }}
+  details.advanced {{
+    margin-top: 14px;
+    border-top: 1px solid var(--border);
+    padding-top: 12px;
+  }}
+  details.advanced summary {{
+    cursor: pointer;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--muted);
+    list-style: none;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }}
+  details.advanced summary::-webkit-details-marker {{ display: none; }}
+  details.advanced summary::after {{ content: "+"; font-size: 16px; }}
+  details.advanced[open] summary::after {{ content: "−"; }}
+  .adv-body {{ margin-top: 10px; display: flex; flex-direction: column; gap: 10px; }}
+  .adv-note {{ font-size: 12px; line-height: 1.5; color: var(--muted); margin: 0; }}
 </style>
 </head>
 <body>
@@ -435,23 +583,717 @@ fn render_mobile_page(payload: &SharedPayload) -> String {
     <h1>{title}</h1>
     <p class="sub">LivePhoto Studio · Wi-Fi Direct Transfer / 局域网无损直传</p>
     <img class="preview" src="photo?preview=1" alt="{title}">
-    <a class="btn primary" href="{app_link}">iPhone: Open in LivePhoto Receiver / iPhone 接收端存入相册</a>
-    <a class="btn primary" style="background:#30d158;color:#08160c" href="android.jpg">Android: Save Motion Photo (.jpg) / 安卓直接保存动态照片</a>
-    <div class="row">
-      <a class="btn secondary" href="photo">Cover Photo / 封面图</a>
-      <a class="btn secondary" href="video">Video (.mov) / 视频</a>
+
+    <div class="actions">
+      <div class="section section-ios">
+        <a class="btn btn-ios" href="video">Save Live Video (.mov) / 保存高清实况视频</a>
+        <div class="row">
+          <a class="btn btn-sec" href="photo">Save Cover Photo / 保存封面图</a>
+          <a class="btn btn-sec" href="livephoto.zip">Download .pvt.zip / 下载实况包</a>
+        </div>
+      </div>
+
+      <div class="section section-android">
+        <a class="btn btn-android" href="android.jpg">Save Motion Photo (.jpg) to Gallery / 安卓直接保存动态照片</a>
+      </div>
+
+      <div class="tip tip-ios">
+        <b>iPhone / iPad Quick Steps · iPhone 保存步骤</b>
+        <ol>
+          <li>Tap <b>Save Live Video (.mov)</b> above → tap <b>Download</b>, then open Downloads in Safari and choose <b>Save Video</b> (or download <b>.pvt.zip</b> to keep the full bundle in Files).<br>
+          点击上方 <b>保存高清实况视频</b> → 选择「下载」，在 Safari 下载列表中点分享并「存储视频」（或下载 <b>.pvt.zip</b> 实况包保存到「文件」）。</li>
+          <li>For 1-click native Live Photo import without a Mac, see the optional companion app under <b>Advanced</b> below.<br>
+          如需无 Mac 一键原生写入相册实况，请展开下方「高级选项」中的可选接收端 App。</li>
+        </ol>
+      </div>
+
+      <div class="tip tip-android">
+        <b>Android · 安卓保存说明</b><br>
+        Tap the green button to save a standard XMP Motion Photo directly to your gallery (no app required).<br>
+        点击绿色按钮即可直接下载标准动态照片（无需装 App，相册直接播放）。
+      </div>
     </div>
-    <a class="btn secondary" href="livephoto.zip">Live Photo Bundle (.pvt.zip) / 实况包</a>
-    <p class="note">
-      <b>Android:</b> Tap the green button to save a standard XMP Motion Photo directly to your gallery (no app required).<br>
-      <b>iPhone:</b> Use the LivePhoto Receiver companion app (PhotoKit) to save losslessly with full Lock Screen metadata.<br><br>
-      <b>安卓：</b>点绿色按钮即可直接下载标准动态照片（无需装 App，相册直接播放）。<br>
-      <b>iPhone：</b>点蓝色按钮用接收端 App 原样写入相册以保留锁屏动态元数据。
-    </p>
+
+    <details class="advanced">
+      <summary>Optional: Open in LivePhoto Receiver Companion App (requires Xcode install) / 可选：接收端 App（需 Xcode 安装）</summary>
+      <div class="adv-body">
+        <p class="adv-note">
+          Only use this if you have compiled and installed the optional LivePhoto Receiver iOS companion app via Xcode. Without it installed, Safari will report an invalid address.<br>
+          仅在您已通过 Xcode 安装可选的 LivePhoto Receiver 接收端 App 时点击；未安装时 Safari 会提示地址无效。
+        </p>
+        <a class="btn btn-sec" href="{app_link}">Open in LivePhoto Receiver / 用接收端 App 打开</a>
+      </div>
+    </details>
   </main>
+  <script>
+    (function () {{
+      const isIOS = /iPhone|iPad|iPod/i.test(navigator.userAgent);
+      const isAndroid = /Android/i.test(navigator.userAgent);
+      if (isIOS) {{
+        document.body.classList.add('platform-ios');
+      }} else if (isAndroid) {{
+        document.body.classList.add('platform-android');
+      }}
+    }})();
+  </script>
 </body>
 </html>"#
     )
+}
+
+struct SharedUpload {
+    token: String,
+    dest_dir: PathBuf,
+    files: Arc<Mutex<Vec<UploadedFileItem>>>,
+}
+
+/// Active local-network HTTP server receiving videos or Live Photo halves from a phone.
+pub struct UploadSession {
+    stop: Arc<AtomicBool>,
+    active: Arc<AtomicBool>,
+    files: Arc<Mutex<Vec<UploadedFileItem>>>,
+    url: String,
+}
+
+impl UploadSession {
+    pub fn stop(&self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+
+    pub fn status(&self) -> PhoneUploadStatus {
+        let files = self
+            .files
+            .lock()
+            .map(|guard| guard.clone())
+            .unwrap_or_default();
+        PhoneUploadStatus {
+            active: self.active.load(Ordering::Relaxed),
+            url: self.url.clone(),
+            files,
+        }
+    }
+}
+
+impl Drop for UploadSession {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// Starts a temporary LAN HTTP server on a random port accepting uploads from phones on the same Wi-Fi.
+pub fn start_upload(dest_dir: PathBuf) -> Result<(UploadSession, PhoneUploadInfo), CommandError> {
+    let host = detect_lan_ipv4()
+        .ok_or_else(|| CommandError::new("transfer_no_network", "No local Wi-Fi/LAN IPv4 address"))?;
+    start_upload_on_host(&host, dest_dir)
+}
+
+fn start_upload_on_host(
+    host: &str,
+    dest_dir: PathBuf,
+) -> Result<(UploadSession, PhoneUploadInfo), CommandError> {
+    fs::create_dir_all(&dest_dir).map_err(CommandError::storage)?;
+
+    let bind_addr = if host == "127.0.0.1" { "127.0.0.1:0" } else { "0.0.0.0:0" };
+    let listener = TcpListener::bind(bind_addr)
+        .map_err(|e| CommandError::new("transfer_failed", e.to_string()))?;
+    listener
+        .set_nonblocking(true)
+        .map_err(|e| CommandError::new("transfer_failed", e.to_string()))?;
+    let port = listener
+        .local_addr()
+        .map_err(|e| CommandError::new("transfer_failed", e.to_string()))?
+        .port();
+
+    let token = Uuid::new_v4().simple().to_string();
+    let url = format!("http://{host}:{port}/{token}/");
+    let files = Arc::new(Mutex::new(Vec::new()));
+    let payload = Arc::new(SharedUpload {
+        token,
+        dest_dir: dest_dir.clone(),
+        files: Arc::clone(&files),
+    });
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let active = Arc::new(AtomicBool::new(true));
+    let in_flight = Arc::new(AtomicUsize::new(0));
+
+    let stop_bg = Arc::clone(&stop);
+    let active_bg = Arc::clone(&active);
+
+    thread::spawn(move || {
+        let started = Instant::now();
+        while !stop_bg.load(Ordering::Relaxed)
+            && started.elapsed() < Duration::from_secs(SESSION_TTL_SECS)
+        {
+            match listener.accept() {
+                Ok((stream, _)) => {
+                    if in_flight.load(Ordering::Relaxed) >= MAX_CONCURRENT_REQUESTS {
+                        drop(stream);
+                        continue;
+                    }
+                    let payload = Arc::clone(&payload);
+                    let in_flight = Arc::clone(&in_flight);
+                    in_flight.fetch_add(1, Ordering::Relaxed);
+                    thread::spawn(move || {
+                        let _ = handle_upload_connection(stream, &payload);
+                        in_flight.fetch_sub(1, Ordering::Relaxed);
+                    });
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(80));
+                }
+                Err(_) => break,
+            }
+        }
+        active_bg.store(false, Ordering::Relaxed);
+    });
+
+    let info = PhoneUploadInfo {
+        url: url.clone(),
+        host: host.to_string(),
+        port,
+        expires_in_sec: SESSION_TTL_SECS,
+        dest_dir: dest_dir.to_string_lossy().into_owned(),
+    };
+    let session = UploadSession {
+        stop,
+        active,
+        files,
+        url,
+    };
+    Ok((session, info))
+}
+
+fn handle_upload_connection(
+    mut stream: TcpStream,
+    payload: &SharedUpload,
+) -> std::io::Result<()> {
+    stream.set_read_timeout(Some(Duration::from_secs(60)))?;
+    stream.set_write_timeout(Some(Duration::from_secs(30)))?;
+
+    let mut header_buf = Vec::with_capacity(4096);
+    let mut tmp = [0u8; 4096];
+    let header_end = loop {
+        if let Some(pos) = header_buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            break pos;
+        }
+        if header_buf.len() >= MAX_UPLOAD_HEADER_BYTES {
+            return write_response(
+                &mut stream,
+                "431 Request Header Fields Too Large",
+                "text/plain",
+                None,
+                b"Headers Too Large",
+                false,
+            );
+        }
+        let n = stream.read(&mut tmp)?;
+        if n == 0 {
+            return Ok(());
+        }
+        header_buf.extend_from_slice(&tmp[..n]);
+    };
+
+    let header_text = String::from_utf8_lossy(&header_buf[..header_end]);
+    let mut lines = header_text.split("\r\n");
+    let req_line = lines.next().unwrap_or_default();
+    let mut parts = req_line.split_whitespace();
+    let method = parts.next().unwrap_or("");
+    let raw_target = parts.next().unwrap_or("");
+    let (path, _) = raw_target.split_once('?').unwrap_or((raw_target, ""));
+
+    let prefix = format!("/{}", payload.token);
+    let Some(rest) = path.strip_prefix(&prefix) else {
+        return write_response(
+            &mut stream,
+            "404 Not Found",
+            "text/plain",
+            None,
+            b"Not Found",
+            method == "HEAD",
+        );
+    };
+
+    match (rest, method) {
+        ("", "GET" | "HEAD") => {
+            let loc = format!("/{}/", payload.token);
+            let header = format!(
+                "HTTP/1.1 302 Found\r\nLocation: {loc}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+            stream.write_all(header.as_bytes())?;
+            stream.flush()
+        }
+        ("/", "GET" | "HEAD") => {
+            let html = render_upload_page();
+            write_response(
+                &mut stream,
+                "200 OK",
+                "text/html; charset=utf-8",
+                None,
+                html.as_bytes(),
+                method == "HEAD",
+            )
+        }
+        ("/upload", "POST") => {
+            let mut content_length: Option<u64> = None;
+            let mut raw_filename: Option<String> = None;
+            let mut expect_continue = false;
+            for line in lines {
+                let Some((k, v)) = line.split_once(':') else { continue };
+                let key = k.trim();
+                let val = v.trim();
+                if key.eq_ignore_ascii_case("content-length") {
+                    content_length = val.parse::<u64>().ok();
+                } else if key.eq_ignore_ascii_case("x-filename") {
+                    raw_filename = Some(val.to_string());
+                } else if key.eq_ignore_ascii_case("expect")
+                    && val.eq_ignore_ascii_case("100-continue")
+                {
+                    expect_continue = true;
+                }
+            }
+
+            let Some(total_len) = content_length else {
+                return write_response(
+                    &mut stream,
+                    "411 Length Required",
+                    "application/json; charset=utf-8",
+                    None,
+                    br#"{"error":"content_length_required"}"#,
+                    false,
+                );
+            };
+            if total_len == 0 {
+                return write_response(
+                    &mut stream,
+                    "400 Bad Request",
+                    "application/json; charset=utf-8",
+                    None,
+                    br#"{"error":"empty_upload"}"#,
+                    false,
+                );
+            }
+            if total_len > MAX_UPLOAD_BODY_BYTES {
+                return write_response(
+                    &mut stream,
+                    "413 Payload Too Large",
+                    "application/json; charset=utf-8",
+                    None,
+                    br#"{"error":"file_too_large"}"#,
+                    false,
+                );
+            }
+
+            if expect_continue {
+                stream.write_all(b"HTTP/1.1 100 Continue\r\n\r\n")?;
+                stream.flush()?;
+            }
+
+            let safe_name = sanitize_upload_filename(raw_filename.as_deref().unwrap_or("upload.bin"));
+            let initial_body = &header_buf[header_end + 4..];
+            let part_path = payload
+                .dest_dir
+                .join(format!(".uploading-{}.part", Uuid::new_v4()));
+
+            let stream_result = stream_upload_to_file(&mut stream, initial_body, total_len, &part_path);
+            if let Err(err) = stream_result {
+                let _ = fs::remove_file(&part_path);
+                if err.kind() == std::io::ErrorKind::UnexpectedEof {
+                    return write_response(
+                        &mut stream,
+                        "400 Bad Request",
+                        "application/json; charset=utf-8",
+                        None,
+                        br#"{"error":"incomplete_upload"}"#,
+                        false,
+                    );
+                }
+                return Err(err);
+            }
+
+            let item = {
+                let mut guard = payload
+                    .files
+                    .lock()
+                    .map_err(|_| std::io::Error::other("upload state lock poisoned"))?;
+                let (final_name, final_path) = next_collision_safe_path(&payload.dest_dir, &safe_name);
+                if let Err(err) = fs::rename(&part_path, &final_path) {
+                    let _ = fs::remove_file(&part_path);
+                    return Err(err);
+                }
+                let kind = classify_upload_kind(&final_name).to_string();
+                let item = UploadedFileItem {
+                    name: final_name,
+                    path: final_path.to_string_lossy().into_owned(),
+                    size_bytes: total_len,
+                    kind,
+                };
+                guard.push(item.clone());
+                item
+            };
+
+            let body = serde_json::to_vec(&item).unwrap_or_default();
+            write_response(
+                &mut stream,
+                "200 OK",
+                "application/json; charset=utf-8",
+                None,
+                &body,
+                false,
+            )
+        }
+        ("" | "/" | "/upload", _) => write_response(
+            &mut stream,
+            "405 Method Not Allowed",
+            "text/plain",
+            None,
+            b"Method Not Allowed",
+            method == "HEAD",
+        ),
+        _ => write_response(
+            &mut stream,
+            "404 Not Found",
+            "text/plain",
+            None,
+            b"Not Found",
+            method == "HEAD",
+        ),
+    }
+}
+
+fn stream_upload_to_file(
+    stream: &mut TcpStream,
+    initial_body: &[u8],
+    total_len: u64,
+    part_path: &Path,
+) -> std::io::Result<()> {
+    let mut file = File::create(part_path)?;
+    let mut remaining = total_len;
+
+    if !initial_body.is_empty() && remaining > 0 {
+        let take = remaining.min(initial_body.len() as u64) as usize;
+        file.write_all(&initial_body[..take])?;
+        remaining -= take as u64;
+    }
+
+    let mut chunk = vec![0u8; UPLOAD_CHUNK_BYTES];
+    while remaining > 0 {
+        let to_read = remaining.min(chunk.len() as u64) as usize;
+        let n = stream.read(&mut chunk[..to_read])?;
+        if n == 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                "client closed connection before upload completed",
+            ));
+        }
+        file.write_all(&chunk[..n])?;
+        remaining -= n as u64;
+    }
+
+    file.flush()
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn url_decode_component(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2])) {
+                out.push((hi << 4) | lo);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn sanitize_upload_filename(raw: &str) -> String {
+    let decoded = url_decode_component(raw);
+    let basename = decoded.rsplit(['/', '\\']).next().unwrap_or("");
+    let cleaned: String = basename
+        .chars()
+        .filter(|c| !c.is_control())
+        .map(|c| {
+            if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let trimmed = cleaned.trim().trim_matches('.');
+    if trimmed.is_empty() {
+        return "upload.bin".to_string();
+    }
+    if trimmed.chars().count() <= 120 {
+        return trimmed.to_string();
+    }
+    let path = Path::new(trimmed);
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or(trimmed);
+    if !ext.is_empty() && ext.chars().count() <= 16 {
+        let keep = 120usize.saturating_sub(ext.chars().count() + 1).max(1);
+        let short_stem: String = stem.chars().take(keep).collect();
+        format!("{short_stem}.{ext}")
+    } else {
+        trimmed.chars().take(120).collect()
+    }
+}
+
+fn next_collision_safe_path(dir: &Path, filename: &str) -> (String, PathBuf) {
+    let candidate = dir.join(filename);
+    if !candidate.exists() {
+        return (filename.to_string(), candidate);
+    }
+    let path = Path::new(filename);
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(filename);
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .filter(|e| !e.is_empty());
+
+    let mut suffix = 2u32;
+    loop {
+        let name = match ext {
+            Some(e) => format!("{stem}_{suffix}.{e}"),
+            None => format!("{stem}_{suffix}"),
+        };
+        let candidate = dir.join(&name);
+        if !candidate.exists() {
+            return (name, candidate);
+        }
+        suffix += 1;
+    }
+}
+
+fn classify_upload_kind(filename: &str) -> &'static str {
+    let ext = Path::new(filename)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase);
+    match ext.as_deref() {
+        Some("mov" | "mp4" | "m4v") => "video",
+        Some("heic" | "heif" | "jpg" | "jpeg") => "image",
+        _ => "other",
+    }
+}
+
+fn render_upload_page() -> &'static str {
+    r#"<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Send to Computer — LivePhoto Studio</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #f3f5f9;
+    --card: #ffffff;
+    --border: rgba(15, 23, 42, 0.08);
+    --text: #0f172a;
+    --muted: #526071;
+    --panel: #f6f8fb;
+    --blue: #007aff;
+    --green: #28b446;
+    --red: #d93025;
+    --shadow: 0 12px 32px rgba(15, 23, 42, 0.08);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0c0e12;
+      --card: #171b22;
+      --border: rgba(255, 255, 255, 0.08);
+      --text: #f5f7fa;
+      --muted: #98a2b3;
+      --panel: #1f242e;
+      --blue: #0a84ff;
+      --green: #30d158;
+      --red: #ff453a;
+      --shadow: 0 16px 38px rgba(0, 0, 0, 0.45);
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    padding: 20px 16px 40px;
+    -webkit-font-smoothing: antialiased;
+  }
+  .card {
+    max-width: 460px;
+    margin: 0 auto;
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 22px;
+    padding: 22px 20px;
+    box-shadow: var(--shadow);
+  }
+  h1 { font-size: 20px; margin: 0 0 6px; }
+  .sub { font-size: 13px; color: var(--muted); margin: 0 0 18px; line-height: 1.5; }
+  .picker {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    width: 100%;
+    min-height: 112px;
+    padding: 18px;
+    border-radius: 16px;
+    background: var(--blue);
+    color: #ffffff;
+    font-weight: 600;
+    font-size: 16px;
+    text-align: center;
+    cursor: pointer;
+    user-select: none;
+  }
+  .picker small { font-weight: 400; font-size: 12px; opacity: 0.9; }
+  .picker input { display: none; }
+  .progress-wrap {
+    display: none;
+    margin-top: 16px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 12px 14px;
+  }
+  .progress-wrap.visible { display: block; }
+  .status-text { font-size: 13px; font-weight: 600; margin-bottom: 8px; }
+  .bar-track {
+    width: 100%;
+    height: 8px;
+    border-radius: 999px;
+    background: var(--border);
+    overflow: hidden;
+  }
+  .bar-fill {
+    height: 100%;
+    width: 0%;
+    background: var(--blue);
+    border-radius: 999px;
+    transition: width 0.25s ease;
+  }
+  .list { list-style: none; padding: 0; margin: 14px 0 0; display: flex; flex-direction: column; gap: 8px; }
+  .item {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 10px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 10px 12px;
+    font-size: 13px;
+  }
+  .item-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+  .item-state { flex-shrink: 0; font-size: 12px; font-weight: 600; color: var(--muted); }
+  .item-state.ok { color: var(--green); }
+  .item-state.err { color: var(--red); }
+</style>
+</head>
+<body>
+  <main class="card">
+    <h1>Send to Computer / 发送到电脑</h1>
+    <p class="sub">
+      Select one or more videos or Live Photo files (.mov, .mp4, .heic, .jpg) to upload directly over local Wi-Fi at original quality.<br>
+      从相册选择一个或多个视频或实况照片文件，局域网原画质直传至电脑。
+    </p>
+    <label class="picker">
+      <span>Choose Videos or Photos / 选择视频或照片</span>
+      <small>Supports 4K MOV / MP4 / HEIC / JPG</small>
+      <input id="picker" type="file" accept="video/*,image/*,.mov,.mp4,.heic,.jpg" multiple>
+    </label>
+    <div id="progressWrap" class="progress-wrap">
+      <div id="statusText" class="status-text">Ready / 就绪</div>
+      <div class="bar-track"><div id="barFill" class="bar-fill"></div></div>
+    </div>
+    <ul id="fileList" class="list"></ul>
+  </main>
+  <script>
+    const picker = document.getElementById('picker');
+    const progressWrap = document.getElementById('progressWrap');
+    const statusText = document.getElementById('statusText');
+    const barFill = document.getElementById('barFill');
+    const fileList = document.getElementById('fileList');
+
+    function fmtBytes(n) {
+      if (n < 1024) return n + ' B';
+      if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
+      if (n < 1024 * 1024 * 1024) return (n / (1024 * 1024)).toFixed(1) + ' MB';
+      return (n / (1024 * 1024 * 1024)).toFixed(2) + ' GB';
+    }
+
+    picker.addEventListener('change', async () => {
+      const files = Array.from(picker.files || []);
+      if (!files.length) return;
+      progressWrap.classList.add('visible');
+      let done = 0;
+      let failed = 0;
+
+      for (let i = 0; i < files.length; i++) {
+        const file = files[i];
+        const li = document.createElement('li');
+        li.className = 'item';
+        const nameEl = document.createElement('span');
+        nameEl.className = 'item-name';
+        nameEl.textContent = file.name + ' (' + fmtBytes(file.size) + ')';
+        const stateEl = document.createElement('span');
+        stateEl.className = 'item-state';
+        stateEl.textContent = 'Uploading… / 上传中…';
+        li.appendChild(nameEl);
+        li.appendChild(stateEl);
+        fileList.prepend(li);
+
+        statusText.textContent = `Uploading ${i + 1}/${files.length}: ${file.name}…`;
+        barFill.style.width = Math.max(8, Math.round((i / files.length) * 100)) + '%';
+
+        try {
+          const res = await fetch('upload', {
+            method: 'POST',
+            headers: { 'X-Filename': encodeURIComponent(file.name) },
+            body: file
+          });
+          if (!res.ok) throw new Error('HTTP ' + res.status);
+          done++;
+          stateEl.textContent = 'Sent ✓ / 已发送';
+          stateEl.className = 'item-state ok';
+        } catch (err) {
+          failed++;
+          stateEl.textContent = 'Failed / 失败';
+          stateEl.className = 'item-state err';
+        }
+        barFill.style.width = Math.round(((i + 1) / files.length) * 100) + '%';
+      }
+
+      statusText.textContent = failed === 0
+        ? `Uploaded ${done} file(s) ✓ / 已成功上传 ${done} 个文件`
+        : `Uploaded ${done}, failed ${failed} / 成功 ${done}，失败 ${failed}`;
+      picker.value = '';
+    });
+  </script>
+</body>
+</html>"#
 }
 
 fn hidden_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
@@ -477,6 +1319,118 @@ fn find_adb() -> PathBuf {
         }
     }
     PathBuf::from(if cfg!(target_os = "windows") { "adb.exe" } else { "adb" })
+}
+
+fn has_adb() -> bool {
+    let adb = find_adb();
+    if adb.is_file() {
+        return true;
+    }
+    std::env::var_os("PATH").is_some_and(|paths| {
+        std::env::split_paths(&paths).any(|dir| dir.join(&adb).is_file())
+    })
+}
+
+fn detect_icloud_photos_dir() -> Option<PathBuf> {
+    #[cfg(target_os = "windows")]
+    {
+        let profile = std::env::var_os("USERPROFILE")?;
+        let base = PathBuf::from(profile).join("Pictures").join("iCloud Photos");
+        for sub in ["Photos", "Uploads"] {
+            let candidate = base.join(sub);
+            if candidate.is_dir() {
+                return Some(candidate);
+            }
+        }
+        None
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        None
+    }
+}
+
+/// Returns host platform capabilities (OS name, ADB availability, and iCloud Photos folder on Windows).
+pub fn get_platform_info() -> PlatformInfo {
+    let os = if cfg!(target_os = "windows") {
+        "windows"
+    } else if cfg!(target_os = "macos") {
+        "macos"
+    } else {
+        std::env::consts::OS
+    }
+    .to_string();
+
+    PlatformInfo {
+        os,
+        has_adb: has_adb(),
+        icloud_photos_dir: detect_icloud_photos_dir().map(|p| p.to_string_lossy().into_owned()),
+    }
+}
+
+/// Copies both halves of an exported Live Photo into the Windows iCloud Photos folder without
+/// overwriting existing files.
+pub fn copy_to_icloud_photos(
+    image_path: &str,
+    video_path: &str,
+) -> Result<IcloudCopyResult, CommandError> {
+    let dest_dir = detect_icloud_photos_dir()
+        .ok_or_else(|| CommandError::new("icloud_dir_missing", "iCloud Photos folder not found"))?;
+    copy_pair_collision_safe(Path::new(image_path), Path::new(video_path), &dest_dir)
+}
+
+fn copy_pair_collision_safe(
+    image_path: &Path,
+    video_path: &Path,
+    dest_dir: &Path,
+) -> Result<IcloudCopyResult, CommandError> {
+    if !image_path.is_file() || !video_path.is_file() {
+        return Err(CommandError::new("file_missing", "Exported Live Photo files are missing"));
+    }
+    if !dest_dir.is_dir() {
+        return Err(CommandError::new("icloud_dir_missing", dest_dir.display().to_string()));
+    }
+
+    let stem = image_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("LivePhoto");
+    let img_ext = image_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .filter(|e| !e.is_empty())
+        .unwrap_or("heic");
+    let vid_ext = video_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .filter(|e| !e.is_empty())
+        .unwrap_or("mov");
+
+    let mut suffix = 1u32;
+    let (img_dst, vid_dst) = loop {
+        let candidate_stem = if suffix == 1 {
+            stem.to_string()
+        } else {
+            format!("{stem}_{suffix}")
+        };
+        let img_candidate = dest_dir.join(format!("{candidate_stem}.{img_ext}"));
+        let vid_candidate = dest_dir.join(format!("{candidate_stem}.{vid_ext}"));
+        if !img_candidate.exists() && !vid_candidate.exists() {
+            break (img_candidate, vid_candidate);
+        }
+        suffix += 1;
+    };
+
+    fs::copy(image_path, &img_dst).map_err(CommandError::storage)?;
+    if let Err(err) = fs::copy(video_path, &vid_dst) {
+        let _ = fs::remove_file(&img_dst);
+        return Err(CommandError::storage(err));
+    }
+
+    Ok(IcloudCopyResult {
+        dest_dir: dest_dir.to_string_lossy().into_owned(),
+    })
 }
 
 fn find_ffmpeg() -> PathBuf {
@@ -902,6 +1856,43 @@ mod tests {
         (head, body)
     }
 
+    fn http_post(port: u16, path: &str, filename: &str, body: &[u8]) -> (String, Vec<u8>) {
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let header = format!(
+            "POST {path} HTTP/1.1\r\n\
+             Host: 127.0.0.1\r\n\
+             X-Filename: {filename}\r\n\
+             Content-Length: {}\r\n\
+             Connection: close\r\n\r\n",
+            body.len()
+        );
+        if body.len() <= 1024 {
+            let mut combined = Vec::with_capacity(header.len() + body.len());
+            combined.extend_from_slice(header.as_bytes());
+            combined.extend_from_slice(body);
+            stream.write_all(&combined).unwrap();
+        } else {
+            stream.write_all(header.as_bytes()).unwrap();
+            stream.write_all(body).unwrap();
+        }
+        stream.flush().unwrap();
+        let mut raw = Vec::new();
+        if let Err(err) = stream.read_to_end(&mut raw) {
+            // Windows Winsock may send RST if the server closes after an early 404 before reading body.
+            assert!(
+                err.kind() == std::io::ErrorKind::ConnectionReset && !raw.is_empty(),
+                "unexpected read error: {err}"
+            );
+        }
+        let split = raw
+            .windows(4)
+            .position(|w| w == b"\r\n\r\n")
+            .expect("HTTP header separator");
+        let head = String::from_utf8_lossy(&raw[..split]).into_owned();
+        let resp_body = raw[split + 4..].to_vec();
+        (head, resp_body)
+    }
+
     #[test]
     fn crc32_matches_standard_check_value() {
         assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
@@ -993,6 +1984,171 @@ mod tests {
         assert_ne!(first.output_path, second.output_path, "must never overwrite earlier export");
         let saved = fs::read(&first.output_path).unwrap();
         assert_eq!(verify_android_motion_photo(&saved).unwrap().presentation_timestamp_us, 1_200_000);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mobile_download_page_keeps_custom_scheme_inside_details_only() {
+        let dir = std::env::temp_dir().join(format!("lp-mobile-page-{}", Uuid::new_v4()));
+        let pvt = dir.join("clip.pvt");
+        fs::create_dir_all(&pvt).unwrap();
+        let img = dir.join("clip.jpg");
+        let mov = dir.join("clip.mov");
+        fs::write(&img, b"\xFF\xD8\xFF\xD9").unwrap();
+        fs::write(&mov, b"\x00\x00\x00\x14ftypisom\x00\x00\x02\x00isom").unwrap();
+
+        let (session, info) = start_transfer_on_host(
+            "127.0.0.1",
+            img.to_str().unwrap(),
+            mov.to_str().unwrap(),
+            pvt.to_str().unwrap(),
+            Some("Sunset Clip".into()),
+            1.0,
+        )
+        .unwrap();
+
+        let token = info.url.trim_end_matches('/').rsplit('/').next().unwrap();
+        let (head, body) = http_get(info.port, &format!("/{token}/"));
+        assert!(head.starts_with("HTTP/1.1 200 OK"), "{head}");
+
+        let html = String::from_utf8(body).unwrap();
+        let details_start = html.find("<details").expect("<details> section present");
+        let details_end = html[details_start..]
+            .find("</details>")
+            .map(|off| details_start + off + "</details>".len())
+            .expect("</details> closing tag present");
+
+        let before_details = &html[..details_start];
+        let inside_details = &html[details_start..details_end];
+        let after_details = &html[details_end..];
+
+        assert!(
+            !before_details.contains("livephotostudio://"),
+            "custom scheme must never appear before <details>"
+        );
+        assert!(
+            !after_details.contains("livephotostudio://"),
+            "custom scheme must never appear after </details>"
+        );
+        assert!(
+            inside_details.contains("livephotostudio://import?manifest="),
+            "optional companion link should live inside <details>"
+        );
+        assert!(html.contains(r#"href="video""#));
+        assert!(html.contains(r#"href="photo""#));
+        assert!(html.contains(r#"href="livephoto.zip""#));
+        assert!(html.contains(r#"href="android.jpg""#));
+        assert!(html.contains("isIOS") && html.contains("isAndroid"));
+
+        session.stop();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn phone_upload_server_streams_files_classifies_avoids_collisions_and_rejects_bad_token() {
+        let dest = std::env::temp_dir().join(format!("lp-upload-{}", Uuid::new_v4()));
+        let (session, info) = start_upload_on_host("127.0.0.1", dest.clone()).unwrap();
+        let token = info.url.trim_end_matches('/').rsplit('/').next().unwrap();
+
+        // GET /{token} redirects to /{token}/
+        let (head, _) = http_get(info.port, &format!("/{token}"));
+        assert!(head.starts_with("HTTP/1.1 302 Found"), "{head}");
+        assert!(head.contains(&format!("Location: /{token}/")), "{head}");
+
+        // GET /{token}/ serves upload HTML page
+        let (head, body) = http_get(info.port, &format!("/{token}/"));
+        assert!(head.starts_with("HTTP/1.1 200 OK"), "{head}");
+        let html = String::from_utf8(body).unwrap();
+        assert!(html.contains("type=\"file\""));
+        assert!(html.contains("fetch('upload'"));
+
+        // Wrong token gets 404 on both GET and POST
+        let (head, _) = http_get(info.port, "/badtoken/");
+        assert!(head.starts_with("HTTP/1.1 404 Not Found"), "{head}");
+        let (head, _) = http_post(info.port, "/badtoken/upload", "clip.mov", b"DATA");
+        assert!(head.starts_with("HTTP/1.1 404 Not Found"), "{head}");
+
+        // Upload multi-chunk video (> 64 KB) to exercise streaming loop
+        let video_bytes: Vec<u8> = (0..(UPLOAD_CHUNK_BYTES * 2 + 1234))
+            .map(|i| (i % 251) as u8)
+            .collect();
+        let (head, resp) = http_post(info.port, &format!("/{token}/upload"), "IMG_0001.MOV", &video_bytes);
+        assert!(head.starts_with("HTTP/1.1 200 OK"), "{head}");
+        let json: serde_json::Value = serde_json::from_slice(&resp).unwrap();
+        assert_eq!(json["name"], "IMG_0001.MOV");
+        assert_eq!(json["kind"], "video");
+        assert_eq!(json["size_bytes"], video_bytes.len() as u64);
+
+        // Upload cover image (.heic)
+        let image_bytes = b"FAKE-HEIC-HEADER-BYTES-1234567890".to_vec();
+        let (head, resp) = http_post(info.port, &format!("/{token}/upload"), "IMG_0001.HEIC", &image_bytes);
+        assert!(head.starts_with("HTTP/1.1 200 OK"), "{head}");
+        let json: serde_json::Value = serde_json::from_slice(&resp).unwrap();
+        assert_eq!(json["name"], "IMG_0001.HEIC");
+        assert_eq!(json["kind"], "image");
+
+        // Collision-safe upload with duplicate name + path traversal attempt
+        let video_bytes_2 = b"SECOND-CLIP-DATA".to_vec();
+        let (head, resp) = http_post(
+            info.port,
+            &format!("/{token}/upload"),
+            "..%2F..%2FIMG_0001.MOV",
+            &video_bytes_2,
+        );
+        assert!(head.starts_with("HTTP/1.1 200 OK"), "{head}");
+        let json: serde_json::Value = serde_json::from_slice(&resp).unwrap();
+        assert_eq!(json["name"], "IMG_0001_2.MOV");
+        assert_eq!(json["kind"], "video");
+
+        // Verify exact bytes on disk and status list
+        let status = session.status();
+        assert!(status.active);
+        assert_eq!(status.files.len(), 3);
+        assert_eq!(status.files[0].name, "IMG_0001.MOV");
+        assert_eq!(status.files[0].kind, "video");
+        assert_eq!(status.files[0].size_bytes, video_bytes.len() as u64);
+        assert_eq!(fs::read(&status.files[0].path).unwrap(), video_bytes);
+
+        assert_eq!(status.files[1].name, "IMG_0001.HEIC");
+        assert_eq!(status.files[1].kind, "image");
+        assert_eq!(fs::read(&status.files[1].path).unwrap(), image_bytes);
+
+        assert_eq!(status.files[2].name, "IMG_0001_2.MOV");
+        assert_eq!(status.files[2].kind, "video");
+        assert_eq!(fs::read(&status.files[2].path).unwrap(), video_bytes_2);
+        assert!(Path::new(&status.files[2].path).starts_with(&dest));
+
+        session.stop();
+        let _ = fs::remove_dir_all(&dest);
+    }
+
+    #[test]
+    fn copy_pair_collision_safe_preserves_matching_stems_and_never_overwrites() {
+        let dir = std::env::temp_dir().join(format!("lp-icloud-{}", Uuid::new_v4()));
+        let src = dir.join("src");
+        let dst = dir.join("icloud");
+        fs::create_dir_all(&src).unwrap();
+        fs::create_dir_all(&dst).unwrap();
+
+        let img = src.join("clip.heic");
+        let mov = src.join("clip.mov");
+        fs::write(&img, b"IMG-V1").unwrap();
+        fs::write(&mov, b"MOV-V1").unwrap();
+
+        let res1 = copy_pair_collision_safe(&img, &mov, &dst).unwrap();
+        assert_eq!(res1.dest_dir, dst.to_string_lossy());
+        assert_eq!(fs::read(dst.join("clip.heic")).unwrap(), b"IMG-V1");
+        assert_eq!(fs::read(dst.join("clip.mov")).unwrap(), b"MOV-V1");
+
+        // Update source and copy again: must not overwrite clip.heic / clip.mov
+        fs::write(&img, b"IMG-V2").unwrap();
+        fs::write(&mov, b"MOV-V2").unwrap();
+        copy_pair_collision_safe(&img, &mov, &dst).unwrap();
+        assert_eq!(fs::read(dst.join("clip.heic")).unwrap(), b"IMG-V1");
+        assert_eq!(fs::read(dst.join("clip.mov")).unwrap(), b"MOV-V1");
+        assert_eq!(fs::read(dst.join("clip_2.heic")).unwrap(), b"IMG-V2");
+        assert_eq!(fs::read(dst.join("clip_2.mov")).unwrap(), b"MOV-V2");
 
         let _ = fs::remove_dir_all(&dir);
     }

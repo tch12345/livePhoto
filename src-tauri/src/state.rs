@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex, RwLock};
 
 use livephoto_core::{AppPaths, HistoryStore, SettingsStore};
 
-use crate::transfer::TransferSession;
+use crate::transfer::{TransferSession, UploadSession};
 
 /// Shared application state managed by Tauri.
 ///
@@ -21,6 +21,8 @@ pub struct AppState {
     pub open_video: Arc<Mutex<Option<PathBuf>>>,
     /// Active LAN HTTP server for sending a Live Photo to a phone over Wi-Fi.
     pub transfer: Arc<Mutex<Option<TransferSession>>>,
+    /// Active LAN HTTP server for receiving videos/photos from a phone over Wi-Fi.
+    pub upload: Arc<Mutex<Option<UploadSession>>>,
 }
 
 impl AppState {
@@ -36,6 +38,7 @@ impl AppState {
             cache_use: Arc::default(),
             open_video: Arc::default(),
             transfer: Arc::default(),
+            upload: Arc::default(),
         })
     }
 }
