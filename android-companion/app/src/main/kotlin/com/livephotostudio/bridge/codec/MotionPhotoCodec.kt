@@ -61,9 +61,9 @@ object MotionPhotoCodec {
         "ftyp".toByteArray(StandardCharsets.US_ASCII)
 
     /**
-     * Builds an Android Motion Photo `.jpg` by stripping any existing XMP APP1 segment (while
-     * preserving EXIF), injecting Google XMP v2 + legacy v1 metadata, and appending [mp4Bytes]
-     * immediately after the JPEG EOI (`FF D9`).
+     * Builds an Android Motion Photo `.jpg` compatible with BOTH Samsung Gallery (One UI SEFT
+     * trailer: `MotionPhoto_Data` + `MotionPhoto_Version="mpv3"` + `SEFH`/`SEFT`) AND Google Photos /
+     * Pixel / Xiaomi / OPPO / vivo (Google XMP v2 `Container:Directory` + legacy `GCamera:MicroVideo`).
      */
     @Throws(MotionPhotoException::class)
     fun build(
@@ -83,7 +83,20 @@ object MotionPhotoCodec {
         } else {
             -1L
         }
-        val videoLen = mp4Bytes.size
+
+        val motionDataTagId = byteArrayOf(0x00, 0x00, 0x30, 0x0A)
+        val motionVerTagId = byteArrayOf(0x00, 0x00, 0x31, 0x0A)
+        val motionDataName = "MotionPhoto_Data".toByteArray(StandardCharsets.US_ASCII)
+        val motionVerName = "MotionPhoto_Version".toByteArray(StandardCharsets.US_ASCII)
+        val motionVerValue = "mpv3".toByteArray(StandardCharsets.US_ASCII)
+        val sefhVersion = 107
+
+        val imagePadding = 4 + 4 + motionDataName.size // 24
+        val tag1Len = imagePadding + mp4Bytes.size
+        val tag2Len = 4 + 4 + motionVerName.size + motionVerValue.size // 31
+        val sefhBodyLen = 4 + 4 + 4 + 12 + 12 // 36
+        val sefhTotalLen = sefhBodyLen + 4 + 4 // 44
+        val xmpVideoLen = mp4Bytes.size + tag2Len + sefhTotalLen // V + 75
 
         val xmpXml = buildString {
             append("<x:xmpmeta xmlns:x=\"adobe:ns:meta/\" x:xmptk=\"LivePhoto Studio\">")
@@ -97,15 +110,15 @@ object MotionPhotoCodec {
             append("GCamera:MotionPhotoPresentationTimestampUs=\"$ptsUs\" ")
             append("GCamera:MicroVideo=\"1\" ")
             append("GCamera:MicroVideoVersion=\"1\" ")
-            append("GCamera:MicroVideoOffset=\"$videoLen\" ")
+            append("GCamera:MicroVideoOffset=\"$xmpVideoLen\" ")
             append("GCamera:MicroVideoPresentationTimestampUs=\"$ptsUs\">")
             append("<Container:Directory>")
             append("<rdf:Seq>")
             append("<rdf:li rdf:parseType=\"Resource\">")
-            append("<Container:Item Item:Mime=\"image/jpeg\" Item:Semantic=\"Primary\" Item:Length=\"0\" Item:Padding=\"0\"/>")
+            append("<Container:Item Item:Mime=\"image/jpeg\" Item:Semantic=\"Primary\" Item:Length=\"0\" Item:Padding=\"$imagePadding\"/>")
             append("</rdf:li>")
             append("<rdf:li rdf:parseType=\"Resource\">")
-            append("<Container:Item Item:Mime=\"video/mp4\" Item:Semantic=\"MotionPhoto\" Item:Length=\"$videoLen\" Item:Padding=\"0\"/>")
+            append("<Container:Item Item:Mime=\"video/mp4\" Item:Semantic=\"MotionPhoto\" Item:Length=\"$xmpVideoLen\" Item:Padding=\"0\"/>")
             append("</rdf:li>")
             append("</rdf:Seq>")
             append("</Container:Directory>")
@@ -123,7 +136,7 @@ object MotionPhotoCodec {
 
         val (cleanedJpeg, insertPos) = stripExistingXmpAndFindInsert(jpegBytes)
 
-        val out = ByteArrayOutputStream(cleanedJpeg.size + 4 + payloadLen + mp4Bytes.size)
+        val out = ByteArrayOutputStream(cleanedJpeg.size + 4 + payloadLen + tag1Len + tag2Len + sefhTotalLen)
         out.write(cleanedJpeg, 0, insertPos)
         out.write(0xFF)
         out.write(0xE1)
@@ -132,7 +145,35 @@ object MotionPhotoCodec {
         out.write(XMP_HEADER)
         out.write(xmpXmlBytes)
         out.write(cleanedJpeg, insertPos, cleanedJpeg.size - insertPos)
+
+        // Tag 1: MotionPhoto_Data
+        out.write(motionDataTagId)
+        writeLe32(out, motionDataName.size)
+        out.write(motionDataName)
         out.write(mp4Bytes)
+
+        // Tag 2: MotionPhoto_Version = "mpv3"
+        out.write(motionVerTagId)
+        writeLe32(out, motionVerName.size)
+        out.write(motionVerName)
+        out.write(motionVerValue)
+
+        // SEFH directory + SEFT footer
+        out.write("SEFH".toByteArray(StandardCharsets.US_ASCII))
+        writeLe32(out, sefhVersion)
+        writeLe32(out, 2)
+        // Entry 1: MotionPhoto_Data
+        out.write(motionDataTagId)
+        writeLe32(out, tag1Len + tag2Len)
+        writeLe32(out, tag1Len)
+        // Entry 2: MotionPhoto_Version
+        out.write(motionVerTagId)
+        writeLe32(out, tag2Len)
+        writeLe32(out, tag2Len)
+        // SEFH body length + SEFT magic
+        writeLe32(out, sefhBodyLen)
+        out.write("SEFT".toByteArray(StandardCharsets.US_ASCII))
+
         return out.toByteArray()
     }
 
@@ -193,9 +234,10 @@ object MotionPhotoCodec {
                 val videoStart = bytes.size - xmpVideoLen
                 if (isValidFtypBox(bytes, videoStart)) {
                     val jpegEnd = trimJpegEnd(bytes, videoStart)
+                    val videoEnd = trimSamsungSefTail(bytes, videoStart)
                     return ExtractedMotionPhoto(
                         jpegBytes = bytes.copyOfRange(0, jpegEnd),
-                        videoBytes = bytes.copyOfRange(videoStart, bytes.size),
+                        videoBytes = bytes.copyOfRange(videoStart, videoEnd),
                         presentationTimestampUs = presentationTimestampUs,
                     )
                 }
@@ -205,9 +247,10 @@ object MotionPhotoCodec {
                 for (candidate in scanLow..scanHigh) {
                     if (isValidFtypBox(bytes, candidate)) {
                         val jpegEnd = trimJpegEnd(bytes, candidate)
+                        val videoEnd = trimSamsungSefTail(bytes, candidate)
                         return ExtractedMotionPhoto(
                             jpegBytes = bytes.copyOfRange(0, jpegEnd),
-                            videoBytes = bytes.copyOfRange(candidate, bytes.size),
+                            videoBytes = bytes.copyOfRange(candidate, videoEnd),
                             presentationTimestampUs = presentationTimestampUs,
                         )
                     }
@@ -221,9 +264,10 @@ object MotionPhotoCodec {
             val videoStart = samsungMarkerPos + SAMSUNG_MARKER.size
             if (videoStart + 16 <= bytes.size && isValidFtypBox(bytes, videoStart)) {
                 val jpegEnd = trimJpegEnd(bytes, samsungMarkerPos)
+                val videoEnd = trimSamsungSefTail(bytes, videoStart)
                 return ExtractedMotionPhoto(
                     jpegBytes = bytes.copyOfRange(0, jpegEnd),
-                    videoBytes = bytes.copyOfRange(videoStart, bytes.size),
+                    videoBytes = bytes.copyOfRange(videoStart, videoEnd),
                     presentationTimestampUs = presentationTimestampUs,
                 )
             }
@@ -233,9 +277,10 @@ object MotionPhotoCodec {
         val fallbackStart = findAppendedMp4AfterEoi(bytes)
         if (fallbackStart != null) {
             val jpegEnd = trimJpegEnd(bytes, fallbackStart)
+            val videoEnd = trimSamsungSefTail(bytes, fallbackStart)
             return ExtractedMotionPhoto(
                 jpegBytes = bytes.copyOfRange(0, jpegEnd),
-                videoBytes = bytes.copyOfRange(fallbackStart, bytes.size),
+                videoBytes = bytes.copyOfRange(fallbackStart, videoEnd),
                 presentationTimestampUs = presentationTimestampUs,
             )
         }
@@ -421,6 +466,60 @@ object MotionPhotoCodec {
             if (matchesAt(data, i, pattern)) return i
         }
         return -1
+    }
+
+    private fun writeLe32(out: ByteArrayOutputStream, value: Int) {
+        out.write(value and 0xFF)
+        out.write((value ushr 8) and 0xFF)
+        out.write((value ushr 16) and 0xFF)
+        out.write((value ushr 24) and 0xFF)
+    }
+
+    private fun readLe32(bytes: ByteArray, offset: Int): Int =
+        u8(bytes[offset]) or
+            (u8(bytes[offset + 1]) shl 8) or
+            (u8(bytes[offset + 2]) shl 16) or
+            (u8(bytes[offset + 3]) shl 24)
+
+    private fun trimSamsungSefTail(bytes: ByteArray, videoStart: Int): Int {
+        val len = bytes.size
+        if (len < 16) return len
+        if (bytes[len - 4] != 'S'.code.toByte() ||
+            bytes[len - 3] != 'E'.code.toByte() ||
+            bytes[len - 2] != 'F'.code.toByte() ||
+            bytes[len - 1] != 'T'.code.toByte()
+        ) {
+            return len
+        }
+        val sefhLen = readLe32(bytes, len - 8)
+        val sefhStart = len - 8 - sefhLen
+        if (sefhLen < 12 || sefhStart < 0 || sefhStart + 12 > len - 8) return len
+        if (bytes[sefhStart] != 'S'.code.toByte() ||
+            bytes[sefhStart + 1] != 'E'.code.toByte() ||
+            bytes[sefhStart + 2] != 'F'.code.toByte() ||
+            bytes[sefhStart + 3] != 'H'.code.toByte()
+        ) {
+            return len
+        }
+        val entryCount = readLe32(bytes, sefhStart + 8)
+        for (i in 0 until entryCount) {
+            val entry = sefhStart + 12 + i * 12
+            if (entry + 12 > len - 8) break
+            if (u8(bytes[entry]) == 0x00 &&
+                u8(bytes[entry + 1]) == 0x00 &&
+                u8(bytes[entry + 2]) == 0x30 &&
+                u8(bytes[entry + 3]) == 0x0A
+            ) {
+                val backOffset = readLe32(bytes, entry + 4)
+                val tagLen = readLe32(bytes, entry + 8)
+                val tagStart = sefhStart - backOffset
+                val tagEnd = tagStart + tagLen
+                if (tagStart >= 0 && videoStart >= tagStart && tagEnd > videoStart && tagEnd <= sefhStart) {
+                    return tagEnd
+                }
+            }
+        }
+        return len
     }
 
     private fun u8(b: Byte): Int = b.toInt() and 0xFF

@@ -1,5 +1,7 @@
 @preconcurrency import AVFoundation
+import CoreGraphics
 import CoreMedia
+import CoreVideo
 import Foundation
 import Photos
 
@@ -105,16 +107,11 @@ struct LivePhotoExporter: LivePhotoExporting {
         let safeDuration = durationSec.isFinite && durationSec > 0 ? durationSec : 0
         let stillTimeSec = await extractStillImageTimeSec(from: movAsset) ?? (safeDuration > 0 ? safeDuration * 0.5 : -1)
 
-        // 3. Remux .MOV -> clean ISO .MP4 (stripping Apple-only mdta tracks via AVMutableComposition + Passthrough).
+        // 3. Remux .MOV -> guaranteed clean ISO .MP4 (NEVER silently embed raw `ftypqt` MOV, which
+        // Samsung Gallery & Google Photos reject as static JPEGs).
         let mp4URL = outputDir.appendingPathComponent("paired-\(UUID().uuidString).mp4")
-        let videoData: Data
-        if let remuxed = try? await remuxMovToCleanMP4(movAsset: movAsset, outputURL: mp4URL), remuxed.count >= 16 {
-            videoData = remuxed
-            try? FileManager.default.removeItem(at: mp4URL)
-        } else {
-            // Fallback to raw .mov bytes if passthrough MP4 export fails.
-            videoData = try Data(contentsOf: movURL)
-        }
+        let videoData = try await remuxMovToCleanMP4(movAsset: movAsset, outputURL: mp4URL)
+        try? FileManager.default.removeItem(at: mp4URL)
 
         // 4. Assemble standard Android Motion Photo (`MVIMG_*.jpg`).
         let motionPhotoData = try codec.build(
@@ -168,57 +165,218 @@ struct LivePhotoExporter: LivePhotoExporting {
     }
 
     private func remuxMovToCleanMP4(movAsset: AVURLAsset, outputURL: URL) async throws -> Data {
-        if FileManager.default.fileExists(atPath: outputURL.path) {
-            try FileManager.default.removeItem(at: outputURL)
-        }
-
-        // Compose ONLY video + audio tracks so Apple-only `mdta` metadata tracks do not block `.mp4` passthrough.
-        let composition = AVMutableComposition()
-        let assetDuration = try await movAsset.load(.duration)
-        guard CMTimeGetSeconds(assetDuration).isFinite, CMTimeGetSeconds(assetDuration) > 0.05 else {
-            throw CompanionError.invalidMedia("Live Photo video duration is invalid")
-        }
-        let fullRange = CMTimeRange(start: .zero, duration: assetDuration)
-
         let videoTracks = try await movAsset.loadTracks(withMediaType: .video)
         guard let srcVideo = videoTracks.first else {
             throw CompanionError.invalidMedia("No video track in Live Photo")
         }
         let videoTransform = try await srcVideo.load(.preferredTransform)
+        let naturalSize = try await srcVideo.load(.naturalSize)
+        let audioTrack = (try? await movAsset.loadTracks(withMediaType: .audio))?.first
 
-        guard let compVideo = composition.addMutableTrack(
-            withMediaType: .video,
-            preferredTrackID: kCMPersistentTrackID_Invalid
-        ) else {
-            throw CompanionError.exportFailed("Could not create video composition track")
-        }
-        try compVideo.insertTimeRange(fullRange, of: srcVideo, at: .zero)
-        compVideo.preferredTransform = videoTransform
-
-        if let audioTracks = try? await movAsset.loadTracks(withMediaType: .audio),
-           let srcAudio = audioTracks.first,
-           let compAudio = composition.addMutableTrack(
-               withMediaType: .audio,
-               preferredTrackID: kCMPersistentTrackID_Invalid
-           ) {
-            try? compAudio.insertTimeRange(fullRange, of: srcAudio, at: .zero)
+        // Pass 1: Lossless passthrough remux into a clean ISO `.mp4` container (`moov` at front,
+        // no QuickTime `mdta` tracks).
+        if let passthroughData = try? await writeMP4(
+            asset: movAsset,
+            videoTrack: srcVideo,
+            audioTrack: audioTrack,
+            transform: videoTransform,
+            naturalSize: naturalSize,
+            outputURL: outputURL,
+            reencode: false
+        ), Self.isCleanMP4(passthroughData) {
+            return passthroughData
         }
 
-        guard let exporter = AVAssetExportSession(asset: composition, presetName: AVAssetExportPresetPassthrough) else {
-            throw CompanionError.exportFailed("Passthrough export session unavailable")
+        // Pass 2: Clean high-bitrate H.264 + AAC `.mp4` re-encode if QuickTime track atoms prevented
+        // passthrough `.mp4` muxing — guarantees Android & Samsung Gallery can decode the video.
+        let encodedData = try await writeMP4(
+            asset: movAsset,
+            videoTrack: srcVideo,
+            audioTrack: audioTrack,
+            transform: videoTransform,
+            naturalSize: naturalSize,
+            outputURL: outputURL,
+            reencode: true
+        )
+        guard Self.isCleanMP4(encodedData) else {
+            throw CompanionError.exportFailed("Generated video is not a valid ISO MP4")
         }
-        exporter.outputURL = outputURL
-        exporter.outputFileType = .mp4
-        exporter.shouldOptimizeForNetworkUse = true
+        return encodedData
+    }
 
-        await exporter.export()
-        guard exporter.status == .completed else {
-            throw CompanionError.exportFailed(exporter.error?.localizedDescription ?? "MP4 export failed")
+    private func writeMP4(
+        asset: AVURLAsset,
+        videoTrack: AVAssetTrack,
+        audioTrack: AVAssetTrack?,
+        transform: CGAffineTransform,
+        naturalSize: CGSize,
+        outputURL: URL,
+        reencode: Bool
+    ) async throws -> Data {
+        try await withCheckedThrowingContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                do {
+                    if FileManager.default.fileExists(atPath: outputURL.path) {
+                        try FileManager.default.removeItem(at: outputURL)
+                    }
+                    let reader = try AVAssetReader(asset: asset)
+                    let writer = try AVAssetWriter(outputURL: outputURL, fileType: .mp4)
+                    writer.shouldOptimizeForNetworkUse = true
+
+                    let videoReaderOutput: AVAssetReaderTrackOutput
+                    let videoWriterInput: AVAssetWriterInput
+                    if reencode {
+                        let w = max(2, Int(abs(naturalSize.width).rounded()) & ~1)
+                        let h = max(2, Int(abs(naturalSize.height).rounded()) & ~1)
+                        videoReaderOutput = AVAssetReaderTrackOutput(
+                            track: videoTrack,
+                            outputSettings: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange]
+                        )
+                        videoWriterInput = AVAssetWriterInput(
+                            mediaType: .video,
+                            outputSettings: [
+                                AVVideoCodecKey: AVVideoCodecType.h264,
+                                AVVideoWidthKey: w,
+                                AVVideoHeightKey: h,
+                                AVVideoCompressionPropertiesKey: [
+                                    AVVideoAverageBitRateKey: 12_000_000,
+                                    AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel,
+                                ],
+                            ]
+                        )
+                    } else {
+                        videoReaderOutput = AVAssetReaderTrackOutput(track: videoTrack, outputSettings: nil)
+                        videoWriterInput = AVAssetWriterInput(mediaType: .video, outputSettings: nil)
+                    }
+                    videoReaderOutput.alwaysCopiesSampleData = false
+                    videoWriterInput.expectsMediaDataInRealTime = false
+                    videoWriterInput.transform = transform
+
+                    guard reader.canAdd(videoReaderOutput), writer.canAdd(videoWriterInput) else {
+                        throw CompanionError.exportFailed("Cannot configure MP4 video track")
+                    }
+                    reader.add(videoReaderOutput)
+                    writer.add(videoWriterInput)
+
+                    var audioReaderOutput: AVAssetReaderTrackOutput?
+                    var audioWriterInput: AVAssetWriterInput?
+                    if let audioTrack {
+                        let aOut: AVAssetReaderTrackOutput
+                        let aIn: AVAssetWriterInput
+                        if reencode {
+                            aOut = AVAssetReaderTrackOutput(
+                                track: audioTrack,
+                                outputSettings: [AVFormatIDKey: kAudioFormatLinearPCM]
+                            )
+                            aIn = AVAssetWriterInput(
+                                mediaType: .audio,
+                                outputSettings: [
+                                    AVFormatIDKey: kAudioFormatMPEG4AAC,
+                                    AVNumberOfChannelsKey: 2,
+                                    AVSampleRateKey: 44_100,
+                                    AVEncoderBitRateKey: 128_000,
+                                ]
+                            )
+                        } else {
+                            aOut = AVAssetReaderTrackOutput(track: audioTrack, outputSettings: nil)
+                            aIn = AVAssetWriterInput(mediaType: .audio, outputSettings: nil)
+                        }
+                        aOut.alwaysCopiesSampleData = false
+                        aIn.expectsMediaDataInRealTime = false
+                        if reader.canAdd(aOut) && writer.canAdd(aIn) {
+                            reader.add(aOut)
+                            writer.add(aIn)
+                            audioReaderOutput = aOut
+                            audioWriterInput = aIn
+                        }
+                    }
+
+                    guard reader.startReading() else {
+                        throw CompanionError.exportFailed(reader.error?.localizedDescription ?? "AVAssetReader failed")
+                    }
+                    guard writer.startWriting() else {
+                        throw CompanionError.exportFailed(writer.error?.localizedDescription ?? "AVAssetWriter failed")
+                    }
+                    writer.startSession(atSourceTime: .zero)
+
+                    let group = DispatchGroup()
+                    let videoQueue = DispatchQueue(label: "com.livephotostudio.mp4.video")
+                    var videoDone = false
+                    group.enter()
+                    videoWriterInput.requestMediaDataWhenReady(on: videoQueue) {
+                        guard !videoDone else { return }
+                        while videoWriterInput.isReadyForMoreMediaData {
+                            if let sample = videoReaderOutput.copyNextSampleBuffer() {
+                                if !videoWriterInput.append(sample) {
+                                    videoWriterInput.markAsFinished()
+                                    videoDone = true
+                                    group.leave()
+                                    return
+                                }
+                            } else {
+                                videoWriterInput.markAsFinished()
+                                videoDone = true
+                                group.leave()
+                                return
+                            }
+                        }
+                    }
+
+                    if let audioReaderOutput, let audioWriterInput {
+                        let audioQueue = DispatchQueue(label: "com.livephotostudio.mp4.audio")
+                        var audioDone = false
+                        group.enter()
+                        audioWriterInput.requestMediaDataWhenReady(on: audioQueue) {
+                            guard !audioDone else { return }
+                            while audioWriterInput.isReadyForMoreMediaData {
+                                if let sample = audioReaderOutput.copyNextSampleBuffer() {
+                                    if !audioWriterInput.append(sample) {
+                                        audioWriterInput.markAsFinished()
+                                        audioDone = true
+                                        group.leave()
+                                        return
+                                    }
+                                } else {
+                                    audioWriterInput.markAsFinished()
+                                    audioDone = true
+                                    group.leave()
+                                    return
+                                }
+                            }
+                        }
+                    }
+
+                    group.wait()
+
+                    if reader.status == .failed {
+                        writer.cancelWriting()
+                        throw CompanionError.exportFailed(reader.error?.localizedDescription ?? "MP4 reader failed")
+                    }
+
+                    let finishSem = DispatchSemaphore(value: 0)
+                    writer.finishWriting { finishSem.signal() }
+                    finishSem.wait()
+
+                    guard writer.status == .completed else {
+                        throw CompanionError.exportFailed(writer.error?.localizedDescription ?? "MP4 writer failed")
+                    }
+                    let data = try Data(contentsOf: outputURL)
+                    continuation.resume(returning: data)
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
         }
-        let mp4Data = try Data(contentsOf: outputURL)
-        guard codec.looksLikeISOVideo(mp4Data) else {
-            throw CompanionError.exportFailed("Exported MP4 header invalid")
+    }
+
+    private static func isCleanMP4(_ data: Data) -> Bool {
+        guard data.count >= 16 else { return false }
+        let hdr = [UInt8](data.prefix(12))
+        // Must start with `ftyp` and NOT QuickTime `qt  `.
+        guard hdr[4] == 0x66, hdr[5] == 0x74, hdr[6] == 0x79, hdr[7] == 0x70 else {
+            return false
         }
-        return mp4Data
+        let isQuickTime = hdr[8] == 0x71 && hdr[9] == 0x74 && hdr[10] == 0x20 && hdr[11] == 0x20
+        return !isQuickTime
     }
 }

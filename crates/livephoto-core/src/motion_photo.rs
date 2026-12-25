@@ -44,8 +44,9 @@ impl fmt::Display for MotionPhotoError {
 
 impl std::error::Error for MotionPhotoError {}
 
-/// Builds an Android Motion Photo `.jpg` by injecting XMP v2 + v1 metadata into `jpeg_bytes`
-/// and appending `mp4_bytes` immediately after the JPEG EOI.
+/// Builds an Android Motion Photo `.jpg` compatible with BOTH Samsung Gallery (One UI SEFT
+/// trailer: `MotionPhoto_Data` + `MotionPhoto_Version="mpv3"` + `SEFH`/`SEFT`) AND Google Photos /
+/// Pixel / Xiaomi / OPPO / vivo (Google XMP v2 `Container:Directory` + legacy `GCamera:MicroVideo`).
 pub fn build_android_motion_photo(
     jpeg_bytes: &[u8],
     mp4_bytes: &[u8],
@@ -63,7 +64,27 @@ pub fn build_android_motion_photo(
     } else {
         -1
     };
-    let video_len = mp4_bytes.len();
+
+    // Samsung SEFT footer layout (verified against Samsung Gallery & Google Motion Photo 1.0):
+    //   [JPEG ... FF D9]
+    //   [Tag 1: 00 00 30 0A | len=16 | "MotionPhoto_Data" | mp4_bytes]   (24 + V bytes)
+    //   [Tag 2: 00 00 31 0A | len=19 | "MotionPhoto_Version" | "mpv3"]   (31 bytes)
+    //   ["SEFH" | ver=107 | count=2 | entry1(12) | entry2(12) | sefh_len=36 | "SEFT"] (44 bytes)
+    // Primary Item:Padding = 24 (header before mp4_bytes[0])
+    // MotionPhoto Item:Length = V + 31 + 44 = V + 75 (distance from mp4_bytes[0] to EOF)
+    const MOTION_DATA_TAG_ID: [u8; 4] = [0x00, 0x00, 0x30, 0x0A];
+    const MOTION_VER_TAG_ID: [u8; 4] = [0x00, 0x00, 0x31, 0x0A];
+    const MOTION_DATA_NAME: &[u8] = b"MotionPhoto_Data";
+    const MOTION_VER_NAME: &[u8] = b"MotionPhoto_Version";
+    const MOTION_VER_VALUE: &[u8] = b"mpv3";
+    const SAMSUNG_SEFH_VERSION: u32 = 107;
+
+    let image_padding: usize = 4 + 4 + MOTION_DATA_NAME.len(); // 24
+    let tag1_len: usize = image_padding + mp4_bytes.len();
+    let tag2_len: usize = 4 + 4 + MOTION_VER_NAME.len() + MOTION_VER_VALUE.len(); // 31
+    let sefh_body_len: usize = 4 + 4 + 4 + 12 + 12; // 36
+    let sefh_total_len: usize = sefh_body_len + 4 + 4; // 44
+    let xmp_video_len: usize = mp4_bytes.len() + tag2_len + sefh_total_len; // V + 75
 
     let xmp_xml = format!(
         concat!(
@@ -78,15 +99,15 @@ pub fn build_android_motion_photo(
             "GCamera:MotionPhotoPresentationTimestampUs=\"{pts_us}\" ",
             "GCamera:MicroVideo=\"1\" ",
             "GCamera:MicroVideoVersion=\"1\" ",
-            "GCamera:MicroVideoOffset=\"{video_len}\" ",
+            "GCamera:MicroVideoOffset=\"{xmp_video_len}\" ",
             "GCamera:MicroVideoPresentationTimestampUs=\"{pts_us}\">",
             "<Container:Directory>",
             "<rdf:Seq>",
             "<rdf:li rdf:parseType=\"Resource\">",
-            "<Container:Item Item:Mime=\"image/jpeg\" Item:Semantic=\"Primary\" Item:Length=\"0\" Item:Padding=\"0\"/>",
+            "<Container:Item Item:Mime=\"image/jpeg\" Item:Semantic=\"Primary\" Item:Length=\"0\" Item:Padding=\"{image_padding}\"/>",
             "</rdf:li>",
             "<rdf:li rdf:parseType=\"Resource\">",
-            "<Container:Item Item:Mime=\"video/mp4\" Item:Semantic=\"MotionPhoto\" Item:Length=\"{video_len}\" Item:Padding=\"0\"/>",
+            "<Container:Item Item:Mime=\"video/mp4\" Item:Semantic=\"MotionPhoto\" Item:Length=\"{xmp_video_len}\" Item:Padding=\"0\"/>",
             "</rdf:li>",
             "</rdf:Seq>",
             "</Container:Directory>",
@@ -95,7 +116,8 @@ pub fn build_android_motion_photo(
             "</x:xmpmeta>"
         ),
         pts_us = pts_us,
-        video_len = video_len,
+        image_padding = image_padding,
+        xmp_video_len = xmp_video_len,
     );
 
     const XMP_HEADER: &[u8] = b"http://ns.adobe.com/xap/1.0/\0";
@@ -105,14 +127,43 @@ pub fn build_android_motion_photo(
     // Strip any pre-existing XMP APP1 segment (e.g. carried over from HEIC by ImageIO/sips)
     // so our Motion Photo XMP is always the first and only XMP APP1 segment, while keeping EXIF.
     let (cleaned_jpeg, insert_pos) = strip_existing_xmp_and_find_insert(jpeg_bytes, XMP_HEADER);
-    let mut out = Vec::with_capacity(cleaned_jpeg.len() + 4 + payload_len + mp4_bytes.len());
+    let mut out =
+        Vec::with_capacity(cleaned_jpeg.len() + 4 + payload_len + tag1_len + tag2_len + sefh_total_len);
     out.extend_from_slice(&cleaned_jpeg[..insert_pos]);
     out.extend_from_slice(&[0xFF, 0xE1]);
     out.extend_from_slice(&segment_len.to_be_bytes());
     out.extend_from_slice(XMP_HEADER);
     out.extend_from_slice(xmp_xml.as_bytes());
     out.extend_from_slice(&cleaned_jpeg[insert_pos..]);
+
+    // Tag 1: MotionPhoto_Data
+    out.extend_from_slice(&MOTION_DATA_TAG_ID);
+    out.extend_from_slice(&(MOTION_DATA_NAME.len() as u32).to_le_bytes());
+    out.extend_from_slice(MOTION_DATA_NAME);
     out.extend_from_slice(mp4_bytes);
+
+    // Tag 2: MotionPhoto_Version = "mpv3"
+    out.extend_from_slice(&MOTION_VER_TAG_ID);
+    out.extend_from_slice(&(MOTION_VER_NAME.len() as u32).to_le_bytes());
+    out.extend_from_slice(MOTION_VER_NAME);
+    out.extend_from_slice(MOTION_VER_VALUE);
+
+    // SEFH directory + SEFT footer
+    out.extend_from_slice(b"SEFH");
+    out.extend_from_slice(&SAMSUNG_SEFH_VERSION.to_le_bytes());
+    out.extend_from_slice(&2u32.to_le_bytes());
+    // Entry 1: MotionPhoto_Data
+    out.extend_from_slice(&MOTION_DATA_TAG_ID);
+    out.extend_from_slice(&((tag1_len + tag2_len) as u32).to_le_bytes());
+    out.extend_from_slice(&(tag1_len as u32).to_le_bytes());
+    // Entry 2: MotionPhoto_Version
+    out.extend_from_slice(&MOTION_VER_TAG_ID);
+    out.extend_from_slice(&(tag2_len as u32).to_le_bytes());
+    out.extend_from_slice(&(tag2_len as u32).to_le_bytes());
+    // SEFH length + SEFT magic
+    out.extend_from_slice(&(sefh_body_len as u32).to_le_bytes());
+    out.extend_from_slice(b"SEFT");
+
     Ok(out)
 }
 
@@ -189,15 +240,17 @@ pub fn verify_android_motion_photo(bytes: &[u8]) -> Result<MotionPhotoInfo, Moti
     if video_size < 8 || video_size >= bytes.len() {
         return Err(MotionPhotoError::InvalidOffsets);
     }
-    let jpeg_size = bytes.len() - video_size;
-    let video_slice = &bytes[jpeg_size..];
+    let video_start = bytes.len() - video_size;
+    let video_slice = &bytes[video_start..];
     if &video_slice[4..8] != b"ftyp" {
         return Err(MotionPhotoError::InvalidVideoPayload);
     }
+    let jpeg_size = trim_jpeg_end(&bytes[..video_start]);
+    let video_end = trim_samsung_sef_tail(bytes, video_start);
 
     Ok(MotionPhotoInfo {
         jpeg_size,
-        video_size,
+        video_size: video_end - video_start,
         presentation_timestamp_us,
     })
 }
@@ -205,8 +258,8 @@ pub fn verify_android_motion_photo(bytes: &[u8]) -> Result<MotionPhotoInfo, Moti
 /// Extracts the still JPEG and embedded MP4 payload from an Android Motion Photo `.jpg`.
 ///
 /// Supports Google Motion Photo v2 (`Container:Directory` `Item:Length`), legacy MicroVideo v1
-/// (`GCamera:MicroVideoOffset` / `Camera:MicroVideoOffset`), Samsung's `MotionPhoto_Data` trailer,
-/// and generic JPEG-EOI + ISO BMFF `ftyp` concatenation.
+/// (`GCamera:MicroVideoOffset` / `Camera:MicroVideoOffset`), Samsung's `MotionPhoto_Data` + `SEFT`
+/// trailer, and generic JPEG-EOI + ISO BMFF `ftyp` concatenation.
 pub fn extract_android_motion_photo(
     bytes: &[u8],
 ) -> Result<ExtractedMotionPhoto, MotionPhotoError> {
@@ -241,9 +294,10 @@ pub fn extract_android_motion_photo(
             let video_start = bytes.len() - video_len;
             if is_valid_ftyp_box(&bytes[video_start..]) {
                 let jpeg_end = trim_jpeg_end(&bytes[..video_start]);
+                let video_end = trim_samsung_sef_tail(bytes, video_start);
                 return Ok(ExtractedMotionPhoto {
                     jpeg_bytes: bytes[..jpeg_end].to_vec(),
-                    video_bytes: bytes[video_start..].to_vec(),
+                    video_bytes: bytes[video_start..video_end].to_vec(),
                     presentation_timestamp_us,
                 });
             }
@@ -259,9 +313,10 @@ pub fn extract_android_motion_photo(
         let video_start = marker_pos + SAMSUNG_MARKER.len();
         if video_start + 16 <= bytes.len() && is_valid_ftyp_box(&bytes[video_start..]) {
             let jpeg_end = trim_jpeg_end(&bytes[..marker_pos]);
+            let video_end = trim_samsung_sef_tail(bytes, video_start);
             return Ok(ExtractedMotionPhoto {
                 jpeg_bytes: bytes[..jpeg_end].to_vec(),
-                video_bytes: bytes[video_start..].to_vec(),
+                video_bytes: bytes[video_start..video_end].to_vec(),
                 presentation_timestamp_us,
             });
         }
@@ -270,9 +325,10 @@ pub fn extract_android_motion_photo(
     // 3. Fallback: find an ISO BMFF `ftyp` box appended after a JPEG EOI (`FF D9`).
     if let Some(video_start) = find_appended_mp4_after_eoi(bytes) {
         let jpeg_end = trim_jpeg_end(&bytes[..video_start]);
+        let video_end = trim_samsung_sef_tail(bytes, video_start);
         return Ok(ExtractedMotionPhoto {
             jpeg_bytes: bytes[..jpeg_end].to_vec(),
-            video_bytes: bytes[video_start..].to_vec(),
+            video_bytes: bytes[video_start..video_end].to_vec(),
             presentation_timestamp_us,
         });
     }
@@ -282,6 +338,60 @@ pub fn extract_android_motion_photo(
     } else {
         Err(MotionPhotoError::InvalidVideoPayload)
     }
+}
+
+/// If the file ends with Samsung's `SEFH`...`SEFT` directory trailer, returns the exact byte end
+/// of the `MotionPhoto_Data` MP4 payload (stripping trailing SEF tags); otherwise `bytes.len()`.
+fn trim_samsung_sef_tail(bytes: &[u8], video_start: usize) -> usize {
+    if bytes.len() < 16 || &bytes[bytes.len() - 4..] != b"SEFT" {
+        return bytes.len();
+    }
+    let sefh_len = u32::from_le_bytes([
+        bytes[bytes.len() - 8],
+        bytes[bytes.len() - 7],
+        bytes[bytes.len() - 6],
+        bytes[bytes.len() - 5],
+    ]) as usize;
+    let Some(sefh_start) = bytes.len().checked_sub(8 + sefh_len) else {
+        return bytes.len();
+    };
+    if sefh_start + 12 > bytes.len() - 8 || &bytes[sefh_start..sefh_start + 4] != b"SEFH" {
+        return bytes.len();
+    }
+    let count = u32::from_le_bytes([
+        bytes[sefh_start + 8],
+        bytes[sefh_start + 9],
+        bytes[sefh_start + 10],
+        bytes[sefh_start + 11],
+    ]) as usize;
+    const MOTION_DATA_TAG_ID: [u8; 4] = [0x00, 0x00, 0x30, 0x0A];
+    for i in 0..count {
+        let entry = sefh_start + 12 + i * 12;
+        if entry + 12 > bytes.len() - 8 {
+            break;
+        }
+        if bytes[entry..entry + 4] == MOTION_DATA_TAG_ID {
+            let back_offset = u32::from_le_bytes([
+                bytes[entry + 4],
+                bytes[entry + 5],
+                bytes[entry + 6],
+                bytes[entry + 7],
+            ]) as usize;
+            let tag_len = u32::from_le_bytes([
+                bytes[entry + 8],
+                bytes[entry + 9],
+                bytes[entry + 10],
+                bytes[entry + 11],
+            ]) as usize;
+            if let Some(tag_start) = sefh_start.checked_sub(back_offset) {
+                let tag_end = tag_start.saturating_add(tag_len);
+                if video_start >= tag_start && tag_end > video_start && tag_end <= sefh_start {
+                    return tag_end;
+                }
+            }
+        }
+    }
+    bytes.len()
 }
 
 fn read_xmp_segment(bytes: &[u8]) -> Option<String> {
@@ -392,9 +502,13 @@ mod tests {
         let info = verify_android_motion_photo(&motion).unwrap();
         assert_eq!(info.video_size, mp4.len());
         assert_eq!(info.presentation_timestamp_us, 1_875_000);
-        assert_eq!(&motion[info.jpeg_size..], mp4.as_slice());
-        // Check JPEG EOI immediately precedes the appended MP4
+        // Check JPEG EOI immediately precedes Samsung MotionPhoto_Data tag header (24 bytes)
         assert_eq!(&motion[info.jpeg_size - 2..info.jpeg_size], &[0xFF, 0xD9]);
+        assert_eq!(&motion[info.jpeg_size..info.jpeg_size + 4], &[0x00, 0x00, 0x30, 0x0A]);
+        assert_eq!(&motion[info.jpeg_size + 8..info.jpeg_size + 24], b"MotionPhoto_Data");
+        assert_eq!(&motion[info.jpeg_size + 24..info.jpeg_size + 24 + mp4.len()], mp4.as_slice());
+        // Check Samsung SEFT footer at EOF
+        assert_eq!(&motion[motion.len() - 4..], b"SEFT");
 
         let extracted = extract_android_motion_photo(&motion).unwrap();
         assert_eq!(extracted.video_bytes, mp4.as_slice());

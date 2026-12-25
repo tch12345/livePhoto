@@ -9,10 +9,18 @@ import UniformTypeIdentifiers
 enum ImageEncoder {
     // MARK: - Cover JPEG Export (Android Motion Photo)
 
-    /// Re-encodes a full-resolution cover photo to JPEG while preserving resolution and EXIF metadata.
+    /// Re-encodes a full-resolution cover photo to a clean single-stream JPEG (NO MPF / Apple HDR
+    /// Gain Map trailing JPEG) while preserving full pixel resolution and standard EXIF/orientation.
+    ///
+    /// Avoiding `CGImageDestinationAddImageFromSource` on iPhone HEIC photos prevents ImageIO from
+    /// copying Apple's auxiliary HDR Gain Map after the primary JPEG EOI (`FF D9`), which would
+    /// corrupt Samsung Gallery and Android Motion Photo container offsets.
     static func encodeFullResJPEG(from sourceURL: URL, quality: CGFloat) throws -> Data {
         guard let source = CGImageSourceCreateWithURL(sourceURL as CFURL, nil) else {
             throw CompanionError.invalidMedia("Could not open cover photo")
+        }
+        guard let cgImage = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
+            throw CompanionError.invalidMedia("Could not decode cover image")
         }
         let mutableData = NSMutableData()
         guard let dest = CGImageDestinationCreateWithData(
@@ -23,34 +31,29 @@ enum ImageEncoder {
         ) else {
             throw CompanionError.writeFailed("Could not create JPEG encoder")
         }
-        let options: [CFString: Any] = [
-            kCGImageDestinationLossyCompressionQuality: quality,
+
+        let srcProps = (CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any]) ?? [:]
+        var cleanProps: [String: Any] = [
+            kCGImageDestinationLossyCompressionQuality as String: quality,
         ]
-        CGImageDestinationAddImageFromSource(dest, source, 0, options as CFDictionary)
-        if CGImageDestinationFinalize(dest), mutableData.length >= 4 {
-            return mutableData as Data
+        for key in [
+            kCGImagePropertyExifDictionary as String,
+            kCGImagePropertyTIFFDictionary as String,
+            kCGImagePropertyGPSDictionary as String,
+            kCGImagePropertyOrientation as String,
+            kCGImagePropertyDPIWidth as String,
+            kCGImagePropertyDPIHeight as String,
+        ] {
+            if let value = srcProps[key] {
+                cleanProps[key] = value
+            }
         }
 
-        // Fallback: decode CGImage and re-encode while copying EXIF properties.
-        guard let cgImage = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
-            throw CompanionError.invalidMedia("Could not decode cover image")
-        }
-        let fallbackData = NSMutableData()
-        guard let fallbackDest = CGImageDestinationCreateWithData(
-            fallbackData as CFMutableData,
-            UTType.jpeg.identifier as CFString,
-            1,
-            nil
-        ) else {
-            throw CompanionError.writeFailed("Could not create fallback JPEG encoder")
-        }
-        var props = (CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any]) ?? [:]
-        props[kCGImageDestinationLossyCompressionQuality as String] = quality
-        CGImageDestinationAddImage(fallbackDest, cgImage, props as CFDictionary)
-        guard CGImageDestinationFinalize(fallbackDest), fallbackData.length >= 4 else {
+        CGImageDestinationAddImage(dest, cgImage, cleanProps as CFDictionary)
+        guard CGImageDestinationFinalize(dest), mutableData.length >= 4 else {
             throw CompanionError.writeFailed("Could not finalize JPEG cover photo")
         }
-        return fallbackData as Data
+        return mutableData as Data
     }
 
     // MARK: - Preview Thumbnail Downsampling

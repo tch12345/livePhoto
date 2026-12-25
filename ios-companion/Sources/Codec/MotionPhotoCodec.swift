@@ -38,7 +38,9 @@ struct MotionPhotoCodec: MotionPhotoCoding {
     // MARK: Builder (XMP v2 + XMP v1)
 
     /// Strips any pre-existing XMP APP1 segment while preserving EXIF, injects Google XMP v2 + v1
-    /// Motion Photo metadata, and appends the MP4 payload directly after JPEG EOI (`FF D9`).
+    /// Motion Photo metadata, and appends Samsung's SEFT trailer (`MotionPhoto_Data` +
+    /// `MotionPhoto_Version="mpv3"` + `SEFH`/`SEFT`) so the output plays natively in BOTH
+    /// Samsung Gallery (One UI) AND Google Photos / Pixel / Xiaomi / OPPO / vivo.
     static func build(jpegData: Data, mp4Data: Data, keyframeOffsetSec: Double) throws -> Data {
         let jpeg = [UInt8](jpegData)
         guard jpeg.count >= 4, jpeg[0] == 0xFF, jpeg[1] == 0xD8 else {
@@ -51,7 +53,20 @@ struct MotionPhotoCodec: MotionPhotoCoding {
         let ptsUs: Int64 = (keyframeOffsetSec.isFinite && keyframeOffsetSec >= 0)
             ? Int64((keyframeOffsetSec * 1_000_000.0).rounded())
             : -1
-        let videoLen = mp4Data.count
+
+        let motionDataTagID: [UInt8] = [0x00, 0x00, 0x30, 0x0A]
+        let motionVerTagID: [UInt8] = [0x00, 0x00, 0x31, 0x0A]
+        let motionDataName = Array("MotionPhoto_Data".utf8)
+        let motionVerName = Array("MotionPhoto_Version".utf8)
+        let motionVerValue = Array("mpv3".utf8)
+        let sefhVersion: UInt32 = 107
+
+        let imagePadding = 4 + 4 + motionDataName.count // 24 bytes before mp4Data[0]
+        let tag1Len = imagePadding + mp4Data.count
+        let tag2Len = 4 + 4 + motionVerName.count + motionVerValue.count // 31 bytes
+        let sefhBodyLen = 4 + 4 + 4 + 12 + 12 // 36 bytes
+        let sefhTotalLen = sefhBodyLen + 4 + 4 // 44 bytes
+        let xmpVideoLen = mp4Data.count + tag2Len + sefhTotalLen // V + 75
 
         let xmpXML =
             "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\" x:xmptk=\"LivePhoto Studio\">" +
@@ -65,15 +80,15 @@ struct MotionPhotoCodec: MotionPhotoCoding {
             "GCamera:MotionPhotoPresentationTimestampUs=\"\(ptsUs)\" " +
             "GCamera:MicroVideo=\"1\" " +
             "GCamera:MicroVideoVersion=\"1\" " +
-            "GCamera:MicroVideoOffset=\"\(videoLen)\" " +
+            "GCamera:MicroVideoOffset=\"\(xmpVideoLen)\" " +
             "GCamera:MicroVideoPresentationTimestampUs=\"\(ptsUs)\">" +
             "<Container:Directory>" +
             "<rdf:Seq>" +
             "<rdf:li rdf:parseType=\"Resource\">" +
-            "<Container:Item Item:Mime=\"image/jpeg\" Item:Semantic=\"Primary\" Item:Length=\"0\" Item:Padding=\"0\"/>" +
+            "<Container:Item Item:Mime=\"image/jpeg\" Item:Semantic=\"Primary\" Item:Length=\"0\" Item:Padding=\"\(imagePadding)\"/>" +
             "</rdf:li>" +
             "<rdf:li rdf:parseType=\"Resource\">" +
-            "<Container:Item Item:Mime=\"video/mp4\" Item:Semantic=\"MotionPhoto\" Item:Length=\"\(videoLen)\" Item:Padding=\"0\"/>" +
+            "<Container:Item Item:Mime=\"video/mp4\" Item:Semantic=\"MotionPhoto\" Item:Length=\"\(xmpVideoLen)\" Item:Padding=\"0\"/>" +
             "</rdf:li>" +
             "</rdf:Seq>" +
             "</Container:Directory>" +
@@ -91,7 +106,7 @@ struct MotionPhotoCodec: MotionPhotoCoding {
         let (cleanedJPEG, insertPos) = stripExistingXMPAndFindInsert(jpeg)
 
         var out = Data()
-        out.reserveCapacity(cleanedJPEG.count + 4 + payloadLen + mp4Data.count)
+        out.reserveCapacity(cleanedJPEG.count + 4 + payloadLen + tag1Len + tag2Len + sefhTotalLen)
         out.append(contentsOf: cleanedJPEG[0..<insertPos])
         out.append(0xFF)
         out.append(0xE1)
@@ -100,7 +115,35 @@ struct MotionPhotoCodec: MotionPhotoCoding {
         out.append(contentsOf: xmpHeader)
         out.append(contentsOf: xmpXMLBytes)
         out.append(contentsOf: cleanedJPEG[insertPos..<cleanedJPEG.count])
+
+        // Tag 1: MotionPhoto_Data
+        out.append(contentsOf: motionDataTagID)
+        appendLE32(&out, UInt32(motionDataName.count))
+        out.append(contentsOf: motionDataName)
         out.append(mp4Data)
+
+        // Tag 2: MotionPhoto_Version = "mpv3"
+        out.append(contentsOf: motionVerTagID)
+        appendLE32(&out, UInt32(motionVerName.count))
+        out.append(contentsOf: motionVerName)
+        out.append(contentsOf: motionVerValue)
+
+        // SEFH directory + SEFT footer
+        out.append(contentsOf: "SEFH".utf8)
+        appendLE32(&out, sefhVersion)
+        appendLE32(&out, 2)
+        // Entry 1: MotionPhoto_Data
+        out.append(contentsOf: motionDataTagID)
+        appendLE32(&out, UInt32(tag1Len + tag2Len))
+        appendLE32(&out, UInt32(tag1Len))
+        // Entry 2: MotionPhoto_Version
+        out.append(contentsOf: motionVerTagID)
+        appendLE32(&out, UInt32(tag2Len))
+        appendLE32(&out, UInt32(tag2Len))
+        // SEFH body length + SEFT magic
+        appendLE32(&out, UInt32(sefhBodyLen))
+        out.append(contentsOf: "SEFT".utf8)
+
         return out
     }
 
@@ -131,9 +174,10 @@ struct MotionPhotoCodec: MotionPhotoCoding {
                 let split = bytes.count - length
                 if isValidFtypBox(in: bytes, at: split) {
                     let jpegEnd = trimTrailingBytesToEOI(in: bytes, upperBound: split)
+                    let mp4End = trimSamsungSEFTail(in: bytes, videoStart: split)
                     return ParsedMotionPhoto(
                         jpegData: Data(bytes[0..<jpegEnd]),
-                        mp4Data: Data(bytes[split..<bytes.count]),
+                        mp4Data: Data(bytes[split..<mp4End]),
                         presentationTimestampUs: ptsUs
                     )
                 }
@@ -143,9 +187,10 @@ struct MotionPhotoCodec: MotionPhotoCoding {
                 if scanLow <= scanHigh {
                     for offset in scanLow...scanHigh where isValidFtypBox(in: bytes, at: offset) {
                         let jpegEnd = trimTrailingBytesToEOI(in: bytes, upperBound: offset)
+                        let mp4End = trimSamsungSEFTail(in: bytes, videoStart: offset)
                         return ParsedMotionPhoto(
                             jpegData: Data(bytes[0..<jpegEnd]),
-                            mp4Data: Data(bytes[offset..<bytes.count]),
+                            mp4Data: Data(bytes[offset..<mp4End]),
                             presentationTimestampUs: ptsUs
                         )
                     }
@@ -156,10 +201,11 @@ struct MotionPhotoCodec: MotionPhotoCoding {
         // 2. Check for Samsung `MotionPhoto_Data` trailer marker preceding the embedded MP4.
         if let samsungMatch = findSamsungMotionPhotoSplit(in: bytes) {
             let jpegEnd = trimTrailingBytesToEOI(in: bytes, upperBound: samsungMatch.markerOffset)
+            let mp4End = trimSamsungSEFTail(in: bytes, videoStart: samsungMatch.mp4Offset)
             if jpegEnd >= 4 {
                 return ParsedMotionPhoto(
                     jpegData: Data(bytes[0..<jpegEnd]),
-                    mp4Data: Data(bytes[samsungMatch.mp4Offset..<bytes.count]),
+                    mp4Data: Data(bytes[samsungMatch.mp4Offset..<mp4End]),
                     presentationTimestampUs: ptsUs
                 )
             }
@@ -168,12 +214,13 @@ struct MotionPhotoCodec: MotionPhotoCoding {
         // 3. Fallback: scan for an ISO BMFF `ftyp` box located after a JPEG EOI (`FF D9`).
         if let fallbackSplit = findEmbeddedMP4Start(in: bytes) {
             let jpegEnd = trimTrailingBytesToEOI(in: bytes, upperBound: fallbackSplit)
+            let mp4End = trimSamsungSEFTail(in: bytes, videoStart: fallbackSplit)
             guard jpegEnd >= 4 else {
                 throw CompanionError.notMotionPhoto
             }
             return ParsedMotionPhoto(
                 jpegData: Data(bytes[0..<jpegEnd]),
-                mp4Data: Data(bytes[fallbackSplit..<bytes.count]),
+                mp4Data: Data(bytes[fallbackSplit..<mp4End]),
                 presentationTimestampUs: ptsUs
             )
         }
@@ -397,5 +444,58 @@ struct MotionPhotoCodec: MotionPhotoCoding {
             return false
         }
         return true
+    }
+
+    private static func appendLE32(_ out: inout Data, _ value: UInt32) {
+        out.append(UInt8(value & 0xFF))
+        out.append(UInt8((value >> 8) & 0xFF))
+        out.append(UInt8((value >> 16) & 0xFF))
+        out.append(UInt8((value >> 24) & 0xFF))
+    }
+
+    private static func readLE32(_ bytes: [UInt8], at offset: Int) -> Int {
+        Int(bytes[offset])
+            | (Int(bytes[offset + 1]) << 8)
+            | (Int(bytes[offset + 2]) << 16)
+            | (Int(bytes[offset + 3]) << 24)
+    }
+
+    private static func trimSamsungSEFTail(in bytes: [UInt8], videoStart: Int) -> Int {
+        let count = bytes.count
+        guard count >= 16,
+              bytes[count - 4] == 0x53, // 'S'
+              bytes[count - 3] == 0x45, // 'E'
+              bytes[count - 2] == 0x46, // 'F'
+              bytes[count - 1] == 0x54  // 'T'
+        else {
+            return count
+        }
+        let sefhLen = readLE32(bytes, at: count - 8)
+        let sefhStart = count - 8 - sefhLen
+        guard sefhLen >= 12,
+              sefhStart >= 0,
+              sefhStart + 12 <= count - 8,
+              bytes[sefhStart] == 0x53,     // 'S'
+              bytes[sefhStart + 1] == 0x45, // 'E'
+              bytes[sefhStart + 2] == 0x46, // 'F'
+              bytes[sefhStart + 3] == 0x48  // 'H'
+        else {
+            return count
+        }
+        let entryCount = readLE32(bytes, at: sefhStart + 8)
+        for i in 0..<entryCount {
+            let entry = sefhStart + 12 + i * 12
+            guard entry + 12 <= count - 8 else { break }
+            if bytes[entry] == 0x00 && bytes[entry + 1] == 0x00 && bytes[entry + 2] == 0x30 && bytes[entry + 3] == 0x0A {
+                let backOffset = readLE32(bytes, at: entry + 4)
+                let tagLen = readLE32(bytes, at: entry + 8)
+                let tagStart = sefhStart - backOffset
+                let tagEnd = tagStart + tagLen
+                if tagStart >= 0 && videoStart >= tagStart && tagEnd > videoStart && tagEnd <= sefhStart {
+                    return tagEnd
+                }
+            }
+        }
+        return count
     }
 }

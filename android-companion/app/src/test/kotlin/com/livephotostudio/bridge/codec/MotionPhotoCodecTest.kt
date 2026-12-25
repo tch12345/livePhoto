@@ -41,10 +41,21 @@ class MotionPhotoCodecTest {
 
         assertEquals(mp4.size, info.videoSize)
         assertEquals(1_875_000L, info.presentationTimestampUs)
-        assertArrayEquals(mp4, motion.copyOfRange(info.jpegSize, motion.size))
-        // JPEG EOI must immediately precede the appended MP4.
+        // JPEG EOI must immediately precede Samsung MotionPhoto_Data tag header (24 bytes).
         assertEquals(0xFF.toByte(), motion[info.jpegSize - 2])
         assertEquals(0xD9.toByte(), motion[info.jpegSize - 1])
+        assertArrayEquals(
+            byteArrayOf(0x00, 0x00, 0x30, 0x0A),
+            motion.copyOfRange(info.jpegSize, info.jpegSize + 4),
+        )
+        assertArrayEquals(
+            mp4,
+            motion.copyOfRange(info.jpegSize + 24, info.jpegSize + 24 + mp4.size),
+        )
+        assertEquals(
+            "SEFT",
+            String(motion, motion.size - 4, 4, StandardCharsets.US_ASCII),
+        )
 
         val extracted = MotionPhotoCodec.extract(motion)
         assertArrayEquals(mp4, extracted.videoBytes)
