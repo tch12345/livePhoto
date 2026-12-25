@@ -173,12 +173,14 @@ final class StudioViewModel: ObservableObject {
 
     func updateDuration(_ newDuration: Double) {
         guard let meta = metadata else { return }
+        let prevDur = max(0.1, durationSec)
+        let relRatio = max(0.15, min(0.85, (keyframeSec - startSec) / prevDur))
         let clampedDur = max(minClipDurationSec, min(newDuration, maxClipDurationSec))
         durationSec = clampedDur
         if startSec + durationSec > meta.durationSec {
             startSec = max(0.0, meta.durationSec - durationSec)
         }
-        keyframeSec = max(startSec, min(keyframeSec, startSec + durationSec))
+        keyframeSec = max(startSec, min(startSec + durationSec * relRatio, startSec + durationSec))
         lastResult = nil
         schedulePreviewExtraction(at: keyframeSec)
     }
@@ -234,7 +236,7 @@ final class StudioViewModel: ObservableObject {
         errorMessage = nil
         lastResult = nil
         creationProgress = 0.05
-        creationStatus = "准备转换… / Preparing conversion..."
+        creationStatus = L10n.tr("studio.create.preparing")
         UIApplication.shared.isIdleTimerDisabled = true
         defer {
             isCreating = false

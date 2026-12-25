@@ -242,7 +242,12 @@ impl HistoryStore {
             rec.files_missing = !Path::new(&rec.image_path).exists() || !Path::new(&rec.video_path).exists();
             rec.source_missing = !Path::new(&rec.source_path).is_file();
             // Older versions called large videos ready, but the iPhone refuses them.
-            rec.wallpaper_ready &= lock_screen_size(rec.width, rec.height).is_none();
+            if lock_screen_size(rec.width, rec.height).is_some() {
+                rec.wallpaper_ready = false;
+                if let Some(score) = rec.wallpaper_score {
+                    rec.wallpaper_score = Some(score.min(49));
+                }
+            }
         }
         Ok(parsed.records)
     }

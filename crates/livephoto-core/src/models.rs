@@ -30,6 +30,16 @@ pub struct WallpaperCheckItem {
     pub status: CheckStatus,
 }
 
+/// Measured pixel motion continuity for a clip window.
+/// `total_frames == 0` means pixel scanning was not run on this platform.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MotionAnalysis {
+    pub status: CheckStatus,
+    pub total_frames: u32,
+    pub frozen_frames: u32,
+    pub jump_spikes: u32,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WallpaperReadiness {
     pub ready: bool,
@@ -134,6 +144,8 @@ pub struct HistoryRecord {
     pub height: u32,
     pub fps: f64,
     pub wallpaper_ready: bool,
+    #[serde(default)]
+    pub wallpaper_score: Option<u8>,
     pub imported_to_photos: bool,
     #[serde(default)]
     pub files_missing: bool,

@@ -21,6 +21,38 @@ enum class MotionDurationGrade {
     TOO_SHORT,
 }
 
+enum class MotionPassVerdict {
+    PASS,
+    CAUTION,
+    FAIL,
+}
+
+enum class StudioCheckStatus {
+    PASS,
+    WARN,
+    FAIL,
+}
+
+enum class StudioCheckId {
+    DURATION,
+    COVER_LEADIN,
+    IPHONE_RESOLUTION,
+    ANDROID_GALLERY,
+}
+
+data class StudioReadinessCheck(
+    val id: StudioCheckId,
+    val status: StudioCheckStatus,
+)
+
+data class StudioReadinessReport(
+    val verdict: MotionPassVerdict,
+    val score: Int,
+    val androidGalleryPass: Boolean,
+    val iphoneLockScreenPass: Boolean,
+    val checks: List<StudioReadinessCheck>,
+)
+
 data class StudioVideoInfo(
     val uriString: String,
     val displayName: String,
@@ -75,6 +107,8 @@ data class StudioCreatedResult(
     val width: Int,
     val height: Int,
     val keyframeOffsetMs: Long,
+    val readinessScore: Int = 100,
+    val passVerdict: MotionPassVerdict = MotionPassVerdict.PASS,
 )
 
 enum class RecentItemSource {
@@ -94,6 +128,8 @@ data class RecentHistoryItem(
     val fileSizeBytes: Long,
     val source: RecentItemSource,
     val hasSamsungSeft: Boolean = true,
+    val readinessScore: Int = 100,
+    val passVerdict: MotionPassVerdict = MotionPassVerdict.PASS,
 )
 
 /**
@@ -168,6 +204,86 @@ fun recommendedTrimWindow(durationMs: Long, startMs: Long = 0L): StudioTrimPlan 
         startMs = clampedStart,
         clipDurationMs = targetClip,
         keyframeMs = keyframe,
+    )
+}
+
+/**
+ * Evaluates both Android Gallery (Samsung SEFT + Google XMP) readiness and cross-platform
+ * iPhone Lock Screen transfer readiness (1.5–3.0s duration, >=0.45s cover lead-in, <=1920x1440).
+ */
+fun evaluateStudioReadiness(
+    video: StudioVideoInfo,
+    plan: StudioTrimPlan,
+): StudioReadinessReport {
+    var score = 100
+    val checks = mutableListOf<StudioReadinessCheck>()
+
+    // 1. Duration check
+    val durationStatus = when (plan.durationGrade) {
+        MotionDurationGrade.GOLDEN -> StudioCheckStatus.PASS
+        MotionDurationGrade.SHORT -> {
+            score = (score - 15).coerceAtLeast(0)
+            StudioCheckStatus.WARN
+        }
+        MotionDurationGrade.TOO_SHORT -> {
+            score = (score - 40).coerceAtLeast(0)
+            StudioCheckStatus.FAIL
+        }
+    }
+    checks.add(StudioReadinessCheck(StudioCheckId.DURATION, durationStatus))
+
+    // 2. Cover lead-in check (~14 frames / 0.45s before cover for Apple FRC settling)
+    val leadinStatus = when {
+        plan.keyframeOffsetMs >= 450L -> StudioCheckStatus.PASS
+        plan.keyframeOffsetMs >= 250L -> {
+            score = (score - 15).coerceAtLeast(0)
+            StudioCheckStatus.WARN
+        }
+        else -> {
+            score = (score - 30).coerceAtLeast(0)
+            StudioCheckStatus.FAIL
+        }
+    }
+    checks.add(StudioReadinessCheck(StudioCheckId.COVER_LEADIN, leadinStatus))
+
+    // 3. Cross-platform iPhone Lock Screen resolution cap (<= 1920x1440)
+    val longSide = maxOf(video.displayWidth, video.displayHeight)
+    val shortSide = minOf(video.displayWidth, video.displayHeight)
+    val withinIphoneCap = (longSide == 0 && shortSide == 0) || (longSide <= 1920 && shortSide <= 1440)
+    val resStatus = if (withinIphoneCap) {
+        StudioCheckStatus.PASS
+    } else {
+        score = (score - 15).coerceAtLeast(0)
+        StudioCheckStatus.WARN
+    }
+    checks.add(StudioReadinessCheck(StudioCheckId.IPHONE_RESOLUTION, resStatus))
+
+    // 4. Android Samsung SEFT + Google XMP packaging check
+    val androidPass = plan.clipDurationMs >= StudioTrimDefaults.MIN_CLIP_MS
+    checks.add(
+        StudioReadinessCheck(
+            StudioCheckId.ANDROID_GALLERY,
+            if (androidPass) StudioCheckStatus.PASS else StudioCheckStatus.FAIL,
+        ),
+    )
+
+    val iphonePass = durationStatus == StudioCheckStatus.PASS &&
+        leadinStatus == StudioCheckStatus.PASS &&
+        withinIphoneCap
+
+    val hasFail = checks.any { it.status == StudioCheckStatus.FAIL }
+    val verdict = when {
+        !androidPass || hasFail -> MotionPassVerdict.FAIL
+        !iphonePass || score < 85 -> MotionPassVerdict.CAUTION
+        else -> MotionPassVerdict.PASS
+    }
+
+    return StudioReadinessReport(
+        verdict = verdict,
+        score = score,
+        androidGalleryPass = androidPass,
+        iphoneLockScreenPass = iphonePass,
+        checks = checks,
     )
 }
 

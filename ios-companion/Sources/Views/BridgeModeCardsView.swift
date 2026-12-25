@@ -13,20 +13,20 @@ struct DirectAndroidCardsView: View {
             ActionCard(
                 icon: "arrow.up.circle.fill",
                 tint: .blue,
-                badge: "免电脑 · 免安卓 App",
-                title: "发实况照片给安卓",
-                subtitle: "iPhone Live Photo → Android Motion Photo",
-                detail: "本机无损封装 MVIMG 动态照片并生成二维码，安卓微信/浏览器扫码一键保存。",
+                badge: L10n.tr("transfer.card.badgeNoPc"),
+                title: L10n.tr("transfer.card.sendAndroid.title"),
+                subtitle: L10n.tr("transfer.card.sendAndroid.subtitle"),
+                detail: L10n.tr("transfer.card.sendAndroid.detail"),
                 action: onSendToAndroid
             )
 
             ActionCard(
                 icon: "arrow.down.circle.fill",
                 tint: .green,
-                badge: "免电脑 · 免安卓 App",
-                title: "接收安卓动态照片",
-                subtitle: "Android Motion Photo → iPhone Live Photo",
-                detail: "开启本机二维码接收页，安卓选原图上传后自动封装为原生 iPhone 实况存入相册。",
+                badge: L10n.tr("transfer.card.badgeNoPc"),
+                title: L10n.tr("transfer.card.receiveAndroid.title"),
+                subtitle: L10n.tr("transfer.card.receiveAndroid.subtitle"),
+                detail: L10n.tr("transfer.card.receiveAndroid.detail"),
                 action: onReceiveFromAndroid
             )
 
@@ -34,7 +34,7 @@ struct DirectAndroidCardsView: View {
                 Image(systemName: "wifi")
                     .foregroundStyle(.secondary)
                     .font(.caption)
-                Text("同一 Wi-Fi 或直接打开 iPhone「个人热点」让安卓连接均可高速直传，全程离线不经云端。\nWorks on the same Wi-Fi or iPhone Personal Hotspot — 100% offline.")
+                Text(L10n.tr("transfer.card.wifiTip"))
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             }
@@ -57,25 +57,25 @@ struct PCBridgeCardsView: View {
             ActionCard(
                 icon: "qrcode.viewfinder",
                 tint: .blue,
-                badge: "PC → iPhone",
-                title: "扫码接收电脑实况",
-                subtitle: "Receive Lock Screen Live Photo from PC",
-                detail: "扫描电脑端 LivePhoto Studio 的发送二维码，原画写入系统相册（支持锁屏动态壁纸）。",
+                badge: L10n.tr("transfer.card.pcReceive.badge"),
+                title: L10n.tr("transfer.card.pcReceive.title"),
+                subtitle: L10n.tr("transfer.card.pcReceive.subtitle"),
+                detail: L10n.tr("transfer.card.pcReceive.detail"),
                 action: onScanReceive
             )
 
             ActionCard(
                 icon: "square.and.arrow.up.fill",
                 tint: .orange,
-                badge: "iPhone → PC",
-                title: "发实况原画到电脑",
-                subtitle: "Send Unmodified .HEIC + .MOV to PC",
-                detail: "扫描电脑端「扫码上传」二维码，无线发送完整实况原件到电脑工作台。",
+                badge: L10n.tr("transfer.card.pcSend.badge"),
+                title: L10n.tr("transfer.card.pcSend.title"),
+                subtitle: L10n.tr("transfer.card.pcSend.subtitle"),
+                detail: L10n.tr("transfer.card.pcSend.detail"),
                 action: onScanSend
             )
 
             VStack(alignment: .leading, spacing: 8) {
-                Text("或粘贴电脑端传输链接 / Or paste PC link")
+                Text(L10n.tr("transfer.card.manualPrompt"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 HStack {
@@ -83,7 +83,7 @@ struct PCBridgeCardsView: View {
                         .textFieldStyle(.roundedBorder)
                         .autocorrectionDisabled()
                         .textInputAutocapitalization(.never)
-                    Button("接收", action: onManualReceive)
+                    Button(L10n.tr("transfer.card.manualButton"), action: onManualReceive)
                         .buttonStyle(.borderedProminent)
                 }
             }

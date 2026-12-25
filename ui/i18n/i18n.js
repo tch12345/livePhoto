@@ -131,6 +131,7 @@
       Rust stays the only place that decides pass/warn/fail; unknown checks show their id. */
   function describeReadiness(readiness, metadata, clip) {
     const outputFps = Number(readiness.output_fps ?? metadata.fps);
+    const offsetSec = clip.keyframeSec - clip.startSec;
     const params = {
       duration: Number(clip.durationSec).toFixed(2),
       fps: outputFps.toFixed(1),
@@ -138,7 +139,8 @@
       codec: String(metadata.codec).toUpperCase(),
       source: `${metadata.width}×${metadata.height}`,
       size: `${readiness.output_width}×${readiness.output_height}`,
-      offset: (clip.keyframeSec - clip.startSec).toFixed(2),
+      offset: offsetSec.toFixed(2),
+      preFrames: Math.max(0, Math.round(offsetSec * outputFps)),
     };
     const checks = readiness.checks.map((check) => {
       const key = `check.${check.id}.${check.status}`;
@@ -159,6 +161,8 @@
       summary = 'readiness.tooLarge';
     } else if (checks.some((c) => c.id === 'keyframe' && c.status === 'fail')) {
       summary = 'readiness.coverOutside';
+    } else if (checks.some((c) => c.id === 'leadin' && c.status === 'fail')) {
+      summary = 'readiness.leadinTooShort';
     } else if (checks.some((c) => c.id === 'duration' && c.status === 'pass')) {
       // With a good length, only a low frame rate can take a clip below "ready".
       summary = 'readiness.lowFps';

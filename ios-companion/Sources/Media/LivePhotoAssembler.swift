@@ -84,7 +84,7 @@ struct LivePhotoAssembler: LivePhotoAssembling {
 
         let auth = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
         guard auth == .authorized || auth == .limited else {
-            throw CompanionError.writeFailed("没有相册写入权限，请在系统设置中允许添加照片 / Photos add permission denied.")
+            throw CompanionError.writeFailed(L10n.tr("error.photosAddDenied"))
         }
 
         try await PHPhotoLibrary.shared().performChanges {

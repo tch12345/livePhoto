@@ -105,10 +105,14 @@ pub fn inject_into_mov_bytes(
         }
     }
 
-    // FFmpeg writes 1000 units a second and AVFoundation 600, so this must come from the file.
+    // FFmpeg writes 1000 or 11,289,600 units a second and AVFoundation 600, so this must come from the file.
     let movie_timescale = movie_timescale
         .ok_or_else(|| BridgeError::native("write_failed", "MOV has no usable mvhd atom"))?;
     let movie_units = |secs: f64| (secs * movie_timescale as f64).round() as u32;
+    // Floor `still-image-time` start so sub-microsecond rounding can NEVER place the edit list
+    // even 1 tick AFTER the target video frame's exact PTS (which causes iOS VCPSettlingEffectAnalyzer
+    // to miss the cover frame in `CMTimeRangeContainsTime` and fail with NUError Code=3).
+    let movie_units_floor = |secs: f64| (secs * movie_timescale as f64).floor() as u32;
 
     let track_a_id = next_track_id;
     let track_b_id = next_track_id + 1;
@@ -120,9 +124,22 @@ pub fn inject_into_mov_bytes(
             // We write a fresh top-level QuickTime `meta` with `content.identifier` below
             continue;
         }
+        if &child.kind == b"udta"
+            && (moov_body[child.start..child.end]
+                .windows(b"content.identifier".len())
+                .any(|w| w == b"content.identifier")
+                || moov_body[child.start..child.end]
+                    .windows(b"Lavf".len())
+                    .any(|w| w == b"Lavf"))
+        {
+            // Drop FFmpeg's `udta/meta` (encoder=Lavf / duplicate content.identifier) so only our
+            // clean top-level QuickTime `moov/meta` exists, matching Apple AVAssetWriter output.
+            continue;
+        }
         if &child.kind == b"mvhd" {
             let mut mvhd_bytes = moov_body[child.start..child.end].to_vec();
             patch_mvhd_next_track_id(&mut mvhd_bytes, updated_next_track_id);
+            patch_mvhd_creation_time(&mut mvhd_bytes);
             new_moov_body.extend_from_slice(&mvhd_bytes);
         } else {
             new_moov_body.extend_from_slice(&moov_body[child.start..child.end]);
@@ -135,7 +152,7 @@ pub fn inject_into_mov_bytes(
     // 2. Track A: `still-image-time` + `live-photo-still-image-transform`
     new_moov_body.extend_from_slice(&build_still_image_track(
         track_a_id,
-        movie_units(keyframe_offset_sec.clamp(0.0, safe_dur)),
+        movie_units_floor(keyframe_offset_sec.clamp(0.0, safe_dur)),
         movie_timescale.div_ceil(TIMESCALE),
         still_sample.len() as u32,
         still_offset,
@@ -222,33 +239,81 @@ fn full_box(kind: &[u8; 4], version: u8, flags: u32, payload: &[u8]) -> Vec<u8> 
 }
 
 fn build_content_identifier_meta(asset_id: &str) -> Vec<u8> {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(1_735_689_600);
+    let (year, month, day, hour, min, sec) = crate::exif_apple::unix_secs_to_utc(secs);
+    let creation_iso = format!("{year:04}-{month:02}-{day:02}T{hour:02}:{min:02}:{sec:02}+0000");
+
     // hdlr (mdta)
     let mut hdlr_body = vec![0u8; 20];
     hdlr_body[4..8].copy_from_slice(b"mdta");
     let hdlr = full_box(b"hdlr", 0, 0, &hdlr_body);
 
-    // keys: 1 entry -> mdta / com.apple.quicktime.content.identifier
-    let key_name = b"com.apple.quicktime.content.identifier";
-    let key_entry = box32(b"mdta", key_name);
-    let mut keys_body = Vec::with_capacity(4 + key_entry.len());
-    keys_body.extend_from_slice(&1u32.to_be_bytes());
-    keys_body.extend_from_slice(&key_entry);
+    // keys:
+    //   1 -> mdta / com.apple.quicktime.content.identifier
+    //   2 -> mdta / com.apple.quicktime.creationdate
+    let key1 = box32(b"mdta", b"com.apple.quicktime.content.identifier");
+    let key2 = box32(b"mdta", b"com.apple.quicktime.creationdate");
+    let mut keys_body = Vec::with_capacity(4 + key1.len() + key2.len());
+    keys_body.extend_from_slice(&2u32.to_be_bytes());
+    keys_body.extend_from_slice(&key1);
+    keys_body.extend_from_slice(&key2);
     let keys = full_box(b"keys", 0, 0, &keys_body);
 
-    // ilst -> item index 1 -> data (type 1 = UTF-8)
-    let mut data_body = Vec::with_capacity(8 + asset_id.len());
-    data_body.extend_from_slice(&1u32.to_be_bytes()); // UTF-8
-    data_body.extend_from_slice(&0u32.to_be_bytes()); // locale
-    data_body.extend_from_slice(asset_id.as_bytes());
-    let data_atom = box32(b"data", &data_body);
-    let item_atom = box32(&1u32.to_be_bytes(), &data_atom);
-    let ilst = box32(b"ilst", &item_atom);
+    let make_utf8_item = |index: u32, text: &str| {
+        let mut data_body = Vec::with_capacity(8 + text.len());
+        data_body.extend_from_slice(&1u32.to_be_bytes()); // UTF-8
+        data_body.extend_from_slice(&0u32.to_be_bytes()); // locale
+        data_body.extend_from_slice(text.as_bytes());
+        let data_atom = box32(b"data", &data_body);
+        box32(&index.to_be_bytes(), &data_atom)
+    };
+    let item1 = make_utf8_item(1, asset_id);
+    let item2 = make_utf8_item(2, &creation_iso);
+    let mut ilst_body = Vec::with_capacity(item1.len() + item2.len());
+    ilst_body.extend_from_slice(&item1);
+    ilst_body.extend_from_slice(&item2);
+    let ilst = box32(b"ilst", &ilst_body);
 
     let mut meta_body = Vec::with_capacity(hdlr.len() + keys.len() + ilst.len());
     meta_body.extend_from_slice(&hdlr);
     meta_body.extend_from_slice(&keys);
     meta_body.extend_from_slice(&ilst);
     box32(b"meta", &meta_body)
+}
+
+/// Sets QuickTime `mvhd` creation_time and modification_time to the current Mac epoch (1904-01-01)
+/// when FFmpeg wrote 0 (which causes iOS Photos to display "30 November 1979").
+fn patch_mvhd_creation_time(mvhd_box: &mut [u8]) {
+    if mvhd_box.len() < 24 {
+        return;
+    }
+    const UNIX_TO_MAC_EPOCH: u64 = 2_082_844_800;
+    let mac_secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() + UNIX_TO_MAC_EPOCH)
+        .unwrap_or(3_818_534_400);
+    let version = mvhd_box[8];
+    if version == 0 && mvhd_box.len() >= 20 {
+        let cur = u32::from_be_bytes([mvhd_box[12], mvhd_box[13], mvhd_box[14], mvhd_box[15]]);
+        if cur == 0 {
+            let v = (mac_secs.min(u32::MAX as u64) as u32).to_be_bytes();
+            mvhd_box[12..16].copy_from_slice(&v);
+            mvhd_box[16..20].copy_from_slice(&v);
+        }
+    } else if version == 1 && mvhd_box.len() >= 28 {
+        let cur = u64::from_be_bytes([
+            mvhd_box[12], mvhd_box[13], mvhd_box[14], mvhd_box[15],
+            mvhd_box[16], mvhd_box[17], mvhd_box[18], mvhd_box[19],
+        ]);
+        if cur == 0 {
+            let v = mac_secs.to_be_bytes();
+            mvhd_box[12..20].copy_from_slice(&v);
+            mvhd_box[20..28].copy_from_slice(&v);
+        }
+    }
 }
 
 fn build_still_image_track(
@@ -274,7 +339,8 @@ fn build_still_image_track(
     keys_payload.extend_from_slice(&key2);
     let mebx = build_mebx_entry(&keys_payload);
 
-    // Edit list: empty edit until keyframe_offset_units, then the metadata item
+    // Edit list: empty edit until keyframe_offset_units (if > 0), then the 1-tick metadata item.
+    // Always write `elst` so `still-image-time` duration stays 1/600s even at offset 0.
     let edts = if keyframe_offset_units > 0 {
         let mut elst_body = Vec::with_capacity(4 + 24);
         elst_body.extend_from_slice(&2u32.to_be_bytes());
@@ -288,7 +354,12 @@ fn build_still_image_track(
         elst_body.extend_from_slice(&0x0001_0000u32.to_be_bytes());
         Some(box32(b"edts", &full_box(b"elst", 0, 0, &elst_body)))
     } else {
-        None
+        let mut elst_body = Vec::with_capacity(4 + 12);
+        elst_body.extend_from_slice(&1u32.to_be_bytes());
+        elst_body.extend_from_slice(&still_units.to_be_bytes());
+        elst_body.extend_from_slice(&0u32.to_be_bytes());
+        elst_body.extend_from_slice(&0x0001_0000u32.to_be_bytes());
+        Some(box32(b"edts", &full_box(b"elst", 0, 0, &elst_body)))
     };
 
     build_metadata_track(
@@ -656,9 +727,19 @@ mod tests {
 
         let count = |needle: &[u8]| bytes.windows(needle.len()).filter(|w| *w == needle).count();
         assert!(count(asset_id.as_bytes()) > 0, "asset_id missing");
+        assert_eq!(count(b"com.apple.quicktime.creationdate"), 1, "creationdate missing");
         for key in ["still-image-time", "live-photo-still-image-transform", "live-photo-info"] {
             assert!(count(format!("com.apple.quicktime.{key}").as_bytes()) > 0, "{key} is missing");
         }
+
+        // Verify mvhd creation_time was patched from 0 to a modern Mac-epoch timestamp (past 2024).
+        let moov_atom = parse_atoms(&bytes).unwrap().into_iter().find(|a| &a.kind == b"moov").unwrap();
+        let moov_body = &bytes[moov_atom.data_start..moov_atom.end];
+        let mvhd_atom = parse_atoms(moov_body).unwrap().into_iter().find(|a| &a.kind == b"mvhd").unwrap();
+        let creation_time = u32::from_be_bytes(
+            moov_body[mvhd_atom.data_start + 4..mvhd_atom.data_start + 8].try_into().unwrap(),
+        );
+        assert!(creation_time > 3_786_825_600, "mvhd creation_time should not stay 0 (1904/1979)");
         assert!(count(b"CMCaptureCore") > 0, "the version record is missing");
         let dimensions = [&b"dims"[..], &1080u32.to_be_bytes(), &1920u32.to_be_bytes()].concat();
         assert_eq!(count(&dimensions), 1, "the frame size is missing");
@@ -687,6 +768,91 @@ mod tests {
             let time = u64::from_le_bytes(entry[0x68..0x70].try_into().unwrap());
             assert!(previous < Some(time), "frame times must increase");
             previous = Some(time);
+        }
+    }
+
+    #[test]
+    fn offset_zero_still_image_writes_one_tick_elst_and_strips_duplicate_udta() {
+        let ftyp = box32(b"ftyp", b"qt  \x00\x00\x02\x00qt  ");
+        let mdat = box32(b"mdat", &[0u8; 32]);
+        let mut mvhd_body = vec![0u8; 96];
+        mvhd_body[8..12].copy_from_slice(&1000u32.to_be_bytes());
+        mvhd_body[92..96].copy_from_slice(&2u32.to_be_bytes());
+        let mvhd = full_box(b"mvhd", 0, 0, &mvhd_body);
+        let duplicate_udta = box32(b"udta", b"com.apple.quicktime.content.identifier=DUPLICATE");
+        let mut moov_body = Vec::new();
+        moov_body.extend_from_slice(&mvhd);
+        moov_body.extend_from_slice(&duplicate_udta);
+        let moov = box32(b"moov", &moov_body);
+
+        let mut mov = Vec::new();
+        mov.extend_from_slice(&ftyp);
+        mov.extend_from_slice(&mdat);
+        mov.extend_from_slice(&moov);
+
+        let times: Vec<f64> = (0..60).map(|i| f64::from(i) / 30.0).collect();
+        let asset_id = "11111111-2222-3333-4444-555555555555";
+        let bytes = inject_into_mov_bytes(&mov, asset_id, (1080, 1920), 2.0, &times, 0.0).unwrap();
+
+        assert!(!bytes.windows(b"DUPLICATE".len()).any(|w| w == b"DUPLICATE"));
+        assert_eq!(
+            bytes.windows(b"com.apple.quicktime.content.identifier".len())
+                .filter(|w| *w == b"com.apple.quicktime.content.identifier")
+                .count(),
+            1,
+            "content.identifier should appear exactly once"
+        );
+        // elst at offset 0 has 1 entry with still_units = ceil(1000/600) = 2 ticks, media_time = 0
+        let single_elst = [&1u32.to_be_bytes()[..], &2u32.to_be_bytes(), &0u32.to_be_bytes()].concat();
+        assert!(
+            bytes.windows(single_elst.len()).any(|w| w == single_elst.as_slice()),
+            "offset 0 must still emit a 1-entry elst so still-image-time stays 1 tick"
+        );
+    }
+
+    #[test]
+    fn still_image_time_range_always_contains_exact_repeating_fraction_frame_pts() {
+        // FFmpeg's real mvhd timescale for 30/60fps video + 44.1kHz audio is 11,289,600 Hz.
+        // Repeating fractions 56/30 (1.866666...), 68/30 (2.266666...), and 112/60 must land
+        // AT OR BEFORE the exact frame tick so iOS `CMTimeRangeContainsTime(stillRange, pts)` is true.
+        let mvhd_ts = 11_289_600u32;
+        let ftyp = box32(b"ftyp", b"qt  \x00\x00\x02\x00qt  ");
+        let mdat = box32(b"mdat", &[0u8; 32]);
+        let mut mvhd_body = vec![0u8; 96];
+        mvhd_body[8..12].copy_from_slice(&mvhd_ts.to_be_bytes());
+        mvhd_body[92..96].copy_from_slice(&2u32.to_be_bytes());
+        let mvhd = full_box(b"mvhd", 0, 0, &mvhd_body);
+        let lavf_udta = box32(b"udta", b"encoder=Lavf63.16.100");
+        let mut moov_body = Vec::new();
+        moov_body.extend_from_slice(&mvhd);
+        moov_body.extend_from_slice(&lavf_udta);
+        let moov = box32(b"moov", &moov_body);
+        let mut mov = Vec::new();
+        mov.extend_from_slice(&ftyp);
+        mov.extend_from_slice(&mdat);
+        mov.extend_from_slice(&moov);
+
+        let times: Vec<f64> = (0..90).map(|i| f64::from(i) / 30.0).collect();
+        let still_units = mvhd_ts.div_ceil(TIMESCALE); // 18,816 ticks = 1/600s
+        for (frame_idx, exact_ticks) in [(56usize, 21_073_920u32), (68usize, 25_589_760u32)] {
+            let bytes = inject_into_mov_bytes(
+                &mov,
+                "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE",
+                (1920, 1080),
+                3.0,
+                &times,
+                times[frame_idx],
+            )
+            .unwrap();
+            assert!(!bytes.windows(b"Lavf".len()).any(|w| w == b"Lavf"), "Lavf udta should be stripped");
+            // Locate 2-entry elst inside Track A
+            let elst_pos = bytes.windows(8).position(|w| w == b"elst\0\0\0\0").unwrap();
+            let elst_start = u32::from_be_bytes(bytes[elst_pos + 12..elst_pos + 16].try_into().unwrap());
+            assert!(
+                elst_start <= exact_ticks && exact_ticks < elst_start + still_units,
+                "frame #{frame_idx} exact tick {exact_ticks} fell outside stillRange [{elst_start}, {})",
+                elst_start + still_units
+            );
         }
     }
 }

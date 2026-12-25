@@ -3,8 +3,8 @@
 use std::ffi::{c_char, CStr, CString};
 
 use livephoto_core::{
-    ClipEdit, ConversionResult, DeviceVideoItem, EditedClip, ImportOutcome, PermissionStatus,
-    PulledVideo, VideoMetadata,
+    CheckStatus, ClipEdit, ConversionResult, DeviceVideoItem, EditedClip, ImportOutcome,
+    MotionAnalysis, PermissionStatus, PulledVideo, VideoMetadata,
 };
 use serde::Deserialize;
 use thiserror::Error;
@@ -139,6 +139,21 @@ pub fn extract_frame_preview(
     let c_path = CString::new(path).map_err(|_| BridgeError::InvalidString)?;
     // SAFETY: c_path is valid for the duration of the FFI call.
     unsafe { consume_c_json(lp_extract_frame_data_url(c_path.as_ptr(), time_sec, max_width)) }
+}
+
+/// Pixel-level motion scanning is currently implemented via FFmpeg on Windows; on macOS we return
+/// `total_frames: 0` to signal honestly that pixel smoothness was not measured.
+pub fn analyze_clip_motion(
+    _video_path: &str,
+    _start_sec: f64,
+    _duration_sec: f64,
+) -> Result<MotionAnalysis, BridgeError> {
+    Ok(MotionAnalysis {
+        status: CheckStatus::Pass,
+        total_frames: 0,
+        frozen_frames: 0,
+        jump_spikes: 0,
+    })
 }
 
 /// A small JPEG data URL of an image file, no longer than `max_size` pixels on its long side.

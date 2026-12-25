@@ -18,6 +18,7 @@ pub fn run() {
             commands::pick_android_motion_photo,
             commands::probe_video,
             commands::evaluate_wallpaper,
+            commands::analyze_clip_motion,
             commands::extract_frame_preview,
             commands::convert_video,
             commands::import_to_photos,

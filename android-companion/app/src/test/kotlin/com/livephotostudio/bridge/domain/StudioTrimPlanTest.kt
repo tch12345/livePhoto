@@ -145,4 +145,46 @@ class StudioTrimPlanTest {
         assertEquals(1080, neg270.displayWidth)
         assertEquals(1920, neg270.displayHeight)
     }
+
+    @Test
+    fun evaluateStudioReadiness_scoresGoldenLeadIn4KAndShortClips() {
+        val portrait1080 = StudioVideoInfo(
+            uriString = "content://media/1",
+            displayName = "smooth.mp4",
+            durationMs = 6000L,
+            width = 1080,
+            height = 1920,
+            rotationDegrees = 0,
+            fileSizeBytes = 8_000_000L,
+        )
+        val goldenPlan = recommendedTrimWindow(durationMs = 6000L)
+        val golden = evaluateStudioReadiness(portrait1080, goldenPlan)
+        assertEquals(MotionPassVerdict.PASS, golden.verdict)
+        assertEquals(100, golden.score)
+        assertTrue(golden.androidGalleryPass)
+        assertTrue(golden.iphoneLockScreenPass)
+
+        // Cover frame too close to start (< 250ms) fails FRC lead-in check
+        val earlyCoverPlan = clampTrimWindow(6000L, 0L, 2500L, 100L)
+        val earlyCover = evaluateStudioReadiness(portrait1080, earlyCoverPlan)
+        assertEquals(MotionPassVerdict.FAIL, earlyCover.verdict)
+        assertFalse(earlyCover.iphoneLockScreenPass)
+        assertTrue(earlyCover.androidGalleryPass)
+
+        // 4K clip passes Android Gallery, but flags CAUTION for iPhone Lock Screen
+        val video4K = portrait1080.copy(width = 2160, height = 3840)
+        val report4K = evaluateStudioReadiness(video4K, goldenPlan)
+        assertEquals(MotionPassVerdict.CAUTION, report4K.verdict)
+        assertEquals(85, report4K.score)
+        assertTrue(report4K.androidGalleryPass)
+        assertFalse(report4K.iphoneLockScreenPass)
+
+        // Very short clip (< 500ms) fails both platforms
+        val tinyVideo = portrait1080.copy(durationMs = 300L)
+        val tinyPlan = recommendedTrimWindow(durationMs = 300L)
+        val tinyReport = evaluateStudioReadiness(tinyVideo, tinyPlan)
+        assertEquals(MotionPassVerdict.FAIL, tinyReport.verdict)
+        assertFalse(tinyReport.androidGalleryPass)
+        assertFalse(tinyReport.iphoneLockScreenPass)
+    }
 }

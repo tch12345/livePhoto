@@ -32,6 +32,26 @@
     <string name="studio_grade_short_desc">Valid as a Motion Photo, though 1.5–3.0s gives smoother playback and better iPhone Lock Screen support.</string>
     <string name="studio_grade_too_short_title">Very Short Video (Under 0.5s)</string>
     <string name="studio_grade_too_short_desc">The source video is shorter than 0.5s. The full clip will be packaged losslessly.</string>
+    <string name="studio_verdict_pass">PASS · Ready (%1$d/100)</string>
+    <string name="studio_verdict_caution">RISK · Check Notes (%1$d/100)</string>
+    <string name="studio_verdict_fail">FAIL · Needs Fix (%1$d/100)</string>
+    <string name="studio_pill_android_pass">Android Gallery: PASS</string>
+    <string name="studio_pill_android_fail">Android Gallery: FAIL</string>
+    <string name="studio_pill_iphone_pass">iPhone Lock Screen: PASS</string>
+    <string name="studio_pill_iphone_caution">iPhone Lock Screen: RISK</string>
+    <string name="studio_check_duration_pass">Duration 1.5–3.0s optimal</string>
+    <string name="studio_check_duration_warn">Duration under 1.5s (1.5–3.0s recommended)</string>
+    <string name="studio_check_duration_fail">Duration under 0.5s (too short for motion)</string>
+    <string name="studio_check_leadin_pass">Cover lead-in OK (&gt;=0.45s before cover)</string>
+    <string name="studio_check_leadin_warn">Cover lead-in tight (move cover later for iPhone)</string>
+    <string name="studio_check_leadin_fail">Cover too close to start (&lt;0.25s; tap Optimal 2.5s)</string>
+    <string name="studio_check_iphone_res_pass">Resolution fits iPhone Lock Screen (&lt;=1920×1440)</string>
+    <string name="studio_check_iphone_res_warn">4K+ plays on Android; iPhone Lock Screen resizes on transfer</string>
+    <string name="studio_check_android_pass">Samsung SEFT + Google XMP dual metadata</string>
+    <string name="studio_check_android_fail">Clip too short for Android Motion Photo</string>
+    <string name="badge_pass_score">PASS · %1$d</string>
+    <string name="badge_caution_score">RISK · %1$d</string>
+    <string name="badge_fail_score">FAIL · %1$d</string>
     <string name="studio_meta_title">Clip Details</string>
     <string name="studio_meta_source_duration">Source %1$s</string>
     <string name="studio_action_create">Create &amp; Save Motion Photo</string>

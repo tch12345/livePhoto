@@ -11,19 +11,11 @@ enum RecentItemKind: String, Codable, Equatable, Sendable {
     case fromAndroid
     case fromPC
 
-    var badgeCN: String {
+    var badgeTitle: String {
         switch self {
-        case .created: return "本机工作台"
-        case .fromAndroid: return "来自安卓"
-        case .fromPC: return "来自电脑"
-        }
-    }
-
-    var badgeEN: String {
-        switch self {
-        case .created: return "Studio"
-        case .fromAndroid: return "Android"
-        case .fromPC: return "PC"
+        case .created: return L10n.tr("recent.kind.created")
+        case .fromAndroid: return L10n.tr("recent.kind.fromAndroid")
+        case .fromPC: return L10n.tr("recent.kind.fromPC")
         }
     }
 
@@ -49,6 +41,7 @@ struct RecentItem: Identifiable, Codable, Equatable, Sendable {
     let frameCount: Int
     let mode: String
     let wallpaperReady: Bool
+    let wallpaperScore: Int?
     /// Filenames relative to `RecentStore.mediaDirectoryURL` so paths survive sandbox UUID changes.
     let thumbnailFileName: String?
     let photoFileName: String?
@@ -128,6 +121,7 @@ final class RecentStore: ObservableObject {
             frameCount: result.frameCount,
             mode: result.mode,
             wallpaperReady: result.wallpaperReady,
+            wallpaperScore: result.wallpaperScore,
             thumbnailFileName: result.thumbnailURL?.lastPathComponent,
             photoFileName: result.photoURL.lastPathComponent,
             videoFileName: result.videoURL.lastPathComponent
@@ -153,7 +147,7 @@ final class RecentStore: ObservableObject {
         let item = RecentItem(
             id: UUID(),
             createdAt: Date(),
-            title: title.isEmpty ? (kind == .fromAndroid ? "Android Motion Photo" : "PC Live Photo") : title,
+            title: title.isEmpty ? (kind == .fromAndroid ? L10n.tr("recent.defaultAndroid") : L10n.tr("recent.defaultPC")) : title,
             kind: kind,
             width: 0,
             height: 0,
@@ -162,6 +156,7 @@ final class RecentStore: ObservableObject {
             frameCount: 0,
             mode: "imported",
             wallpaperReady: true,
+            wallpaperScore: nil,
             thumbnailFileName: thumbName,
             photoFileName: nil,
             videoFileName: nil
@@ -230,7 +225,7 @@ final class RecentStore: ObservableObject {
             let backupURL = appSupportDirectory.appendingPathComponent("recent.damaged-\(stamp).json")
             try? fileManager.moveItem(at: indexFileURL, to: backupURL)
             items = []
-            damagedHistoryNotice = "历史记录文件已损坏，原文件已备份为 \(backupURL.lastPathComponent)。\nDamaged history preserved as \(backupURL.lastPathComponent)."
+            damagedHistoryNotice = L10n.tr("recent.damaged", backupURL.lastPathComponent)
         }
     }
 

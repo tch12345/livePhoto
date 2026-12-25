@@ -28,6 +28,7 @@ struct StudioCreationResult: Equatable, Sendable {
     let fps: Double
     let frameCount: Int
     let wallpaperReady: Bool
+    let wallpaperScore: Int
 }
 
 /// Contract for on-device video probing, frame preview extraction, and Lock Screen Live Photo creation.
@@ -65,19 +66,19 @@ struct VideoStudioEngine: VideoStudioProcessing {
 
     func probeVideo(url: URL) async throws -> StudioVideoMetadata {
         guard FileManager.default.fileExists(atPath: url.path) else {
-            throw CompanionError.invalidMedia("找不到视频文件 / Video file not found")
+            throw CompanionError.invalidMedia(L10n.tr("error.videoNotFound"))
         }
 
         let asset = AVURLAsset(url: url)
         let duration = try await asset.load(.duration)
         let durationSec = CMTimeGetSeconds(duration)
         guard durationSec.isFinite && durationSec > 0.05 else {
-            throw CompanionError.invalidMedia("视频时长无效或过短 / Video duration is invalid or too short")
+            throw CompanionError.invalidMedia(L10n.tr("error.videoTooShort"))
         }
 
         let videoTracks = try await asset.loadTracks(withMediaType: .video)
         guard let videoTrack = videoTracks.first else {
-            throw CompanionError.invalidMedia("文件中没有视频轨道 / No video track found")
+            throw CompanionError.invalidMedia(L10n.tr("error.noVideoTrack"))
         }
         let audioTracks = (try? await asset.loadTracks(withMediaType: .audio)) ?? []
 
@@ -207,7 +208,7 @@ struct VideoStudioEngine: VideoStudioProcessing {
         let keyframeOffsetSec = max(0.0, min(clampedKeyframe - clampedStart, clampedDuration))
 
         // Step 1: Full-resolution cover still (keeps original 4K sharpness even when video scales for Lock Screen)
-        onProgress(0.18, "正在提取原画封面帧… / Extracting full-resolution cover still...")
+        onProgress(0.18, L10n.tr("studio.create.extractingCover"))
         let stagedCoverURL = try await ImageEncoder.writeVideoFrameStillWithAssetId(
             asset: asset,
             timeSec: clampedKeyframe,
@@ -216,10 +217,18 @@ struct VideoStudioEngine: VideoStudioProcessing {
         )
         let previewJPEGData = ImageEncoder.makePreviewJPEG(from: stagedCoverURL, maxPixelSize: 900)
 
-        // Step 2: Decide lossless passthrough vs single-pass HEVC re-encode
+        // Step 2: Decide lossless passthrough vs single-pass HEVC re-encode.
+        // Cutting at a non-zero start time with passthrough copies hidden pre-roll frames from the
+        // previous IDR keyframe, which can leave the visible clip with zero keyframes and cause iOS
+        // Lock Screen FRC to reject motion. Re-encode cleanly for non-zero starts unless the user
+        // explicitly locked lossless passthrough.
         let effectiveResize = losslessPassthrough ? nil : autoAdjustSize
         let effectiveTargetFPS = losslessPassthrough ? nil : targetFPS
-        let usePassthrough = meta.isPassthroughCompatible && effectiveResize == nil && effectiveTargetFPS == nil
+        let needsCleanStartKeyframe = !losslessPassthrough && clampedStart > 0.05
+        let usePassthrough = meta.isPassthroughCompatible
+            && effectiveResize == nil
+            && effectiveTargetFPS == nil
+            && !needsCleanStartKeyframe
 
         let stagedMovURL = stagingDir.appendingPathComponent("paired.mov")
         let timeRange = CMTimeRange(
@@ -228,9 +237,9 @@ struct VideoStudioEngine: VideoStudioProcessing {
         )
 
         if usePassthrough {
-            onProgress(0.45, "正在无损直通封装锁屏实况视频… / Losslessly remuxing Live Photo MOV...")
+            onProgress(0.45, L10n.tr("studio.create.remuxing"))
         } else {
-            onProgress(0.45, "正在高质量编码适配锁屏尺寸/帧率… / Encoding Lock Screen HEVC MOV...")
+            onProgress(0.45, L10n.tr("studio.create.encoding"))
         }
 
         let modeString: String = try await withCheckedThrowingContinuation { continuation in
@@ -280,14 +289,14 @@ struct VideoStudioEngine: VideoStudioProcessing {
         }
 
         // Step 3: Reopen and verify the finalized MOV (all 3 Lock Screen metadata entries + real frame count)
-        onProgress(0.76, "正在复检锁屏元数据与帧完整性… / Verifying Lock Screen metadata & frames...")
+        onProgress(0.76, L10n.tr("studio.create.verifying"))
         let verified = try await Self.verifyPairedMovie(at: stagedMovURL, assetId: assetId)
 
         // Step 4: Save natively into Photos via PHAssetCreationRequest
-        onProgress(0.88, "正在写入系统相册（原生实况照片）… / Saving native Live Photo to Photos...")
+        onProgress(0.88, L10n.tr("studio.create.savingPhotos"))
         let auth = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
         guard auth == .authorized || auth == .limited else {
-            throw CompanionError.photoLibrary("没有相册写入权限，请在「设置 > 隐私 > 照片」中允许添加照片。\nPhotos add permission denied.")
+            throw CompanionError.photoLibrary(L10n.tr("error.photosAddDenied"))
         }
 
         try await PHPhotoLibrary.shared().performChanges {
@@ -297,7 +306,7 @@ struct VideoStudioEngine: VideoStudioProcessing {
         }
 
         // Step 5: Persist finished pair to RecentMedia for instant Send-to-Android QR sharing
-        onProgress(0.96, "正在归档本地副本以便随时发给安卓… / Caching Live Photo for instant sharing...")
+        onProgress(0.96, L10n.tr("studio.create.caching"))
         try FileManager.default.createDirectory(at: destinationDir, withIntermediateDirectories: true)
         let prefix = "studio-\(UUID().uuidString.lowercased())"
         let coverExt = stagedCoverURL.pathExtension.isEmpty ? "heic" : stagedCoverURL.pathExtension
@@ -336,7 +345,7 @@ struct VideoStudioEngine: VideoStudioProcessing {
             keyframeSec: min(keyframeOffsetSec, verified.durationSec)
         )
 
-        onProgress(1.0, "完成！已存入系统相册 / Done! Saved to Photos")
+        onProgress(1.0, L10n.tr("studio.create.done"))
 
         let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
         return StudioCreationResult(
@@ -352,7 +361,8 @@ struct VideoStudioEngine: VideoStudioProcessing {
             height: verified.height,
             fps: verified.fps,
             frameCount: verified.frameCount,
-            wallpaperReady: report.ready
+            wallpaperReady: report.ready,
+            wallpaperScore: report.score
         )
     }
 
@@ -395,7 +405,7 @@ struct VideoStudioEngine: VideoStudioProcessing {
             nominalFrameRate: nominalFrameRate
         )
         guard !frames.isEmpty else {
-            throw CompanionError.exportFailed("未能读取视频帧 / Could not read video frames")
+            throw CompanionError.exportFailed(L10n.tr("error.noVideoFrames"))
         }
 
         let reader = try AVAssetReader(asset: asset)
@@ -481,7 +491,15 @@ struct VideoStudioEngine: VideoStudioProcessing {
                 value: [1, 0, 0, 0, 1, 0, 0, 0, 1] as NSArray
             ),
         ]
-        let stillStart = CMTimeAdd(timeRange.start, CMTime(seconds: keyframeOffsetSec, preferredTimescale: 600))
+        let maxStillStart = CMTimeSubtract(timeRange.end, CMTime(value: 2, timescale: 600))
+        let rawStillStart = CMTimeAdd(timeRange.start, CMTime(seconds: keyframeOffsetSec, preferredTimescale: 600))
+        // Snap `stillStart` to the exact CMTime of a real video frame so `CMTimeRangeContainsTime`
+        // inside iOS VCPSettlingEffectAnalyzer never misses the cover frame due to float rounding.
+        let tolerance = CMTime(value: 1, timescale: 1000)
+        let snappedStillStart = frames.last(where: { CMTimeCompare($0.start, CMTimeAdd(rawStillStart, tolerance)) <= 0 })?.start
+            ?? frames.first?.start
+            ?? timeRange.start
+        let stillStart = min(max(snappedStillStart, timeRange.start), max(timeRange.start, maxStillStart))
         let stillRange = CMTimeRange(start: stillStart, duration: CMTime(value: 1, timescale: 600))
         guard metaAdaptor.append(AVTimedMetadataGroup(items: stillItems, timeRange: stillRange)) else {
             throw writer.error ?? CompanionError.exportFailed("Could not write still-image-time metadata")
@@ -666,7 +684,7 @@ struct VideoStudioEngine: VideoStudioProcessing {
         )
         let sourceOffsets = sourceFrames.map { max(0.0, CMTimeSubtract($0.start, timeRange.start).seconds) }
         guard let firstOffset = sourceOffsets.first else {
-            throw CompanionError.exportFailed("未能读取视频帧 / No source frames available")
+            throw CompanionError.exportFailed(L10n.tr("error.noVideoFrames"))
         }
 
         let clipLength = max(0.5, timeRange.duration.seconds)
@@ -805,7 +823,13 @@ struct VideoStudioEngine: VideoStudioProcessing {
                 value: [1, 0, 0, 0, 1, 0, 0, 0, 1] as NSArray
             ),
         ]
-        let stillStart = CMTimeAdd(timeRange.start, CMTime(seconds: coverOffset, preferredTimescale: 600))
+        let maxStillStart = CMTimeSubtract(timeRange.end, CMTime(value: 2, timescale: 600))
+        let rawStillStart = CMTimeAdd(timeRange.start, CMTime(seconds: coverOffset, preferredTimescale: 60000))
+        let tolerance = CMTime(value: 1, timescale: 1000)
+        let snappedStillStart = outputFrameRanges.last(where: { CMTimeCompare($0.start, CMTimeAdd(rawStillStart, tolerance)) <= 0 })?.start
+            ?? outputFrameRanges.first?.start
+            ?? timeRange.start
+        let stillStart = min(max(snappedStillStart, timeRange.start), max(timeRange.start, maxStillStart))
         let stillRange = CMTimeRange(start: stillStart, duration: CMTime(value: 1, timescale: 600))
         guard metaAdaptor.append(AVTimedMetadataGroup(items: stillItems, timeRange: stillRange)) else {
             throw writer.error ?? CompanionError.exportFailed("Could not write still-image-time metadata")
@@ -976,7 +1000,7 @@ struct VideoStudioEngine: VideoStudioProcessing {
         )
         let readId = try await idItems.first?.load(.stringValue)
         guard readId == assetId else {
-            throw CompanionError.writeFailed("输出视频缺少 Live Photo Content Identifier / Missing Live Photo identifier")
+            throw CompanionError.writeFailed(L10n.tr("error.missingContentIdentifier"))
         }
 
         var describedIdentifiers = Set<String>()
@@ -994,14 +1018,14 @@ struct VideoStudioEngine: VideoStudioProcessing {
             LockScreenMetadata.stillImageTransformIdentifier,
             LockScreenMetadata.livePhotoInfoIdentifier,
         ] where !describedIdentifiers.contains(required) {
-            throw CompanionError.writeFailed("输出视频缺少锁屏元数据：\(required) / Missing metadata: \(required)")
+            throw CompanionError.writeFailed(L10n.tr("error.missingLockScreenMetadata", required))
         }
 
         let duration = try await movie.load(.duration)
         let durationSec = max(0.0, CMTimeGetSeconds(duration))
         let videoTracks = try await movie.loadTracks(withMediaType: .video)
         guard let videoTrack = videoTracks.first else {
-            throw CompanionError.writeFailed("输出视频缺少视频轨道 / Output movie has no video track")
+            throw CompanionError.writeFailed(L10n.tr("error.outputNoVideoTrack"))
         }
         let (transform, naturalSize, nominalFps) = try await videoTrack.load(
             .preferredTransform,
@@ -1032,7 +1056,7 @@ struct VideoStudioEngine: VideoStudioProcessing {
                         count += CMSampleBufferGetNumSamples(sample)
                     }
                     guard reader.status == .completed, count > 0 else {
-                        throw CompanionError.writeFailed("输出视频帧数异常（\(count) 帧） / Output movie has \(count) frames")
+                        throw CompanionError.writeFailed(L10n.tr("error.outputBadFrameCount", count))
                     }
                     continuation.resume(returning: count)
                 } catch {
@@ -1071,9 +1095,10 @@ struct VideoStudioEngine: VideoStudioProcessing {
 
         var starts: [CMTime] = []
         var lastEnd = timeRange.start
+        let minVisiblePTS = CMTimeSubtract(timeRange.start, CMTime(value: 1, timescale: 600))
         while let sample = output.copyNextSampleBuffer() {
             let pts = CMSampleBufferGetOutputPresentationTimeStamp(sample)
-            if CMSampleBufferGetNumSamples(sample) > 0, pts.isNumeric, pts < timeRange.end {
+            if CMSampleBufferGetNumSamples(sample) > 0, pts.isNumeric, pts >= minVisiblePTS, pts < timeRange.end {
                 starts.append(pts)
                 let dur = CMSampleBufferGetOutputDuration(sample)
                 let sampleEnd = (dur.isNumeric && dur.seconds > 0) ? CMTimeAdd(pts, dur) : pts
@@ -1105,7 +1130,7 @@ struct VideoStudioEngine: VideoStudioProcessing {
         let tolerance = 0.1 + 1.0 / Double(max(1.0, nominalFrameRate))
         guard lastEnd.seconds >= expected - tolerance else {
             throw CompanionError.exportFailed(
-                String(format: "视频读取不完整（仅读到 %.2fs / 预期 %.2fs）", lastEnd.seconds, expected)
+                L10n.tr("error.incompleteVideoRead", lastEnd.seconds, expected)
             )
         }
     }

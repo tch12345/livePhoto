@@ -176,3 +176,94 @@ test('a clip that is not ready always comes with a wallpaper warning', () => {
     { ...metadata, duration_sec: 0.8 }, { durationSec: 0.8, keyframeSec: 0.6, startSec: 0 });
   assert.equal(short.summary, I18n.t('readiness.tooShort'));
 });
+
+function walkFiles(rootUrl, ext) {
+  const results = [];
+  for (const entry of fs.readdirSync(rootUrl, { withFileTypes: true })) {
+    const child = new URL(entry.isDirectory() ? `${entry.name}/` : entry.name, rootUrl);
+    if (entry.isDirectory()) results.push(...walkFiles(child, ext));
+    else if (entry.name.endsWith(ext)) results.push(child);
+  }
+  return results;
+}
+
+function parseAppleStrings(source, label) {
+  const entries = new Map();
+  for (const match of source.matchAll(/^"([^"]+)"\s*=\s*"((?:\\.|[^"\\])*)";/gm)) {
+    const [, key, val] = match;
+    assert.ok(!entries.has(key), `${label} has duplicate key: ${key}`);
+    assert.ok(val.trim().length > 0, `${label} has empty value for: ${key}`);
+    entries.set(key, val);
+  }
+  return entries;
+}
+
+const printfPlaceholders = (text) => [...text.matchAll(/%(?:\d+\$)?(?:\.\d+)?[@dfsu]/g)].map((m) => m[0]).sort();
+
+test('iOS en.lproj and zh-Hans.lproj string tables match and every L10n.tr key exists', () => {
+  const root = new URL('../ios-companion/', import.meta.url);
+  for (const table of ['Localizable.strings', 'InfoPlist.strings']) {
+    const en = parseAppleStrings(fs.readFileSync(new URL(`Resources/en.lproj/${table}`, root), 'utf8'), `en/${table}`);
+    const zh = parseAppleStrings(fs.readFileSync(new URL(`Resources/zh-Hans.lproj/${table}`, root), 'utf8'), `zh-Hans/${table}`);
+    assert.ok(en.size > 0, `${table} should not be empty`);
+    assert.deepEqual([...zh.keys()].sort(), [...en.keys()].sort(), `zh-Hans/${table} keys differ from en`);
+    for (const [key, enVal] of en) {
+      assert.doesNotMatch(enVal, /\p{Script=Han}/u, `en/${table} contains Han in ${key}`);
+      assert.deepEqual(printfPlaceholders(zh.get(key)), printfPlaceholders(enVal), `${table} placeholders differ for ${key}`);
+    }
+  }
+
+  const enLocalizable = parseAppleStrings(
+    fs.readFileSync(new URL('Resources/en.lproj/Localizable.strings', root), 'utf8'),
+    'en/Localizable.strings',
+  );
+  const swiftFiles = walkFiles(new URL('Sources/', root), '.swift');
+  let usedKeys = 0;
+  for (const fileUrl of swiftFiles) {
+    const source = fs.readFileSync(fileUrl, 'utf8');
+    const name = fileUrl.pathname.split('/').pop();
+    for (const match of source.matchAll(/L10n\.tr\("([^"]+)"/g)) {
+      usedKeys += 1;
+      assert.ok(enLocalizable.has(match[1]), `${name}: missing iOS L10n key "${match[1]}"`);
+    }
+    if (name !== 'BridgeHTMLTemplates.swift') {
+      assert.doesNotMatch(source, /"[^"]*\p{Script=Han}[^"]*"/u, `${name}: hardcoded Chinese string literal`);
+    }
+  }
+  assert.ok(usedKeys > 80, `expected >80 L10n.tr usages in iOS Swift files, got ${usedKeys}`);
+});
+
+function parseAndroidStrings(source, label) {
+  const entries = new Map();
+  for (const match of source.matchAll(/<string\s+name="([^"]+)">([\s\S]*?)<\/string>/g)) {
+    const [, key, val] = match;
+    assert.ok(!entries.has(key), `${label} has duplicate key: ${key}`);
+    assert.ok(val.trim().length > 0, `${label} has empty value for: ${key}`);
+    entries.set(key, val);
+  }
+  return entries;
+}
+
+test('Android values/strings.xml and values-zh-rCN/strings.xml match and every R.string exists', () => {
+  const root = new URL('../android-companion/app/src/main/', import.meta.url);
+  const en = parseAndroidStrings(fs.readFileSync(new URL('res/values/strings.xml', root), 'utf8'), 'values/strings.xml');
+  const zh = parseAndroidStrings(fs.readFileSync(new URL('res/values-zh-rCN/strings.xml', root), 'utf8'), 'values-zh-rCN/strings.xml');
+  assert.ok(en.size > 100);
+  assert.deepEqual([...zh.keys()].sort(), [...en.keys()].sort(), 'values-zh-rCN/strings.xml keys differ from en');
+  for (const [key, enVal] of en) {
+    assert.doesNotMatch(enVal, /\p{Script=Han}/u, `values/strings.xml contains Han in ${key}`);
+    assert.deepEqual(printfPlaceholders(zh.get(key)), printfPlaceholders(enVal), `Android placeholders differ for ${key}`);
+  }
+
+  const ktFiles = walkFiles(new URL('kotlin/', root), '.kt');
+  let usedKeys = 0;
+  for (const fileUrl of ktFiles) {
+    const source = fs.readFileSync(fileUrl, 'utf8');
+    const name = fileUrl.pathname.split('/').pop();
+    for (const match of source.matchAll(/R\.string\.([a-z0-9_]+)/g)) {
+      usedKeys += 1;
+      assert.ok(en.has(match[1]), `${name}: missing Android R.string.${match[1]}`);
+    }
+  }
+  assert.ok(usedKeys > 80, `expected >80 R.string usages in Android Kotlin files, got ${usedKeys}`);
+});

@@ -46,7 +46,7 @@ struct LivePhotoExporter: LivePhotoExporting {
         to outputDir: URL
     ) async throws -> ExportedLivePhotoPair {
         guard let asset = PHAsset.fetchAssets(withLocalIdentifiers: [localIdentifier], options: nil).firstObject else {
-            throw CompanionError.photoLibrary("无法读取所选照片，请确认已授权相册访问权限。\nCould not access selected asset.")
+            throw CompanionError.photoLibrary(L10n.tr("error.assetUnreadable"))
         }
 
         let resources = PHAssetResource.assetResources(for: asset)
@@ -56,7 +56,7 @@ struct LivePhotoExporter: LivePhotoExporting {
             ?? resources.first(where: { $0.type == .pairedVideo })
 
         guard let photoRes, let videoRes else {
-            throw CompanionError.photoLibrary("所选照片不是实况照片（缺少配对视频）。请选择带有 LIVE 标记的照片。\nSelected item is not a Live Photo.")
+            throw CompanionError.photoLibrary(L10n.tr("error.notLivePhoto"))
         }
 
         let opts = PHAssetResourceRequestOptions()

@@ -36,36 +36,36 @@ struct RecentView: View {
                             recentStore.delete(at: offsets)
                         }
                     } header: {
-                        Text("共 \(recentStore.items.count) 条记录 · \(recentStore.items.count) items")
+                        Text(L10n.tr("recent.count", recentStore.items.count))
                     }
                 }
                 .listStyle(.insetGrouped)
             }
         }
         .background(Color(uiColor: .systemGroupedBackground))
-        .navigationTitle("最近 · Recent")
+        .navigationTitle(L10n.tr("nav.recentTitle"))
         .toolbar {
             if !recentStore.items.isEmpty {
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button(role: .destructive) {
                         confirmClearAll = true
                     } label: {
-                        Text("清空")
+                        Text(L10n.tr("recent.clear"))
                     }
                 }
             }
         }
         .confirmationDialog(
-            "清空最近记录？/ Clear Recent History?",
+            L10n.tr("recent.clearDialog.title"),
             isPresented: $confirmClearAll,
             titleVisibility: .visible
         ) {
-            Button("清空本地记录（不影响系统相册）/ Clear Records", role: .destructive) {
+            Button(L10n.tr("recent.clearDialog.confirm"), role: .destructive) {
                 recentStore.clearAll()
             }
-            Button("取消 / Cancel", role: .cancel) {}
+            Button(L10n.tr("recent.clearDialog.cancel"), role: .cancel) {}
         } message: {
-            Text("仅删除应用内的历史缓存，已存入系统「照片」的实况照片不会被删除。\nPhotos saved to your system library are never affected.")
+            Text(L10n.tr("recent.clearDialog.message"))
         }
     }
 
@@ -81,9 +81,9 @@ struct RecentView: View {
                     .accessibilityHidden(true)
 
                 VStack(spacing: 6) {
-                    Text("还没有制作或接收记录")
+                    Text(L10n.tr("recent.empty.title"))
                         .font(.title3.bold())
-                    Text("在「工作台」把视频转为锁屏实况，或在「跨端互传」接收安卓/电脑实况后，都会自动保存在这里。\nCreations and received Live Photos appear here for quick sharing.")
+                    Text(L10n.tr("recent.empty.desc"))
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
@@ -92,13 +92,13 @@ struct RecentView: View {
 
                 HStack(spacing: 12) {
                     Button(action: onOpenStudio) {
-                        Label("去工作台制作", systemImage: "livephoto")
+                        Label(L10n.tr("recent.empty.goStudio"), systemImage: "livephoto")
                             .frame(minHeight: 44)
                     }
                     .buttonStyle(.borderedProminent)
 
                     Button(action: onOpenTransfer) {
-                        Label("跨端互传", systemImage: "arrow.left.arrow.right")
+                        Label(L10n.tr("recent.empty.goTransfer"), systemImage: "arrow.left.arrow.right")
                             .frame(minHeight: 44)
                     }
                     .buttonStyle(.bordered)
@@ -121,16 +121,12 @@ struct RecentView: View {
                     Text(item.title)
                         .font(.subheadline.weight(.semibold))
                         .lineLimit(1)
-                    if item.wallpaperReady {
-                        Image(systemName: "checkmark.seal.fill")
-                            .font(.caption)
-                            .foregroundStyle(Color.green)
-                            .accessibilityLabel("锁屏达标 / Lock Screen Ready")
-                    }
+                    Spacer(minLength: 4)
+                    passBadge(for: item)
                 }
 
                 HStack(spacing: 6) {
-                    Label(item.kind.badgeCN, systemImage: item.kind.symbolName)
+                    Label(item.kind.badgeTitle, systemImage: item.kind.symbolName)
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(badgeColor(for: item.kind))
                         .padding(.horizontal, 7)
@@ -167,7 +163,7 @@ struct RecentView: View {
                 }
                 .buttonStyle(.bordered)
                 .tint(.green)
-                .accessibilityLabel("发给安卓二维码 / Send \(item.title) to Android via QR")
+                .accessibilityLabel(L10n.tr("recent.sendAndroidA11y", item.title))
             }
         }
         .padding(.vertical, 4)
@@ -191,6 +187,27 @@ struct RecentView: View {
             }
             .frame(width: 58, height: 58)
         }
+    }
+
+    private func passBadge(for item: RecentItem) -> some View {
+        let color: Color = item.wallpaperReady ? Color.green : Color.red
+        let text: String
+        if let score = item.wallpaperScore {
+            text = item.wallpaperReady
+                ? L10n.tr("verdict.badgePassScore", score)
+                : L10n.tr("verdict.badgeFailScore", score)
+        } else {
+            text = item.wallpaperReady
+                ? L10n.tr("verdict.badgePass")
+                : L10n.tr("verdict.badgeFail")
+        }
+        return Label(text, systemImage: item.wallpaperReady ? "checkmark.seal.fill" : "xmark.octagon.fill")
+            .font(.caption2.weight(.bold).monospacedDigit())
+            .foregroundStyle(color)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2.5)
+            .background(color.opacity(0.14))
+            .clipShape(Capsule())
     }
 
     private func badgeColor(for kind: RecentItemKind) -> Color {

@@ -47,9 +47,19 @@ xcrun --sdk iphoneos swiftc \
   -o "$APP_BUNDLE/LivePhotoReceiver"
 chmod +x "$APP_BUNDLE/LivePhotoReceiver"
 
-echo "==> [3/4] Copying Info.plist and generating iPhone & iPad app icons..."
+echo "==> [3/4] Copying Info.plist, .lproj localizations, and generating iPhone & iPad app icons..."
 cp "$REPO_ROOT/ios-companion/Info.plist" "$APP_BUNDLE/Info.plist"
 plutil -lint "$APP_BUNDLE/Info.plist"
+if [[ -d "$REPO_ROOT/ios-companion/Resources" ]]; then
+  for lproj in "$REPO_ROOT/ios-companion/Resources/"*.lproj; do
+    [[ -d "$lproj" ]] || continue
+    cp -R "$lproj" "$APP_BUNDLE/"
+    for sfile in "$lproj/"*.strings; do
+      [[ -f "$sfile" ]] || continue
+      plutil -lint "$sfile"
+    done
+  done
+fi
 printf 'APPL????' > "$APP_BUNDLE/PkgInfo"
 
 if [[ -f "$REPO_ROOT/src-tauri/icons/icon.png" ]]; then

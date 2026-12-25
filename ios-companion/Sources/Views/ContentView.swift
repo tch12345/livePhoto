@@ -12,9 +12,9 @@ struct TransferView: View {
             VStack(spacing: 16) {
                 headerSection
 
-                Picker("Mode", selection: $viewModel.activeTab) {
-                    Text("直连安卓 / Android").tag(BridgeTab.directAndroid)
-                    Text("电脑互传 / PC").tag(BridgeTab.pcBridge)
+                Picker(L10n.tr("transfer.mode"), selection: $viewModel.activeTab) {
+                    Text(L10n.tr("transfer.tab.android")).tag(BridgeTab.directAndroid)
+                    Text(L10n.tr("transfer.tab.pc")).tag(BridgeTab.pcBridge)
                 }
                 .pickerStyle(.segmented)
 
@@ -54,7 +54,7 @@ struct TransferView: View {
                     Button {
                         viewModel.openPhotosApp()
                     } label: {
-                        Label("打开系统相册 / Open Photos", systemImage: "photo.on.rectangle.angled")
+                        Label(L10n.tr("transfer.openPhotos"), systemImage: "photo.on.rectangle.angled")
                             .frame(maxWidth: .infinity)
                             .frame(minHeight: 44)
                     }
@@ -68,7 +68,7 @@ struct TransferView: View {
             .frame(maxWidth: .infinity)
         }
         .background(Color(uiColor: .systemGroupedBackground))
-        .navigationTitle("跨端互传 · Transfer")
+        .navigationTitle(L10n.tr("nav.transferTitle"))
         .navigationBarTitleDisplayMode(horizontalSizeClass == .regular ? .inline : .large)
         .sheet(isPresented: $viewModel.isScanning) {
             QRScannerSheet { scanned in
@@ -105,9 +105,9 @@ struct TransferView: View {
             .accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: 2) {
-                Text("跨端实况互传")
+                Text(L10n.tr("transfer.header.title"))
                     .font(.title3.bold())
-                Text("iPhone/iPad ↔ 安卓免电脑直传 · PC 双向桥接")
+                Text(L10n.tr("transfer.header.subtitle"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

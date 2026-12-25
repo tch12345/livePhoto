@@ -57,20 +57,18 @@ struct PCBridgeClient: PCBridgeClientProtocol {
         onStatus: @escaping @Sendable (String) -> Void
     ) async throws -> PCImportResult {
         guard let url = URL(string: manifestURLString) else {
-            throw CompanionError.networkFailed("传输链接无效 / Invalid transfer URL.")
+            throw CompanionError.networkFailed(L10n.tr("error.invalidURL"))
         }
 
         let (data, response) = try await URLSession.shared.data(from: url)
         if let http = response as? HTTPURLResponse, http.statusCode != 200 {
-            throw CompanionError.networkFailed(
-                "连接失败（HTTP \(http.statusCode)），请确认电脑端传输弹窗未关闭。\nConnection failed (HTTP \(http.statusCode))."
-            )
+            throw CompanionError.networkFailed(L10n.tr("error.httpConnectFailed", http.statusCode))
         }
 
         let manifest = try JSONDecoder().decode(TransferManifest.self, from: data)
         guard let photoRemote = URL(string: manifest.photo_url),
               let videoRemote = URL(string: manifest.video_url) else {
-            throw CompanionError.networkFailed("传输清单中的文件地址无效 / Invalid media URLs in manifest.")
+            throw CompanionError.networkFailed(L10n.tr("error.invalidManifestURLs"))
         }
 
         let tempDir = FileManager.default.temporaryDirectory
@@ -89,10 +87,10 @@ struct PCBridgeClient: PCBridgeClientProtocol {
 
         let auth = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
         guard auth == .authorized || auth == .limited else {
-            throw CompanionError.photoLibrary("没有相册写入权限，请在「设置 > 隐私 > 照片」中允许添加照片。\nPhotos permission denied.")
+            throw CompanionError.photoLibrary(L10n.tr("error.photosAddDenied"))
         }
 
-        onStatus("正在写入 iPhone 系统相册（原生实况照片）…\nSaving native Live Photo to Photos...")
+        onStatus(L10n.tr("status.savingFromPC"))
         try await PHPhotoLibrary.shared().performChanges {
             let request = PHAssetCreationRequest.forAsset()
             request.addResource(with: .photo, fileURL: photoLocal, options: nil)
@@ -112,11 +110,11 @@ struct PCBridgeClient: PCBridgeClientProtocol {
         let base = targetBaseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         guard let uploadURL = URL(string: "\(base)/upload"),
               let doneURL = URL(string: "\(base)/done") else {
-            throw CompanionError.networkFailed("电脑上传地址无效，请重新扫描电脑上的「扫码上传」二维码。\nInvalid PC upload URL.")
+            throw CompanionError.networkFailed(L10n.tr("error.invalidUploadURL"))
         }
 
         guard let asset = PHAsset.fetchAssets(withLocalIdentifiers: [localIdentifier], options: nil).firstObject else {
-            throw CompanionError.photoLibrary("无法读取所选照片，请确认已授权完整相册访问权限。\nCould not access the selected asset.")
+            throw CompanionError.photoLibrary(L10n.tr("error.assetUnreadable"))
         }
 
         let resources = PHAssetResource.assetResources(for: asset)
@@ -141,7 +139,7 @@ struct PCBridgeClient: PCBridgeClientProtocol {
         }
 
         guard !toSend.isEmpty else {
-            throw CompanionError.photoLibrary("所选项目不包含图片或视频资源。\nSelected item has no exportable media.")
+            throw CompanionError.photoLibrary(L10n.tr("error.noExportableMedia"))
         }
 
         let tempDir = FileManager.default.temporaryDirectory
@@ -153,11 +151,12 @@ struct PCBridgeClient: PCBridgeClientProtocol {
         opts.isNetworkAccessAllowed = true
 
         for (idx, item) in toSend.enumerated() {
-            onProgress("正在发送第 \(idx + 1)/\(toSend.count) 个文件（\(item.filename)）…\nUploading \(item.filename)...", nil)
+            let msg = L10n.tr("status.uploadingToPC", idx + 1, toSend.count, item.filename)
+            onProgress(msg, nil)
             let localFile = tempDir.appendingPathComponent(item.filename)
             try await exporter.writeAssetResource(item.resource, to: localFile, options: opts)
             if idx == 0, let thumb = ImageEncoder.makePreviewJPEG(from: localFile, maxPixelSize: 1200) {
-                onProgress("正在发送第 \(idx + 1)/\(toSend.count) 个文件（\(item.filename)）…\nUploading \(item.filename)...", thumb)
+                onProgress(msg, thumb)
             }
 
             var req = URLRequest(url: uploadURL)
@@ -166,9 +165,7 @@ struct PCBridgeClient: PCBridgeClientProtocol {
             req.setValue(encodedName, forHTTPHeaderField: "X-Filename")
             let (_, resp) = try await URLSession.shared.upload(for: req, fromFile: localFile)
             if let http = resp as? HTTPURLResponse, http.statusCode != 200 {
-                throw CompanionError.networkFailed(
-                    "上传失败（HTTP \(http.statusCode)），请确认电脑扫码上传窗口未关闭。\nUpload failed (HTTP \(http.statusCode))."
-                )
+                throw CompanionError.networkFailed(L10n.tr("error.httpUploadFailed", http.statusCode))
             }
         }
 

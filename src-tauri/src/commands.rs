@@ -5,7 +5,8 @@ use livephoto_core::{
     evaluate_edited_readiness, evaluate_unedited_readiness, evaluate_wallpaper_readiness,
     extract_android_motion_photo, lock_screen_fps, lock_screen_size, AppPaths, AppSettings,
     CacheSummary, ConnectedDevice, ClipEdit, ConversionRequest, ConversionResult, DeviceVideoItem,
-    HistoryRecord, ImportOutcome, PermissionStatus, PulledVideo, VideoMetadata, WallpaperReadiness,
+    HistoryRecord, ImportOutcome, MotionAnalysis, PermissionStatus, PulledVideo, VideoMetadata,
+    WallpaperReadiness,
 };
 use serde::Serialize;
 use tauri::{AppHandle, Manager, State};
@@ -118,6 +119,20 @@ pub fn evaluate_wallpaper(
     } else {
         evaluate_unedited_readiness(&metadata, start_sec, duration_sec, keyframe_sec, keep_original)
     }
+}
+
+/// Measures frame-to-frame motion continuity (frozen frames and hard scene cuts) on the selected window.
+#[tauri::command]
+pub async fn analyze_clip_motion(
+    path: String,
+    start_sec: f64,
+    duration_sec: f64,
+) -> Result<MotionAnalysis, CommandError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        platform::analyze_clip_motion(&path, start_sec, duration_sec).map_err(CommandError::from)
+    })
+    .await
+    .map_err(CommandError::internal)?
 }
 
 /// The change to make and the size of the finished picture.
@@ -339,13 +354,11 @@ pub async fn convert_video(
         }
 
         let output_meta = platform::probe_video(&result.video_path).ok();
-        let wallpaper_ready = output_meta
-            .as_ref()
-            .map(|meta| {
-                evaluate_wallpaper_readiness(meta, 0.0, result.duration_sec, result.keyframe_offset_sec)
-                    .ready
-            })
-            .unwrap_or(false);
+        let output_readiness = output_meta.as_ref().map(|meta| {
+            evaluate_wallpaper_readiness(meta, 0.0, result.duration_sec, result.keyframe_offset_sec)
+        });
+        let wallpaper_ready = output_readiness.as_ref().map(|r| r.ready).unwrap_or(false);
+        let wallpaper_score = output_readiness.as_ref().map(|r| r.score);
 
         let history_record = HistoryRecord {
             id: Uuid::new_v4().to_string(),
@@ -362,6 +375,7 @@ pub async fn convert_video(
             height: result.height,
             fps: result.fps,
             wallpaper_ready,
+            wallpaper_score,
             imported_to_photos: false,
             files_missing: false,
             source_missing: false,
@@ -685,13 +699,11 @@ pub async fn convert_android_motion_photo_to_ios(
         }
 
         let output_meta = platform::probe_video(&result.video_path).ok();
-        let wallpaper_ready = output_meta
-            .as_ref()
-            .map(|m| {
-                evaluate_wallpaper_readiness(m, 0.0, result.duration_sec, result.keyframe_offset_sec)
-                    .ready
-            })
-            .unwrap_or(false);
+        let output_readiness = output_meta.as_ref().map(|m| {
+            evaluate_wallpaper_readiness(m, 0.0, result.duration_sec, result.keyframe_offset_sec)
+        });
+        let wallpaper_ready = output_readiness.as_ref().map(|r| r.ready).unwrap_or(false);
+        let wallpaper_score = output_readiness.as_ref().map(|r| r.score);
 
         let history_record = HistoryRecord {
             id: Uuid::new_v4().to_string(),
@@ -708,6 +720,7 @@ pub async fn convert_android_motion_photo_to_ios(
             height: result.height,
             fps: result.fps,
             wallpaper_ready,
+            wallpaper_score,
             imported_to_photos: false,
             files_missing: false,
             source_missing: false,

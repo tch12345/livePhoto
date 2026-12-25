@@ -148,18 +148,26 @@
     const duration = durationSec >= 1.5 && durationSec <= 3 ? 'pass'
       : durationSec >= 1 && durationSec <= 3.5 ? 'warn' : 'fail';
     const offset = keyframeSec - startSec;
+    const kfInside = offset >= 0 && offset <= durationSec;
     const fpsStatus = metadata.fps >= 24 && metadata.fps <= 60.5 ? 'pass' : 'warn';
     const reasonId = edited ? 'edit' : resized ? 'resize' : autoFps ? 'autofix' : 'codec';
     const checks = [
       { id: 'duration', status: duration },
       { id: reasonId, status: metadata.is_passthrough_compatible ? 'pass' : 'warn' },
       { id: 'fps', status: fpsStatus },
-      { id: 'keyframe', status: offset >= 0 && offset <= durationSec ? 'pass' : 'fail' },
-      { id: 'aspect', status: metadata.height >= metadata.width ? 'pass' : 'warn' },
+      { id: 'keyframe', status: kfInside ? 'pass' : 'fail' },
     ];
+    let leadinPenalty = 0;
+    if (kfInside) {
+      const preFrames = offset * Math.max(1, metadata.fps);
+      const leadinStatus = preFrames >= 13.5 ? 'pass' : preFrames >= 8 ? 'warn' : 'fail';
+      leadinPenalty = leadinStatus === 'warn' ? 15 : 40;
+      checks.push({ id: 'leadin', status: leadinStatus });
+    }
+    checks.push({ id: 'aspect', status: metadata.height >= metadata.width ? 'pass' : 'warn' });
     if (tooLarge && keepOriginal) checks.push({ id: 'size', status: 'fail' });
     const fpsPenalty = metadata.fps > 60.5 ? 10 : 25;
-    const penalty = { size: 50, duration: duration === 'warn' ? 15 : 40, codec: 10, fps: fpsPenalty, keyframe: 35, aspect: 10 };
+    const penalty = { size: 50, duration: duration === 'warn' ? 15 : 40, codec: 10, fps: fpsPenalty, keyframe: 35, leadin: leadinPenalty, aspect: 10 };
     const score = checks.reduce((sum, c) => (c.status === 'pass' ? sum : sum - penalty[c.id]), 100);
     const recommended = Math.min(2.5, Math.max(0.5, metadata.duration_sec));
     return {
@@ -211,6 +219,8 @@
       }
       case 'evaluate_wallpaper':
         return mockEvaluateWallpaper(args.metadata, args.startSec, args.durationSec, args.keyframeSec, args.edited, args.keepOriginal);
+      case 'analyze_clip_motion':
+        return { status: 'pass', total_frames: 72, frozen_frames: 0, jump_spikes: 0 };
       case 'extract_frame_preview':
         return {
           data_url: renderMockFrameDataUrl(args.timeSec ?? 0),
@@ -248,6 +258,7 @@
           height: result.height,
           fps: result.fps,
           wallpaper_ready: Boolean(state.readiness?.ready),
+          wallpaper_score: state.readiness?.score ?? null,
           imported_to_photos: false,
           files_missing: false,
           source_missing: false,
@@ -416,6 +427,9 @@
     platform: { os: 'macos', has_adb: false, icloud_photos_dir: null },
     metadata: null,
     readiness: null,
+    motion: null,
+    motionScanning: false,
+    motionReqId: 0,
     startSec: 0,
     durationSec: 2.4,
     keyframeSec: 1.2,
@@ -424,6 +438,8 @@
     edit: { ...NO_EDIT },
     isConverting: false,
     lastResult: null,
+    lastResultReady: false,
+    lastResultScore: null,
     history: [],
     historyQuery: '',
     thumbnails: new Map(), // history ID -> data URL, or null when it could not be read
@@ -521,6 +537,12 @@
     specSize: $('spec-size'),
 
     readinessScore: $('readiness-score'),
+    passVerdictBanner: $('pass-verdict-banner'),
+    passVerdictIcon: $('pass-verdict-icon'),
+    passVerdictTitle: $('pass-verdict-title'),
+    passVerdictHint: $('pass-verdict-hint'),
+    verdictIosPill: $('verdict-ios-pill'),
+    verdictAndroidPill: $('verdict-android-pill'),
     readinessSummary: $('readiness-summary'),
     readinessChecks: $('readiness-checks'),
     autofixBar: $('autofix-bar'),
@@ -546,6 +568,7 @@
     btnConvertLabel: $('btn-convert-label'),
 
     deliverySection: $('delivery-section'),
+    resultVerdictPill: $('result-verdict-pill'),
     resultMeta: $('result-meta'),
     resultWarning: $('result-warning'),
     wallpaperWarning: $('wallpaper-warning'),
@@ -765,7 +788,11 @@
       stopPreviewPlayback();
       state.metadata = metadata;
       state.readiness = readiness;
+      state.motion = null;
+      state.motionScanning = false;
       state.lastResult = null;
+      state.lastResultReady = false;
+      state.lastResultScore = null;
       state.autoAdjustSnapshot = null;
       state.autoAdjustChanges = [];
       // Too large or outside 24–60 fps: auto-adjusted unless the user asks to keep the original.
@@ -793,6 +820,7 @@
       renderReadiness();
       renderAdjust();
       syncTimelineUI();
+      debouncedAnalyzeMotion();
       await requestFramePreview(state.keyframeSec);
 
       showToast(t('toast.loaded', { name: metadata.file_name }), 'success');
@@ -897,6 +925,33 @@
     }
   }, 90);
 
+  const debouncedAnalyzeMotion = debounce(async () => {
+    if (!state.metadata) return;
+    const reqId = ++state.motionReqId;
+    const path = state.metadata.path;
+    const startSec = state.startSec;
+    const durationSec = state.durationSec;
+    state.motionScanning = true;
+    renderReadiness();
+    try {
+      const analysis = await invokeCommand('analyze_clip_motion', {
+        path,
+        startSec,
+        durationSec,
+      });
+      if (reqId !== state.motionReqId) return;
+      state.motionScanning = false;
+      state.motion = analysis && analysis.total_frames > 0 ? analysis : null;
+      renderReadiness();
+    } catch (err) {
+      if (reqId !== state.motionReqId) return;
+      state.motionScanning = false;
+      state.motion = null;
+      console.warn('analyze_clip_motion failed:', err);
+      renderReadiness();
+    }
+  }, 320);
+
   // =========================================================================
   // Render Studio Inspector & Timeline
   // =========================================================================
@@ -935,25 +990,82 @@
   function renderReadiness() {
     if (!state.readiness || !state.metadata) return;
     const r = I18n.describeReadiness(state.readiness, state.metadata, state);
+    const motion = state.motion && state.motion.total_frames > 0 ? state.motion : null;
+    const motionFailed = motion?.status === 'fail';
+    const motionWarned = motion?.status === 'warn';
+    const hasWarn = (r.checks || []).some((c) => c.status === 'warn') || motionWarned;
+    const iosVerdict = (!r.ready || motionFailed) ? 'fail' : (r.score < 85 || hasWarn) ? 'risk' : 'pass';
+    const androidPass = state.durationSec >= 0.5 && state.keyframeSec >= state.startSec && state.keyframeSec <= state.startSec + state.durationSec;
 
     dom.readinessScore.textContent = t('inspector.score', { score: r.score });
     dom.readinessScore.className = 'score-pill';
-    if (!r.ready || r.score < 60) {
+    if (iosVerdict === 'fail' || r.score < 60) {
       dom.readinessScore.classList.add('fail');
-    } else if (r.score < 85) {
+    } else if (iosVerdict === 'risk' || r.score < 85) {
       dom.readinessScore.classList.add('warn');
     }
 
+    if (dom.passVerdictBanner) {
+      dom.passVerdictBanner.hidden = false;
+      dom.passVerdictBanner.className = `pass-verdict-banner ${iosVerdict}`;
+      dom.passVerdictIcon.innerHTML = checkIconSvg(iosVerdict === 'risk' ? 'warn' : iosVerdict);
+      dom.passVerdictTitle.textContent = t(
+        iosVerdict === 'pass' ? 'verdict.pass' : iosVerdict === 'risk' ? 'verdict.risk' : 'verdict.fail',
+      );
+      dom.passVerdictHint.textContent = t(
+        iosVerdict === 'pass' ? 'verdict.passHint' : iosVerdict === 'risk' ? 'verdict.riskHint' : 'verdict.failHint',
+      );
+      dom.verdictIosPill.className = `platform-pill ${iosVerdict}`;
+      dom.verdictIosPill.textContent = t(
+        iosVerdict === 'pass' ? 'verdict.iosPass' : iosVerdict === 'risk' ? 'verdict.iosRisk' : 'verdict.iosFail',
+      );
+      dom.verdictAndroidPill.className = `platform-pill ${androidPass ? 'pass' : 'fail'}`;
+      dom.verdictAndroidPill.textContent = t(androidPass ? 'verdict.androidPass' : 'verdict.androidFail');
+    }
+
     dom.readinessSummary.textContent = r.summary || '';
-    dom.wallpaperWarning.hidden = !r.warning;
-    dom.wallpaperWarningTitle.textContent = r.warning || '';
-    dom.wallpaperWarningText.textContent = r.summary || '';
+    const effectiveWarning = r.warning || (motionFailed ? t('wallpaper.mayNotMove') : null);
+    dom.wallpaperWarning.hidden = !effectiveWarning;
+    dom.wallpaperWarningTitle.textContent = effectiveWarning || '';
+    dom.wallpaperWarningText.textContent = motionFailed && !r.warning
+      ? t('check.motion.fail.detail', {
+          frames: motion.total_frames,
+          frozen: motion.frozen_frames,
+          jumps: motion.jump_spikes,
+        })
+      : (r.summary || '');
     const fix = wallpaperFix();
     dom.btnFixWallpaper.hidden = !fix;
     dom.autofixBar.hidden = !fix;
     renderAutofixSummary(r);
 
-    const items = (r.checks || []).map((item) => {
+    const renderedChecks = [...(r.checks || [])];
+    if (state.motionScanning) {
+      renderedChecks.push({
+        status: 'warn',
+        label: t('check.motion.scanning.label'),
+        detail: t('check.motion.scanning.detail'),
+      });
+    } else if (motion) {
+      const mStatus = motion.status === 'fail' ? 'fail' : motion.status === 'warn' ? 'warn' : 'pass';
+      const labelKey = mStatus === 'pass'
+        ? 'check.motion.pass.label'
+        : mStatus === 'warn' ? 'check.motion.warn.label' : 'check.motion.fail.label';
+      const detailKey = mStatus === 'pass'
+        ? 'check.motion.pass.detail'
+        : mStatus === 'warn' ? 'check.motion.warn.detail' : 'check.motion.fail.detail';
+      renderedChecks.push({
+        status: mStatus,
+        label: t(labelKey),
+        detail: t(detailKey, {
+          frames: motion.total_frames,
+          frozen: motion.frozen_frames,
+          jumps: motion.jump_spikes,
+        }),
+      });
+    }
+
+    const items = renderedChecks.map((item) => {
       const status = item.status === 'pass' || item.status === 'warn' || item.status === 'fail'
         ? item.status
         : 'warn';
@@ -982,7 +1094,7 @@
     const needsCodec = hasIssue('codec');
     const needsAspect = hasIssue('aspect') && !isEdited();
     const needsDuration = hasIssue('duration') && m.duration_sec >= 1.5;
-    const needsKeyframe = hasIssue('keyframe');
+    const needsKeyframe = hasIssue('keyframe') || hasIssue('leadin');
 
     const fix = {
       disablePassthrough: (needsResize || needsFps || needsCodec) && state.losslessPassthrough,
@@ -1163,6 +1275,8 @@
   }
 
   function setTimelineValues({ startSec, durationSec, keyframeSec }, refreshFrame = false) {
+    const windowChanged = (startSec !== undefined && Math.abs(startSec - state.startSec) > 0.01)
+      || (durationSec !== undefined && Math.abs(durationSec - state.durationSec) > 0.01);
     if (startSec !== undefined) state.startSec = startSec;
     if (durationSec !== undefined) state.durationSec = durationSec;
     if (keyframeSec !== undefined) state.keyframeSec = keyframeSec;
@@ -1171,6 +1285,9 @@
     discardLastResult();
     syncTimelineUI();
     debouncedEvaluateWallpaper();
+    if (windowChanged) {
+      debouncedAnalyzeMotion();
+    }
     if (refreshFrame) {
       debouncedFramePreview(state.keyframeSec);
     }
@@ -1293,8 +1410,11 @@
     });
 
     dom.rangeDuration.addEventListener('input', () => {
-      const nextDur = Number(dom.rangeDuration.value);
-      setTimelineValues({ durationSec: round2(nextDur) }, false);
+      const prevDur = Math.max(0.1, state.durationSec);
+      const nextDur = round2(Number(dom.rangeDuration.value));
+      const relRatio = clamp((state.keyframeSec - state.startSec) / prevDur, 0.15, 0.85);
+      const nextKey = round2(state.startSec + nextDur * relRatio);
+      setTimelineValues({ durationSec: nextDur, keyframeSec: nextKey }, true);
     });
 
     dom.rangeKeyframe.addEventListener('input', () => {
@@ -1499,6 +1619,21 @@
       frames: result.dropped_frames,
       duration: result.duration_sec.toFixed(2),
     });
+    if (dom.resultVerdictPill) {
+      dom.resultVerdictPill.hidden = false;
+      const hasScore = Number.isFinite(state.lastResultScore);
+      if (state.lastResultReady) {
+        dom.resultVerdictPill.className = 'badge badge-green';
+        dom.resultVerdictPill.textContent = hasScore
+          ? t('badge.passScore', { score: state.lastResultScore })
+          : t('badge.passWallpaper');
+      } else {
+        dom.resultVerdictPill.className = 'badge badge-red';
+        dom.resultVerdictPill.textContent = hasScore
+          ? t('badge.failScore', { score: state.lastResultScore })
+          : t('badge.failWallpaper');
+      }
+    }
     dom.resultWarning.hidden = state.lastResultReady;
   }
 
@@ -1530,6 +1665,7 @@
       state.lastResult = result;
       // Judged from the finished file, not from the settings.
       state.lastResultReady = record.wallpaper_ready;
+      state.lastResultScore = Number.isFinite(record.wallpaper_score) ? record.wallpaper_score : null;
 
       renderResult();
       dom.deliverySection.hidden = false;
@@ -2006,8 +2142,10 @@
                 ${rec.width}×${rec.height} · ${Number(rec.fps).toFixed(0)}fps · ${Number(rec.duration_sec).toFixed(2)}s · ${escapeHtml(rec.created_at)}
               </div>
               <div class="history-badges">
-            ${isPassthrough ? `<span class="badge badge-green">${t('badge.passthrough')}</span>` : `<span class="badge badge-neutral">${t('badge.reencoded')}</span>`}
-            ${rec.wallpaper_ready ? `<span class="badge badge-gold">${t('badge.wallpaperReady')}</span>` : `<span class="badge badge-orange">${t('badge.notForWallpaper')}</span>`}
+            ${rec.wallpaper_ready
+              ? `<span class="badge badge-green">${Number.isFinite(rec.wallpaper_score) ? t('badge.passScore', { score: rec.wallpaper_score }) : t('badge.passWallpaper')}</span>`
+              : `<span class="badge badge-red">${Number.isFinite(rec.wallpaper_score) ? t('badge.failScore', { score: rec.wallpaper_score }) : t('badge.failWallpaper')}</span>`}
+            ${isPassthrough ? `<span class="badge badge-blue">${t('badge.passthrough')}</span>` : `<span class="badge badge-neutral">${t('badge.reencoded')}</span>`}
             ${rec.imported_to_photos ? `<span class="badge badge-blue">${t('badge.imported')}</span>` : ''}
             ${rec.files_missing ? `<span class="badge badge-red">${t('badge.filesMissing')}</span>` : ''}
               </div>

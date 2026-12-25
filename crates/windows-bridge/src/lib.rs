@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use livephoto_core::{
-    ClipEdit, ConversionResult, DeviceVideoItem, EditedClip, ImportOutcome, PermissionStatus,
-    PulledVideo, VideoMetadata,
+    CheckStatus, ClipEdit, ConversionResult, DeviceVideoItem, EditedClip, ImportOutcome,
+    MotionAnalysis, PermissionStatus, PulledVideo, VideoMetadata,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -274,6 +274,108 @@ pub fn extract_frame_preview(
     })
 }
 
+/// Scans the selected clip window at low resolution (80x45 grayscale) to measure frozen frames
+/// and abrupt scene-cut spikes that cause iOS Lock Screen FRC settling to fail.
+pub fn analyze_clip_motion(
+    video_path: &str,
+    start_sec: f64,
+    duration_sec: f64,
+) -> Result<MotionAnalysis, BridgeError> {
+    if !Path::new(video_path).exists() {
+        return Err(BridgeError::native("file_missing", video_path));
+    }
+    let start_str = format!("{:.3}", start_sec.max(0.0));
+    let dur_str = format!("{:.3}", duration_sec.clamp(0.2, 6.0));
+    let raw = run_command_checked(
+        "ffmpeg",
+        &[
+            "-v",
+            "error",
+            "-ss",
+            &start_str,
+            "-i",
+            video_path,
+            "-t",
+            &dur_str,
+            "-vf",
+            "scale=80:45,format=gray",
+            "-f",
+            "rawvideo",
+            "-",
+        ],
+        "frame_failed",
+    )?;
+    Ok(classify_motion_frames(&raw, 80 * 45))
+}
+
+fn classify_motion_frames(raw_gray: &[u8], frame_bytes: usize) -> MotionAnalysis {
+    if frame_bytes == 0 {
+        return MotionAnalysis {
+            status: CheckStatus::Fail,
+            total_frames: 0,
+            frozen_frames: 0,
+            jump_spikes: 0,
+        };
+    }
+    let total_frames = (raw_gray.len() / frame_bytes) as u32;
+    if total_frames < 2 {
+        return MotionAnalysis {
+            status: CheckStatus::Fail,
+            total_frames,
+            frozen_frames: 0,
+            jump_spikes: 0,
+        };
+    }
+
+    let mut diffs = Vec::with_capacity((total_frames - 1) as usize);
+    let mut frozen_frames = 0u32;
+    let mut cur_frozen_run = 0u32;
+    let mut max_frozen_run = 0u32;
+
+    for i in 1..(total_frames as usize) {
+        let prev = &raw_gray[(i - 1) * frame_bytes..i * frame_bytes];
+        let curr = &raw_gray[i * frame_bytes..(i + 1) * frame_bytes];
+        let sum_abs: u64 = prev
+            .iter()
+            .zip(curr.iter())
+            .map(|(&a, &b)| u64::from(a.abs_diff(b)))
+            .sum();
+        let mad = sum_abs as f64 / frame_bytes as f64;
+        diffs.push(mad);
+        if mad < 0.15 {
+            frozen_frames += 1;
+            cur_frozen_run += 1;
+            if cur_frozen_run > max_frozen_run {
+                max_frozen_run = cur_frozen_run;
+            }
+        } else {
+            cur_frozen_run = 0;
+        }
+    }
+
+    let mut sorted = diffs.clone();
+    sorted.sort_by(f64::total_cmp);
+    let median_mad = sorted[sorted.len() / 2];
+    let spike_threshold = (median_mad * 4.5).max(8.0);
+    let jump_spikes = diffs.iter().filter(|&&d| d > spike_threshold).count() as u32;
+
+    let frozen_ratio = f64::from(frozen_frames) / diffs.len() as f64;
+    let status = if frozen_ratio > 0.35 || jump_spikes >= 2 || max_frozen_run >= 12 {
+        CheckStatus::Fail
+    } else if frozen_ratio > 0.12 || jump_spikes >= 1 || max_frozen_run >= 6 {
+        CheckStatus::Warn
+    } else {
+        CheckStatus::Pass
+    };
+
+    MotionAnalysis {
+        status,
+        total_frames,
+        frozen_frames,
+        jump_spikes,
+    }
+}
+
 /// A small JPEG data URL of an image file, no longer than `max_size` pixels on its long side.
 pub fn image_thumbnail(path: &str, max_size: u32) -> Result<String, BridgeError> {
     if !Path::new(path).is_file() {
@@ -314,10 +416,9 @@ pub fn convert_video_to_live_photo(
     let use_passthrough = lossless_passthrough && meta.is_passthrough_compatible;
     let start_str = format!("{:.3}", start_sec.max(0.0));
     let dur_str = format!("{:.3}", duration_sec.clamp(0.5, meta.duration_sec.max(0.5)));
-    let id_meta = format!("com.apple.quicktime.content.identifier={asset_id}");
     let movie_str = movie_path.to_str().unwrap_or_default();
 
-    let mode = if use_passthrough {
+    let mut mode = if use_passthrough {
         run_command_checked(
             "ffmpeg",
             &[
@@ -334,8 +435,6 @@ pub fn convert_video_to_live_photo(
                 "copy",
                 "-map_metadata",
                 "0",
-                "-metadata",
-                &id_meta,
                 "-movflags",
                 "+use_metadata_tags",
                 movie_str,
@@ -360,14 +459,16 @@ pub fn convert_video_to_live_photo(
                 "libx265",
                 "-crf",
                 "16",
+                "-g",
+                "30",
                 "-tag:v",
                 "hvc1",
                 "-c:a",
                 "aac",
                 "-b:a",
                 "192k",
-                "-metadata",
-                &id_meta,
+                "-map_metadata",
+                "-1",
                 "-movflags",
                 "+use_metadata_tags",
                 movie_str,
@@ -378,7 +479,51 @@ pub fn convert_video_to_live_photo(
     };
 
     // 2. Reopen the movie and measure what was really written.
-    let times = frame_times(movie_str)?;
+    let mut times = frame_times(movie_str)?;
+    // When trimming from a non-zero start time with `-c copy`, FFmpeg must copy discarded
+    // pre-roll packets from the previous IDR keyframe (often 30-150 negative-PTS frames with
+    // zero keyframes inside the visible window). iOS Lock Screen Live Wallpapers reject movies
+    // whose visible window lacks a clean starting keyframe, so re-encode cleanly when mid-GOP
+    // passthrough is impossible.
+    if mode == "passthrough"
+        && start_sec > 0.05
+        && times.all_packets > times.shown.len() as u32 + 4
+    {
+        run_command_checked(
+            "ffmpeg",
+            &[
+                "-y",
+                "-v",
+                "error",
+                "-ss",
+                &start_str,
+                "-i",
+                video_path,
+                "-t",
+                &dur_str,
+                "-c:v",
+                "libx265",
+                "-crf",
+                "16",
+                "-g",
+                "30",
+                "-tag:v",
+                "hvc1",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "192k",
+                "-map_metadata",
+                "-1",
+                "-movflags",
+                "+use_metadata_tags",
+                movie_str,
+            ],
+            "write_failed",
+        )?;
+        mode = "hevc";
+        times = frame_times(movie_str)?;
+    }
     let out_meta = probe_video(movie_str)?;
     ensure_complete(&times, duration_sec.min(meta.duration_sec - start_sec.max(0.0)))?;
     let frame_count = times.all_packets;
@@ -387,7 +532,10 @@ pub fn convert_video_to_live_photo(
     let dropped_frames = expected.saturating_sub(times.shown.len() as u32);
 
     // 3. Take the cover out of the finished movie, so it is exactly the frame marked as the still.
-    let cover = times.at(keyframe_sec - start_sec);
+    // Keep the still frame strictly inside the movie (never past the last frame) so iOS Lock Screen
+    // still-image-time stays valid.
+    let max_cover_sec = (duration - times.frame_length()).max(0.0);
+    let cover = times.at((keyframe_sec - start_sec).clamp(0.0, max_cover_sec));
     let keyframe_offset = times.shown[cover];
     let seek = match cover {
         0 => 0.0,
@@ -546,12 +694,16 @@ pub fn render_wallpaper_edit(
             "libx265",
             "-crf",
             "16",
+            "-g",
+            "30",
             "-tag:v",
             "hvc1",
             "-c:a",
             "aac",
             "-b:a",
             "192k",
+            "-map_metadata",
+            "-1",
             output_path,
         ],
         "write_failed",
@@ -674,17 +826,75 @@ fn frame_times(movie_path: &str) -> Result<FrameTimes, BridgeError> {
             "-select_streams",
             "v:0",
             "-show_entries",
-            "packet=pts_time,flags",
+            "stream=time_base:packet=pts,pts_time,flags",
             "-of",
-            "csv=p=0",
+            "json",
             movie_path,
         ],
         "write_failed",
     )?;
-    parse_frame_times(&String::from_utf8_lossy(&stdout))
+    parse_frame_times_json(&stdout)
+}
+
+/// Computes exact IEEE-754 presentation times from integer `packet.pts * stream.time_base`
+/// rather than `ffprobe`'s 6-decimal rounded `pts_time` string. Rounding `.x666666...` up
+/// by +333ns causes `still-image-time`'s `elst` to land +4 ticks past the video frame on
+/// FFmpeg's 11,289,600 Hz `mvhd` timescale, making iOS `VCPSettlingEffectAnalyzer` abort
+/// the final cover-still interpolation pair with `Missing settling effect video results`.
+fn parse_frame_times_json(json_bytes: &[u8]) -> Result<FrameTimes, BridgeError> {
+    let parsed: serde_json::Value =
+        serde_json::from_slice(json_bytes).map_err(|e| BridgeError::native("write_failed", e))?;
+
+    let (tb_num, tb_den) = parsed
+        .get("streams")
+        .and_then(|s| s.as_array())
+        .and_then(|a| a.first())
+        .and_then(|s| s.get("time_base"))
+        .and_then(|v| v.as_str())
+        .and_then(|tb| tb.split_once('/'))
+        .and_then(|(n, d)| Some((n.parse::<f64>().ok()?, d.parse::<f64>().ok()?)))
+        .filter(|(_, d)| *d > 0.0)
+        .unwrap_or((1.0, 1.0));
+    let has_tb = parsed
+        .get("streams")
+        .and_then(|s| s.as_array())
+        .and_then(|a| a.first())
+        .and_then(|s| s.get("time_base"))
+        .and_then(|v| v.as_str())
+        .is_some();
+
+    let packets = parsed
+        .get("packets")
+        .and_then(|p| p.as_array())
+        .ok_or_else(|| BridgeError::native("write_failed", "Output movie has no packets"))?;
+
+    let mut shown = Vec::with_capacity(packets.len());
+    let mut all_packets = 0u32;
+    for pkt in packets {
+        let flags = pkt.get("flags").and_then(|v| v.as_str()).unwrap_or("");
+        let exact_time = if has_tb {
+            pkt.get("pts").and_then(|v| v.as_i64()).map(|pts| (pts as f64) * tb_num / tb_den)
+        } else {
+            None
+        }
+        .or_else(|| {
+            pkt.get("pts_time").and_then(|v| v.as_str()).and_then(|s| s.parse::<f64>().ok())
+        });
+        let Some(time) = exact_time else { continue };
+        all_packets += 1;
+        if time > -0.001 && !flags.contains('D') {
+            shown.push(time.max(0.0));
+        }
+    }
+    if shown.is_empty() {
+        return Err(BridgeError::native("write_failed", "Output movie has 0 frames"));
+    }
+    shown.sort_by(f64::total_cmp);
+    Ok(FrameTimes { shown, all_packets })
 }
 
 /// Reads lines such as `0.033333,K__`. A `D` marks a frame that is decoded but never shown.
+#[cfg(test)]
 fn parse_frame_times(text: &str) -> Result<FrameTimes, BridgeError> {
     let mut shown = Vec::new();
     let mut all_packets = 0;
@@ -903,12 +1113,72 @@ mod tests {
     }
 
     #[test]
+    fn exact_rational_pts_never_rounds_late_past_video_frame() {
+        // Real FFmpeg 30fps HEVC stream (time_base 1/15360, 512 ticks/frame):
+        // Frame #56 has exact PTS = 28672 / 15360 = 56/30 = 1.8666666666666667s,
+        // whereas ffprobe's rounded pts_time string is "1.866667" (+333ns late!).
+        let sample_json = serde_json::json!({
+            "streams": [{ "time_base": "1/15360" }],
+            "packets": [
+                { "pts": 0, "pts_time": "0.000000", "flags": "K__" },
+                { "pts": 28672, "pts_time": "1.866667", "flags": "___" },
+                { "pts": 34816, "pts_time": "2.266667", "flags": "___" },
+                { "pts": -512, "pts_time": "-0.033333", "flags": "__D" }
+            ]
+        });
+        let times = parse_frame_times_json(sample_json.to_string().as_bytes()).unwrap();
+        assert_eq!(times.all_packets, 4);
+        assert_eq!(times.shown.len(), 3);
+        // Must match exact rational 56/30 and 68/30, strictly <= exact ticks on 11,289,600 Hz mvhd clock
+        let mvhd_ts = 11_289_600.0_f64;
+        assert_eq!((times.shown[1] * mvhd_ts).floor() as u32, 21_073_920);
+        assert_eq!((times.shown[2] * mvhd_ts).floor() as u32, 25_589_760);
+    }
+
+    #[test]
     fn frames_that_are_never_shown_are_not_timed() {
         let times = parse_frame_times("-0.066667,KD_\n0.033333,__\n0.000000,___\n0.066667,___\n").unwrap();
         assert_eq!(times.shown, [0.0, 0.033333, 0.066667]);
         assert_eq!(times.all_packets, 4);
         assert_eq!(times.at(0.05), 1);
         assert!(parse_frame_times("").is_err());
+    }
+
+    #[test]
+    fn classifies_frozen_and_jumpy_frames_for_lock_screen_motion() {
+        let frame_size = 16;
+        // 1. Smooth continuous motion: luminance steps by 2 per frame -> Pass
+        let mut smooth = Vec::new();
+        for i in 0..30u8 {
+            smooth.extend(std::iter::repeat_n(i.saturating_mul(2), frame_size));
+        }
+        let s = classify_motion_frames(&smooth, frame_size);
+        assert_eq!(s.status, CheckStatus::Pass);
+        assert_eq!((s.total_frames, s.frozen_frames, s.jump_spikes), (30, 0, 0));
+
+        // 2. Long frozen run (15 identical frames out of 30) -> Fail
+        let mut frozen = Vec::new();
+        for i in 0..30u8 {
+            let val = if i < 16 { 40 } else { 40 + (i - 15) * 2 };
+            frozen.extend(std::iter::repeat_n(val, frame_size));
+        }
+        let f = classify_motion_frames(&frozen, frame_size);
+        assert_eq!(f.status, CheckStatus::Fail);
+        assert!(f.frozen_frames >= 15);
+
+        // 3. Two hard scene cuts -> Fail
+        let mut jumpy = Vec::new();
+        for i in 0..30u8 {
+            let val = match i {
+                0..=9 => 20 + i * 2,
+                10..=19 => 180 + (i - 10) * 2,
+                _ => 30 + (i - 20) * 2,
+            };
+            jumpy.extend(std::iter::repeat_n(val, frame_size));
+        }
+        let j = classify_motion_frames(&jumpy, frame_size);
+        assert_eq!(j.status, CheckStatus::Fail);
+        assert_eq!(j.jump_spikes, 2);
     }
 
     /// Needs FFmpeg and a clip, so it skips itself without them.

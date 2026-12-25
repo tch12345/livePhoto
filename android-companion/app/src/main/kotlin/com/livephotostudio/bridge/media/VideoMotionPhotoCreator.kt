@@ -19,6 +19,7 @@ import com.livephotostudio.bridge.domain.StudioCreatedResult
 import com.livephotostudio.bridge.domain.StudioTrimPlan
 import com.livephotostudio.bridge.domain.StudioVideoInfo
 import com.livephotostudio.bridge.domain.TransferProtocol
+import com.livephotostudio.bridge.domain.evaluateStudioReadiness
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
@@ -268,6 +269,7 @@ object VideoMotionPhotoCreator {
                 bytes = motionPhotoBytes,
             )
 
+            val readiness = evaluateStudioReadiness(videoInfo, plan)
             val historyItem = RecentHistoryItem(
                 id = historyId,
                 createdAtEpochMs = System.currentTimeMillis(),
@@ -280,6 +282,8 @@ object VideoMotionPhotoCreator {
                 fileSizeBytes = saved.sizeBytes,
                 source = RecentItemSource.STUDIO_CREATED,
                 hasSamsungSeft = true,
+                readinessScore = readiness.score,
+                passVerdict = readiness.verdict,
             )
             historyStore.addItem(historyItem)
             onStepProgress(1.0f)
@@ -296,6 +300,8 @@ object VideoMotionPhotoCreator {
                 width = videoInfo.displayWidth,
                 height = videoInfo.displayHeight,
                 keyframeOffsetMs = exactKeyframeOffsetUs / 1000L,
+                readinessScore = readiness.score,
+                passVerdict = readiness.verdict,
             )
         } finally {
             tempMp4.delete()

@@ -11,25 +11,21 @@ enum AppSection: String, CaseIterable, Identifiable, Hashable {
 
     var compactTabLabel: String {
         switch self {
-        case .studio: return "工作台"
-        case .transfer: return "跨端互传"
-        case .recent: return "最近"
+        case .studio: return L10n.tr("nav.studio")
+        case .transfer: return L10n.tr("nav.transfer")
+        case .recent: return L10n.tr("nav.recent")
         }
     }
 
     var sidebarTitle: String {
-        switch self {
-        case .studio: return "工作台 Studio"
-        case .transfer: return "跨端互传 Transfer"
-        case .recent: return "最近 Recent"
-        }
+        compactTabLabel
     }
 
     var navigationTitle: String {
         switch self {
-        case .studio: return "LivePhoto Studio"
-        case .transfer: return "跨端互传 · Transfer"
-        case .recent: return "最近 · Recent"
+        case .studio: return L10n.tr("nav.studioTitle")
+        case .transfer: return L10n.tr("nav.transferTitle")
+        case .recent: return L10n.tr("nav.recentTitle")
         }
     }
 
@@ -90,7 +86,7 @@ struct RootShellView: View {
                             Circle()
                                 .fill(Color.green)
                                 .frame(width: 8, height: 8)
-                                .accessibilityLabel("传输服务运行中 / Transfer active")
+                                .accessibilityLabel(L10n.tr("nav.transferActiveA11y"))
                         } else if section == .recent && !recentStore.items.isEmpty {
                             Text("\(recentStore.items.count)")
                                 .font(.caption2.weight(.semibold))

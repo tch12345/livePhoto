@@ -115,7 +115,8 @@ pub fn evaluate_wallpaper_readiness(
 
     // 4. Keyframe placement inside selected clip
     let rel_kf = keyframe_sec - start_sec;
-    let kf_check = if rel_kf >= 0.0 && rel_kf <= duration_sec {
+    let kf_inside = rel_kf >= 0.0 && rel_kf <= duration_sec;
+    let kf_check = if kf_inside {
         WallpaperCheckItem {
             id: "keyframe".into(),
             status: CheckStatus::Pass,
@@ -128,6 +129,25 @@ pub fn evaluate_wallpaper_readiness(
         }
     };
     checks.push(kf_check);
+
+    // 4b. Apple Lock Screen FRC settling needs ~13–14 source frames before the still cover
+    // so all 12 video-to-video pairs + the final video-to-still pair can interpolate.
+    if kf_inside {
+        let pre_frames = rel_kf * meta.fps.max(1.0);
+        let leadin_status = if pre_frames >= 13.5 {
+            CheckStatus::Pass
+        } else if pre_frames >= 8.0 {
+            score = score.saturating_sub(15);
+            CheckStatus::Warn
+        } else {
+            score = score.saturating_sub(40);
+            CheckStatus::Fail
+        };
+        checks.push(WallpaperCheckItem {
+            id: "leadin".into(),
+            status: leadin_status,
+        });
+    }
 
     // 5. The Lock Screen is portrait, so a landscape clip loses most of its width.
     let is_portrait = meta.height >= meta.width;
@@ -395,5 +415,36 @@ mod tests {
         assert!(capped.ready);
         assert_eq!(capped.output_fps, 60.0);
         assert!(capped.checks.iter().any(|c| c.id == "autofix"));
+    }
+
+    #[test]
+    fn cover_too_close_to_start_fails_leadin_check() {
+        let meta = VideoMetadata {
+            path: "/tmp/demo.mov".into(),
+            file_name: "demo.mov".into(),
+            file_size_bytes: 4_000_000,
+            duration_sec: 5.0,
+            width: 1080,
+            height: 1920,
+            fps: 30.0,
+            codec: "hevc".into(),
+            is_passthrough_compatible: true,
+            is_hdr: false,
+            rotation_degrees: 0,
+            has_audio: false,
+        };
+        let too_early = evaluate_wallpaper_readiness(&meta, 0.0, 2.5, 0.10);
+        assert!(!too_early.ready);
+        assert!(too_early.checks.iter().any(|c| c.id == "leadin" && c.status == CheckStatus::Fail));
+
+        let tight = evaluate_wallpaper_readiness(&meta, 0.0, 2.5, 0.35);
+        assert!(tight.ready);
+        assert_eq!(tight.score, 85);
+        assert!(tight.checks.iter().any(|c| c.id == "leadin" && c.status == CheckStatus::Warn));
+
+        let enough = evaluate_wallpaper_readiness(&meta, 0.0, 2.5, 0.50);
+        assert!(enough.ready);
+        assert_eq!(enough.score, 100);
+        assert!(enough.checks.iter().any(|c| c.id == "leadin" && c.status == CheckStatus::Pass));
     }
 }

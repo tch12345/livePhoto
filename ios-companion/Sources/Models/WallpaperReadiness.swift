@@ -56,6 +56,37 @@ enum WallpaperCheckStatus: String, Codable, Equatable, Sendable {
     case fail
 }
 
+/// Overall pass verdict displayed prominently in Studio and Recent history.
+enum WallpaperPassVerdict: String, Codable, Equatable, Sendable {
+    case pass
+    case risk
+    case fail
+
+    var label: String {
+        switch self {
+        case .pass: return L10n.tr("verdict.pass")
+        case .risk: return L10n.tr("verdict.risk")
+        case .fail: return L10n.tr("verdict.fail")
+        }
+    }
+
+    var iosPillLabel: String {
+        switch self {
+        case .pass: return L10n.tr("verdict.iosPass")
+        case .risk: return L10n.tr("verdict.iosRisk")
+        case .fail: return L10n.tr("verdict.iosFail")
+        }
+    }
+
+    var symbolName: String {
+        switch self {
+        case .pass: return "checkmark.seal.fill"
+        case .risk: return "exclamationmark.triangle.fill"
+        case .fail: return "xmark.octagon.fill"
+        }
+    }
+}
+
 /// Identifier of each Lock Screen compatibility rule (mirrors `crates/livephoto-core/src/wallpaper.rs`).
 enum WallpaperCheckID: String, Codable, Equatable, Sendable {
     case duration
@@ -64,6 +95,7 @@ enum WallpaperCheckID: String, Codable, Equatable, Sendable {
     case autofix
     case fps
     case keyframe
+    case leadin
     case aspect
     case size
 }
@@ -72,10 +104,8 @@ enum WallpaperCheckID: String, Codable, Equatable, Sendable {
 struct WallpaperCheckItem: Identifiable, Equatable, Sendable {
     let id: WallpaperCheckID
     let status: WallpaperCheckStatus
-    let titleCN: String
-    let titleEN: String
-    let detailCN: String
-    let detailEN: String
+    let title: String
+    let detail: String
 }
 
 /// Full Lock Screen Live Wallpaper readiness report for the current trim window and encoding mode.
@@ -89,13 +119,18 @@ struct WallpaperReadinessReport: Equatable, Sendable {
     let outputHeight: Int
     let outputFPS: Double
     let checks: [WallpaperCheckItem]
+
+    var verdict: WallpaperPassVerdict {
+        if !ready { return .fail }
+        if score < 85 || checks.contains(where: { $0.status == .warn }) { return .risk }
+        return .pass
+    }
 }
 
 /// A single transparent parameter adjustment included in a one-tap Auto-Adjust plan.
 struct AutoAdjustChange: Identifiable, Equatable, Sendable {
     let id: String
-    let labelCN: String
-    let labelEN: String
+    let label: String
     let beforeValue: String
     let afterValue: String
 }
@@ -178,30 +213,24 @@ enum WallpaperReadiness {
             checks.append(WallpaperCheckItem(
                 id: .duration,
                 status: .pass,
-                titleCN: "黄金锁屏时长",
-                titleEN: "Ideal Duration",
-                detailCN: String(format: "%.2fs（位于 1.5–3.0s 最佳区间）", durationSec),
-                detailEN: String(format: "%.2fs (in 1.5–3.0s sweet spot)", durationSec)
+                title: L10n.tr("check.duration.pass.title"),
+                detail: L10n.tr("check.duration.pass.detail", durationSec)
             ))
         } else if durationSec >= warnMinDuration && durationSec <= warnMaxDuration {
             score = max(0, score - 15)
             checks.append(WallpaperCheckItem(
                 id: .duration,
                 status: .warn,
-                titleCN: "时长偏离推荐区间",
-                titleEN: "Duration Outside Ideal",
-                detailCN: String(format: "%.2fs，建议调整至 1.5–3.0s", durationSec),
-                detailEN: String(format: "%.2fs; 1.5–3.0s is most reliable", durationSec)
+                title: L10n.tr("check.duration.warn.title"),
+                detail: L10n.tr("check.duration.warn.detail", durationSec)
             ))
         } else {
             score = max(0, score - 40)
             checks.append(WallpaperCheckItem(
                 id: .duration,
                 status: .fail,
-                titleCN: "时长不适合锁屏",
-                titleEN: "Duration Too Short or Long",
-                detailCN: String(format: "%.2fs，锁屏壁纸需控制在 1.5–3.0s", durationSec),
-                detailEN: String(format: "%.2fs; Lock Screen works best at 1.5–3.0s", durationSec)
+                title: L10n.tr("check.duration.fail.title"),
+                detail: L10n.tr("check.duration.fail.detail", durationSec)
             ))
         }
 
@@ -210,20 +239,16 @@ enum WallpaperReadiness {
             checks.append(WallpaperCheckItem(
                 id: .codec,
                 status: .pass,
-                titleCN: "原画无损直通",
-                titleEN: "Lossless Passthrough",
-                detailCN: "\(meta.codec.uppercased()) 原流直出，零重编码损耗",
-                detailEN: "\(meta.codec.uppercased()) stream copied without re-encoding"
+                title: L10n.tr("check.codec.pass.title"),
+                detail: L10n.tr("check.codec.pass.detail", meta.codec.uppercased())
             ))
         } else {
             score = max(0, score - 10)
             checks.append(WallpaperCheckItem(
                 id: .codec,
                 status: .warn,
-                titleCN: "需转码为 HEVC",
-                titleEN: "Will Encode as HEVC",
-                detailCN: "源编码 \(meta.codec.uppercased()) 不支持直通，将高质量重编码",
-                detailEN: "Source \(meta.codec.uppercased()) will be encoded once to HEVC"
+                title: L10n.tr("check.codec.warn.title"),
+                detail: L10n.tr("check.codec.warn.detail", meta.codec.uppercased())
             ))
         }
 
@@ -232,54 +257,75 @@ enum WallpaperReadiness {
             checks.append(WallpaperCheckItem(
                 id: .fps,
                 status: .pass,
-                titleCN: "帧率流畅达标",
-                titleEN: "Smooth Frame Rate",
-                detailCN: String(format: "%.0f fps（24–60 fps 标准范围）", meta.fps),
-                detailEN: String(format: "%.0f fps (within 24–60 fps)", meta.fps)
+                title: L10n.tr("check.fps.pass.title"),
+                detail: L10n.tr("check.fps.pass.detail", meta.fps)
             ))
         } else if meta.fps > lockScreenMaxFPS + 0.5 {
             score = max(0, score - 10)
             checks.append(WallpaperCheckItem(
                 id: .fps,
                 status: .warn,
-                titleCN: "高帧率建议降至 60 fps",
-                titleEN: "High Frame Rate",
-                detailCN: String(format: "当前 %.0f fps，自动适配会平滑降至 60 fps", meta.fps),
-                detailEN: String(format: "%.0f fps; Auto-Adjust normalizes to 60 fps", meta.fps)
+                title: L10n.tr("check.fps.high.title"),
+                detail: L10n.tr("check.fps.high.detail", meta.fps)
             ))
         } else {
             score = max(0, score - 25)
             checks.append(WallpaperCheckItem(
                 id: .fps,
                 status: .warn,
-                titleCN: "低帧率建议升至 30 fps",
-                titleEN: "Low Frame Rate",
-                detailCN: String(format: "当前 %.1f fps，自动适配会补齐至 30 fps", meta.fps),
-                detailEN: String(format: "%.1f fps; Auto-Adjust normalizes to 30 fps", meta.fps)
+                title: L10n.tr("check.fps.low.title"),
+                detail: L10n.tr("check.fps.low.detail", meta.fps)
             ))
         }
 
         // 4. Keyframe placement inside [start, start + duration]
         let relKeyframe = keyframeSec - startSec
-        if relKeyframe >= -0.001 && relKeyframe <= durationSec + 0.001 {
+        let kfInside = relKeyframe >= -0.001 && relKeyframe <= durationSec + 0.001
+        if kfInside {
             checks.append(WallpaperCheckItem(
                 id: .keyframe,
                 status: .pass,
-                titleCN: "封面帧精准对齐",
-                titleEN: "Cover Frame Aligned",
-                detailCN: String(format: "位于片段第 %.2fs，全分辨率封面直出", max(0, relKeyframe)),
-                detailEN: String(format: "At +%.2fs inside clip (full-res still)", max(0, relKeyframe))
+                title: L10n.tr("check.keyframe.pass.title"),
+                detail: L10n.tr("check.keyframe.pass.detail", max(0, relKeyframe))
             ))
         } else {
             score = max(0, score - 35)
             checks.append(WallpaperCheckItem(
                 id: .keyframe,
                 status: .fail,
-                titleCN: "封面帧超出片段范围",
-                titleEN: "Cover Frame Outside Clip",
-                detailCN: "请将封面帧移回起止时间区间内",
-                detailEN: "Move the cover frame inside the selected trim range"
+                title: L10n.tr("check.keyframe.fail.title"),
+                detail: L10n.tr("check.keyframe.fail.detail")
             ))
+        }
+
+        // 4b. Apple Lock Screen FRC settling needs ~14 frames before the still cover
+        if kfInside {
+            let preFrames = max(0.0, relKeyframe) * max(1.0, meta.fps)
+            let preCount = Int(preFrames.rounded())
+            if preFrames >= 13.5 {
+                checks.append(WallpaperCheckItem(
+                    id: .leadin,
+                    status: .pass,
+                    title: L10n.tr("check.leadin.pass.title"),
+                    detail: L10n.tr("check.leadin.pass.detail", preCount)
+                ))
+            } else if preFrames >= 8.0 {
+                score = max(0, score - 15)
+                checks.append(WallpaperCheckItem(
+                    id: .leadin,
+                    status: .warn,
+                    title: L10n.tr("check.leadin.warn.title"),
+                    detail: L10n.tr("check.leadin.warn.detail", preCount)
+                ))
+            } else {
+                score = max(0, score - 40)
+                checks.append(WallpaperCheckItem(
+                    id: .leadin,
+                    status: .fail,
+                    title: L10n.tr("check.leadin.fail.title"),
+                    detail: L10n.tr("check.leadin.fail.detail", preCount)
+                ))
+            }
         }
 
         // 5. Portrait vs Landscape
@@ -287,20 +333,16 @@ enum WallpaperReadiness {
             checks.append(WallpaperCheckItem(
                 id: .aspect,
                 status: .pass,
-                titleCN: "竖屏构图匹配",
-                titleEN: "Portrait Framing",
-                detailCN: "\(meta.width)×\(meta.height) 适合手机锁屏",
-                detailEN: "\(meta.width)×\(meta.height) fits portrait Lock Screen"
+                title: L10n.tr("check.aspect.pass.title"),
+                detail: L10n.tr("check.aspect.pass.detail", meta.width, meta.height)
             ))
         } else {
             score = max(0, score - 10)
             checks.append(WallpaperCheckItem(
                 id: .aspect,
                 status: .warn,
-                titleCN: "横屏视频（锁屏会裁剪两侧）",
-                titleEN: "Landscape Video",
-                detailCN: "\(meta.width)×\(meta.height) 仍可设为壁纸，锁屏会自动居中裁切",
-                detailEN: "\(meta.width)×\(meta.height) works, cropped to center on Lock Screen"
+                title: L10n.tr("check.aspect.warn.title"),
+                detail: L10n.tr("check.aspect.warn.detail", meta.width, meta.height)
             ))
         }
 
@@ -310,10 +352,8 @@ enum WallpaperReadiness {
             checks.append(WallpaperCheckItem(
                 id: .size,
                 status: .fail,
-                titleCN: "视频分辨率超出锁屏上限",
-                titleEN: "Exceeds Lock Screen Size Limit",
-                detailCN: "iOS 锁屏拒绝 ≥4K 视频；关闭「保留原流」将自动适配为 \(scaled.formatted)（封面仍保持原画）",
-                detailEN: "Lock Screen rejects ≥4K video; Auto-Adjust scales video to \(scaled.formatted) while keeping full-res still"
+                title: L10n.tr("check.size.fail.title"),
+                detail: L10n.tr("check.size.fail.detail", scaled.formatted)
             ))
         }
 
@@ -378,19 +418,15 @@ enum WallpaperReadiness {
                         return WallpaperCheckItem(
                             id: .resize,
                             status: .pass,
-                            titleCN: "智能锁屏分辨率适配",
-                            titleEN: "Lock Screen Size Fit",
-                            detailCN: "视频将单次编码为 \(resized.formatted) HEVC，封面保持 \(meta.width)×\(meta.height) 原画",
-                            detailEN: "Video scaled once to \(resized.formatted) HEVC; still stays \(meta.width)×\(meta.height)"
+                            title: L10n.tr("check.resize.pass.title"),
+                            detail: L10n.tr("check.resize.pass.detail", resized.formatted, meta.width, meta.height)
                         )
                     } else {
                         return WallpaperCheckItem(
                             id: .autofix,
                             status: .pass,
-                            titleCN: "智能帧率适配",
-                            titleEN: "Frame Rate Normalized",
-                            detailCN: String(format: "视频将平滑适配至 %.0f fps HEVC（单次编码）", fps),
-                            detailEN: String(format: "Normalized once to %.0f fps HEVC for Lock Screen", fps)
+                            title: L10n.tr("check.autofix.pass.title"),
+                            detail: L10n.tr("check.autofix.pass.detail", fps)
                         )
                     }
                 }
@@ -434,8 +470,7 @@ enum WallpaperReadiness {
             if abs(desired - durationSec) >= 0.05 {
                 changes.append(AutoAdjustChange(
                     id: "duration",
-                    labelCN: "片段时长",
-                    labelEN: "Clip Duration",
+                    label: L10n.tr("autofix.duration"),
                     beforeValue: String(format: "%.2fs", durationSec),
                     afterValue: String(format: "%.2fs", desired)
                 ))
@@ -450,26 +485,27 @@ enum WallpaperReadiness {
 
         var targetKeyframe = keyframeSec
         let relKf = keyframeSec - targetStart
-        if relKf < 0.0 || relKf > targetDuration {
+        let preFrames = max(0.0, relKf) * max(1.0, meta.fps)
+        if relKf < 0.0 || relKf > targetDuration || preFrames < 13.5 {
             let idealKf = min(total, targetStart + targetDuration * 0.75)
-            changes.append(AutoAdjustChange(
-                id: "keyframe",
-                labelCN: "封面帧",
-                labelEN: "Cover Frame",
-                beforeValue: String(format: "%.2fs", keyframeSec),
-                afterValue: String(format: "%.2fs", idealKf)
-            ))
-            targetKeyframe = idealKf
+            if abs(idealKf - keyframeSec) >= 0.05 {
+                changes.append(AutoAdjustChange(
+                    id: "keyframe",
+                    label: L10n.tr("autofix.keyframe"),
+                    beforeValue: String(format: "%.2fs", keyframeSec),
+                    afterValue: String(format: "%.2fs", idealKf)
+                ))
+                targetKeyframe = idealKf
+            }
         }
 
         let resizeTo = lockScreenSize(width: meta.width, height: meta.height)
         if let resizeTo {
             changes.append(AutoAdjustChange(
                 id: "size",
-                labelCN: "锁屏视频尺寸",
-                labelEN: "Video Size",
+                label: L10n.tr("autofix.size"),
                 beforeValue: "\(meta.width)×\(meta.height)",
-                afterValue: "\(resizeTo.formatted)（封面保持原画）"
+                afterValue: L10n.tr("autofix.sizeAfter", resizeTo.formatted)
             ))
         }
 
@@ -477,8 +513,7 @@ enum WallpaperReadiness {
         if let targetFPS {
             changes.append(AutoAdjustChange(
                 id: "fps",
-                labelCN: "视频帧率",
-                labelEN: "Frame Rate",
+                label: L10n.tr("autofix.fps"),
                 beforeValue: String(format: "%.1f fps", meta.fps),
                 afterValue: String(format: "%.0f fps", targetFPS)
             ))
@@ -487,10 +522,9 @@ enum WallpaperReadiness {
         if keepOriginal && (resizeTo != nil || targetFPS != nil) {
             changes.append(AutoAdjustChange(
                 id: "mode",
-                labelCN: "编码模式",
-                labelEN: "Output Mode",
-                beforeValue: "仅原流直通 / Passthrough",
-                afterValue: "智能锁屏适配 / Auto-Fit"
+                label: L10n.tr("autofix.mode"),
+                beforeValue: L10n.tr("autofix.modeBefore"),
+                afterValue: L10n.tr("autofix.modeAfter")
             ))
         }
 

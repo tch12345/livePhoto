@@ -12,7 +12,7 @@ final class BridgeViewModel: ObservableObject {
     // MARK: - Published UI State
 
     @Published var activeTab: BridgeTab = .directAndroid
-    @Published var status: String = "免电脑直连安卓互传实况照片，或与电脑端 LivePhoto Studio 双向互传。\nDirect iPhone ↔ Android Live Photo bridge (no PC) or PC two-way sync."
+    @Published var status: String = L10n.tr("transfer.initialStatus")
     @Published var isBusy = false
     @Published var isSuccess = false
     @Published var isError = false
@@ -62,7 +62,7 @@ final class BridgeViewModel: ObservableObject {
         stopDirectServer()
         let auth = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
         guard auth == .authorized || auth == .limited else {
-            setError("需要相册读取权限才能导出实况原画（.HEIC + .MOV），请在系统设置中允许访问照片。\nPhotos read permission required.")
+            setError(L10n.tr("error.photosReadDenied"))
             return
         }
         pickerPurpose = .sendToAndroidDirect
@@ -82,7 +82,7 @@ final class BridgeViewModel: ObservableObject {
         isBusy = true
         isSuccess = false
         isError = false
-        status = "正在本机提取实况照片原件并封装安卓动态照片…\nExtracting Live Photo & building Android Motion Photo on-device..."
+        status = L10n.tr("status.extractingAndroid")
         defer { isBusy = false }
 
         do {
@@ -96,13 +96,13 @@ final class BridgeViewModel: ObservableObject {
                 }
             }
 
-            status = "正在导出实况原图与视频（iCloud 照片会自动下载）…\nExporting unmodified photo & video..."
+            status = L10n.tr("status.exportingPair")
             let pair = try await exporter.exportUnmodifiedLivePhoto(
                 localIdentifier: localIdentifier,
                 to: workDir
             )
 
-            status = "正在封装安卓通用动态照片（MVIMG_.jpg）…\nRemuxing MP4 & injecting Motion Photo XMP..."
+            status = L10n.tr("status.remuxingAndroid")
             let built = try await exporter.convertLivePhotoToAndroidMotionPhoto(
                 photoURL: pair.photoURL,
                 movURL: pair.videoURL,
@@ -122,7 +122,7 @@ final class BridgeViewModel: ObservableObject {
                     Task { @MainActor [weak self] in
                         guard let self, var session = self.activeSession, session.kind == .serveToAndroid else { return }
                         session.transferCount += 1
-                        session.lastEventText = "安卓已开始下载动态照片（第 \(session.transferCount) 次）！\nAndroid download started (#\(session.transferCount))."
+                        session.lastEventText = L10n.tr("status.androidDownloaded", session.transferCount)
                         self.activeSession = session
                         self.isSuccess = true
                         self.isError = false
@@ -142,7 +142,7 @@ final class BridgeViewModel: ObservableObject {
             UIApplication.shared.isIdleTimerDisabled = true
 
             let sizeMB = String(format: "%.1f MB", Double(built.fileSizeBytes) / (1024.0 * 1024.0))
-            let readyMsg = "安卓动态照片已就绪（\(sizeMB)）！请用安卓扫码或浏览器打开下方链接，一键保存。\nMotion Photo ready (\(sizeMB)). Scan QR with Android to save."
+            let readyMsg = L10n.tr("status.androidReady", sizeMB)
             self.activeSession = ActiveDirectSession(
                 kind: .serveToAndroid,
                 port: port,
@@ -151,7 +151,7 @@ final class BridgeViewModel: ObservableObject {
                 selectedEndpointIndex: 0,
                 filename: built.filename,
                 transferCount: 0,
-                lastEventText: "等待安卓扫码下载… / Waiting for Android download..."
+                lastEventText: L10n.tr("status.waitingAndroidDownload")
             )
             self.isSuccess = true
             self.isError = false
@@ -176,14 +176,14 @@ final class BridgeViewModel: ObservableObject {
 
         guard FileManager.default.fileExists(atPath: photoURL.path),
               FileManager.default.fileExists(atPath: movURL.path) else {
-            setError("找不到本地实况文件缓存，请从系统相册重新选择发送。\nCached Live Photo files not found; pick from Photos instead.")
+            setError(L10n.tr("error.cachedPairMissing"))
             return
         }
 
         isBusy = true
         isSuccess = false
         isError = false
-        status = "正在将「\(title)」封装为安卓动态照片（MVIMG_.jpg）…\nPackaging \(title) for Android..."
+        status = L10n.tr("status.packagingLocalAndroid", title)
         defer { isBusy = false }
 
         do {
@@ -214,7 +214,7 @@ final class BridgeViewModel: ObservableObject {
                     Task { @MainActor [weak self] in
                         guard let self, var session = self.activeSession, session.kind == .serveToAndroid else { return }
                         session.transferCount += 1
-                        session.lastEventText = "安卓已开始下载动态照片（第 \(session.transferCount) 次）！\nAndroid download started (#\(session.transferCount))."
+                        session.lastEventText = L10n.tr("status.androidDownloaded", session.transferCount)
                         self.activeSession = session
                         self.isSuccess = true
                         self.isError = false
@@ -234,7 +234,7 @@ final class BridgeViewModel: ObservableObject {
             UIApplication.shared.isIdleTimerDisabled = true
 
             let sizeMB = String(format: "%.1f MB", Double(built.fileSizeBytes) / (1024.0 * 1024.0))
-            let readyMsg = "「\(title)」已封装为安卓动态照片（\(sizeMB)）！请用安卓扫码一键保存。\nReady for Android (\(sizeMB)). Scan QR to save."
+            let readyMsg = L10n.tr("status.androidLocalReady", title, sizeMB)
             self.activeSession = ActiveDirectSession(
                 kind: .serveToAndroid,
                 port: port,
@@ -243,7 +243,7 @@ final class BridgeViewModel: ObservableObject {
                 selectedEndpointIndex: 0,
                 filename: built.filename,
                 transferCount: 0,
-                lastEventText: "等待安卓扫码下载… / Waiting for Android download..."
+                lastEventText: L10n.tr("status.waitingAndroidDownload")
             )
             self.isSuccess = true
             self.isError = false
@@ -261,7 +261,7 @@ final class BridgeViewModel: ObservableObject {
 
         let auth = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
         guard auth == .authorized || auth == .limited else {
-            setError("没有相册写入权限，请在「设置 > 隐私 > 照片」中允许添加照片。\nPhotos add permission required.")
+            setError(L10n.tr("error.photosAddDenied"))
             return
         }
 
@@ -274,7 +274,7 @@ final class BridgeViewModel: ObservableObject {
         isBusy = true
         isSuccess = false
         isError = false
-        status = "正在启动本机接收服务…\nStarting on-device HTTP receive server..."
+        status = L10n.tr("status.startingReceive")
         defer { isBusy = false }
 
         do {
@@ -291,9 +291,9 @@ final class BridgeViewModel: ObservableObject {
                     await MainActor.run { [weak self] in
                         self?.isError = false
                         self?.isSuccess = false
-                        self?.status = "已收到「\(filename)」，正在转为原生 iPhone 实况照片…\nReceived \(filename), converting to native iPhone Live Photo..."
+                        self?.status = L10n.tr("status.receivedConverting", filename)
                         if var session = self?.activeSession {
-                            session.lastEventText = "正在转换「\(filename)」… / Converting..."
+                            session.lastEventText = L10n.tr("status.convertingItem", filename)
                             self?.activeSession = session
                         }
                     }
@@ -309,22 +309,22 @@ final class BridgeViewModel: ObservableObject {
                             self.isSuccess = true
                             self.isError = false
                             let durStr = String(format: "%.1fs", imported.durationSec)
-                            let msg = "已保存为原生 iPhone 实况照片（「\(imported.title)」，\(durStr)）！\nSaved as real iPhone Live Photo in Photos!"
+                            let msg = L10n.tr("status.savedFromAndroid", imported.title, durStr)
                             self.status = msg
                             if var session = self.activeSession, session.kind == .receiveFromAndroid {
                                 session.transferCount += 1
-                                session.lastEventText = "已成功保存第 \(session.transferCount) 张实况照片！/ Saved #\(session.transferCount) Live Photo!"
+                                session.lastEventText = L10n.tr("status.savedAndroidCount", session.transferCount)
                                 self.activeSession = session
                             }
                             self.onImportedLivePhoto?(imported.title, .fromAndroid, imported.previewJPEGData, imported.durationSec)
                         }
-                        return (true, "已保存为原生 iPhone 实况照片！/ Saved as real iPhone Live Photo!")
+                        return (true, L10n.tr("status.savedAndroidShort"))
                     } catch {
                         let errText = error.localizedDescription
                         await MainActor.run { [weak self] in
                             self?.setError(errText)
                             if var session = self?.activeSession {
-                                session.lastEventText = "接收失败，请确认上传的是原图动态照片。/ Conversion failed."
+                                session.lastEventText = L10n.tr("status.androidUploadFailed")
                                 self?.activeSession = session
                             }
                         }
@@ -346,11 +346,11 @@ final class BridgeViewModel: ObservableObject {
                 selectedEndpointIndex: 0,
                 filename: "",
                 transferCount: 0,
-                lastEventText: "等待安卓扫码上传动态照片… / Waiting for Android upload..."
+                lastEventText: L10n.tr("status.waitingAndroidUpload")
             )
             self.isSuccess = false
             self.isError = false
-            self.status = "接收服务已开启！请用安卓浏览器扫描二维码并选择动态照片原图（同一 Wi-Fi 或连本机热点均可）。\nUpload server running! Scan QR on Android browser to send a Motion Photo."
+            self.status = L10n.tr("status.receiveRunning")
         } catch {
             setError(error.localizedDescription)
         }
@@ -387,7 +387,7 @@ final class BridgeViewModel: ObservableObject {
 
     func stopDirectServerWithNotice() {
         stopDirectServer()
-        status = "已停止局域网传输服务。\nLocal transfer server stopped."
+        status = L10n.tr("status.serverStopped")
         isError = false
     }
 
@@ -436,7 +436,7 @@ final class BridgeViewModel: ObservableObject {
     private func prepareAndOpenPCLivePhotoPicker() async {
         let auth = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
         guard auth == .authorized || auth == .limited else {
-            setError("需要相册读取权限才能导出实况原画（.HEIC + .MOV），请在系统设置中允许访问照片。\nPhotos read permission required to export unmodified Live Photos.")
+            setError(L10n.tr("error.photosReadDenied"))
             return
         }
         pickerPurpose = .sendToPC
@@ -448,7 +448,7 @@ final class BridgeViewModel: ObservableObject {
         isBusy = true
         isSuccess = false
         isError = false
-        status = "正在从相册导出实况照片原件（.HEIC + .MOV）…\nExporting unmodified Live Photo pair..."
+        status = L10n.tr("status.exportingToPC")
         defer { isBusy = false }
 
         do {
@@ -468,12 +468,12 @@ final class BridgeViewModel: ObservableObject {
             isSuccess = true
             isError = false
             status = result.sentCompletePair
-                ? "已无线发送完整 iPhone 实况原件（\(result.fileCount) 个文件）！\n电脑端将自动转成安卓动态照片并弹出扫码二维码。"
-                : "已发送原画视频到电脑工作台！\nSent original video to LivePhoto Studio."
+                ? L10n.tr("status.sentPairToPC", result.fileCount)
+                : L10n.tr("status.sentVideoToPC")
         } catch let error as CompanionError {
             setError(error.localizedDescription)
         } catch {
-            setError("发送失败：\(error.localizedDescription)\n请确认手机与电脑在同一 Wi-Fi。")
+            setError(L10n.tr("error.sendFailed", error.localizedDescription))
         }
     }
 
@@ -485,7 +485,7 @@ final class BridgeViewModel: ObservableObject {
             return
         }
         guard let manifestURL = pcClient.resolveManifestURL(from: trimmed) else {
-            setError("传输链接无效 / Invalid transfer URL.")
+            setError(L10n.tr("error.invalidURL"))
             return
         }
         await importFromManifestURL(manifestURL)
@@ -494,7 +494,7 @@ final class BridgeViewModel: ObservableObject {
     func importFromManifestURL(_ urlString: String) async {
         guard !isBusy else { return }
         guard URL(string: urlString) != nil else {
-            setError("传输链接无效 / Invalid transfer URL.")
+            setError(L10n.tr("error.invalidURL"))
             return
         }
 
@@ -502,7 +502,7 @@ final class BridgeViewModel: ObservableObject {
         isBusy = true
         isSuccess = false
         isError = false
-        status = "正在从电脑下载 4K 封面与实况视频…\nDownloading Live Photo from computer..."
+        status = L10n.tr("status.downloadingFromPC")
         defer { isBusy = false }
 
         do {
@@ -519,12 +519,12 @@ final class BridgeViewModel: ObservableObject {
             }
             isSuccess = true
             isError = false
-            status = "已成功存入相册：「\(result.title)」\n现在可以直接在相册或锁屏设为动态壁纸！\nSaved as a real Live Photo in Photos."
+            status = L10n.tr("status.savedFromPC", result.title)
             onImportedLivePhoto?(result.title, .fromPC, result.previewJPEGData, 0)
         } catch let error as CompanionError {
             setError(error.localizedDescription)
         } catch {
-            setError("导入失败：\(error.localizedDescription)\n请确认手机与电脑在同一 Wi-Fi，且电脑防火墙已允许专用网络。")
+            setError(L10n.tr("error.importFailed", error.localizedDescription))
         }
     }
 

@@ -32,23 +32,23 @@ struct StudioView: View {
                         Button {
                             viewModel.isPickingFromPhotos = true
                         } label: {
-                            Label("从相册选视频 / Photos", systemImage: "photo.on.rectangle")
+                            Label(L10n.tr("studio.menu.photos"), systemImage: "photo.on.rectangle")
                         }
                         Button {
                             viewModel.isPickingFromFiles = true
                         } label: {
-                            Label("从「文件」打开 / Files", systemImage: "folder")
+                            Label(L10n.tr("studio.menu.files"), systemImage: "folder")
                         }
                         Divider()
                         Button(role: .destructive) {
                             viewModel.resetWorkspace()
                         } label: {
-                            Label("关闭当前视频 / Close Video", systemImage: "xmark.circle")
+                            Label(L10n.tr("studio.menu.close"), systemImage: "xmark.circle")
                         }
                     } label: {
-                        Label("换视频", systemImage: "video.badge.plus")
+                        Label(L10n.tr("studio.menu.switch"), systemImage: "video.badge.plus")
                     }
-                    .accessibilityLabel("更换视频 / Switch video")
+                    .accessibilityLabel(L10n.tr("studio.menu.switchA11y"))
                 }
             }
         }
@@ -110,10 +110,10 @@ struct StudioView: View {
                 .accessibilityHidden(true)
 
                 VStack(spacing: 8) {
-                    Text("视频转锁屏实况壁纸")
+                    Text(L10n.tr("studio.empty.title"))
                         .font(.title2.bold())
                         .multilineTextAlignment(.center)
-                    Text("无需电脑 · 本机直接生成带三项锁屏元数据的原生实况照片\nTurn any video into an iPhone & iPad Lock Screen Live Photo on-device.")
+                    Text(L10n.tr("studio.empty.subtitle"))
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
@@ -124,7 +124,7 @@ struct StudioView: View {
                     VStack(spacing: 10) {
                         ProgressView()
                             .controlSize(.large)
-                        Text("正在分析视频编码与帧率… / Inspecting video...")
+                        Text(L10n.tr("studio.empty.inspecting"))
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                     }
@@ -134,7 +134,7 @@ struct StudioView: View {
                         Button {
                             viewModel.isPickingFromPhotos = true
                         } label: {
-                            Label("从相册选视频 / Choose from Photos", systemImage: "video.badge.plus")
+                            Label(L10n.tr("studio.empty.choosePhotos"), systemImage: "video.badge.plus")
                                 .font(.headline)
                                 .frame(maxWidth: .infinity)
                                 .frame(minHeight: 52)
@@ -145,7 +145,7 @@ struct StudioView: View {
                         Button {
                             viewModel.isPickingFromFiles = true
                         } label: {
-                            Label("从「文件」或 U 盘打开 / Open from Files", systemImage: "folder.badge.plus")
+                            Label(L10n.tr("studio.empty.chooseFiles"), systemImage: "folder.badge.plus")
                                 .font(.subheadline.weight(.semibold))
                                 .frame(maxWidth: .infinity)
                                 .frame(minHeight: 48)
@@ -174,22 +174,22 @@ struct StudioView: View {
                     featureRow(
                         icon: "sparkles.rectangle.stack.fill",
                         tint: .blue,
-                        title: "原画封面 + 无损直通",
-                        detail: "H.264/HEVC 默认零重编码直出；超 4K 视频自动适配锁屏同时保留原画封面。"
+                        title: L10n.tr("studio.feature.lossless.title"),
+                        detail: L10n.tr("studio.feature.lossless.detail")
                     )
                     Divider()
                     featureRow(
                         icon: "lock.iphone",
                         tint: .indigo,
-                        title: "完整三项锁屏元数据",
-                        detail: "自动写入 content.identifier、still-image-time 与逐帧 live-photo-info。"
+                        title: L10n.tr("studio.feature.metadata.title"),
+                        detail: L10n.tr("studio.feature.metadata.detail")
                     )
                     Divider()
                     featureRow(
                         icon: "qrcode",
                         tint: .green,
-                        title: "生成后一键发给安卓",
-                        detail: "封装三星 SEFT + Google XMP 动态照片，安卓扫码直存无需 App。"
+                        title: L10n.tr("studio.feature.android.title"),
+                        detail: L10n.tr("studio.feature.android.detail")
                     )
                 }
                 .padding(16)
@@ -273,9 +273,9 @@ struct StudioView: View {
 
     private func stageViewportCard(meta: StudioVideoMetadata) -> some View {
         VStack(spacing: 12) {
-            Picker("预览模式 / Preview Mode", selection: $viewModel.previewMode) {
-                Text("原画 / Original").tag(StudioPreviewMode.original)
-                Text("锁屏预览 / Lock Screen").tag(StudioPreviewMode.lockScreen)
+            Picker(L10n.tr("studio.preview.mode"), selection: $viewModel.previewMode) {
+                Text(L10n.tr("studio.preview.original")).tag(StudioPreviewMode.original)
+                Text(L10n.tr("studio.preview.lockScreen")).tag(StudioPreviewMode.lockScreen)
             }
             .pickerStyle(.segmented)
 
@@ -293,7 +293,7 @@ struct StudioView: View {
                     VStack(spacing: 8) {
                         ProgressView()
                             .tint(.white)
-                        Text("正在加载封面帧…")
+                        Text(L10n.tr("studio.preview.loading"))
                             .font(.caption)
                             .foregroundStyle(Color.white.opacity(0.8))
                     }
@@ -337,22 +337,22 @@ struct StudioView: View {
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(
                 viewModel.previewMode == .lockScreen
-                    ? "锁屏壁纸预览帧，封面时间 \(formatTime(viewModel.keyframeSec))"
-                    : "原画封面帧预览，时间 \(formatTime(viewModel.keyframeSec))"
+                    ? L10n.tr("studio.preview.a11yLockScreen", formatTime(viewModel.keyframeSec))
+                    : L10n.tr("studio.preview.a11yOriginal", formatTime(viewModel.keyframeSec))
             )
 
             // Video technical metadata strip
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     metaChip(icon: "aspectratio", text: "\(meta.width)×\(meta.height)")
-                    metaChip(icon: "speedometer", text: String(format: "%.0f fps", meta.fps))
+                    metaChip(icon: "speedometer", text: L10n.tr("studio.meta.fps", meta.fps))
                     metaChip(icon: "film", text: meta.codec.uppercased())
                     metaChip(icon: "clock", text: formatTime(meta.durationSec))
                     if meta.isHDR {
                         metaChip(icon: "sun.max.fill", text: "HDR", tint: .orange)
                     }
                     if meta.hasAudio {
-                        metaChip(icon: "speaker.wave.2.fill", text: "Audio")
+                        metaChip(icon: "speaker.wave.2.fill", text: L10n.tr("studio.meta.audio"))
                     }
                 }
             }
@@ -431,13 +431,13 @@ struct StudioView: View {
     private func timelineTrimmerCard(meta: StudioVideoMetadata) -> some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
-                Label("时间轴与封面帧 / Timeline & Cover", systemImage: "timeline.selection")
+                Label(L10n.tr("studio.timeline.title"), systemImage: "timeline.selection")
                     .font(.headline)
                 Spacer()
                 Text(
                     viewModel.isDurationIdeal
-                        ? "1.5–3.0s 黄金锁屏时长"
-                        : "推荐 1.5–3.0s"
+                        ? L10n.tr("studio.timeline.idealBadge")
+                        : L10n.tr("studio.timeline.suggestedBadge")
                 )
                 .font(.caption2.weight(.bold))
                 .foregroundStyle(viewModel.isDurationIdeal ? Color.green : Color.orange)
@@ -450,7 +450,7 @@ struct StudioView: View {
             // 1. Start slider
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
-                    Text("起点 / Start")
+                    Text(L10n.tr("studio.timeline.start"))
                         .font(.subheadline.weight(.medium))
                     Spacer()
                     Text(formatTime(viewModel.startSec))
@@ -466,14 +466,14 @@ struct StudioView: View {
                 )
                 .tint(.blue)
                 .disabled(viewModel.maxStartSec < 0.02)
-                .accessibilityLabel("实况起点时间 / Clip start time")
+                .accessibilityLabel(L10n.tr("studio.timeline.startA11y"))
                 .accessibilityValue(formatTime(viewModel.startSec))
             }
 
             // 2. Duration slider
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
-                    Text("时长 / Duration")
+                    Text(L10n.tr("studio.timeline.duration"))
                         .font(.subheadline.weight(.medium))
                     Spacer()
                     Text(String(format: "%.2fs", viewModel.durationSec))
@@ -489,14 +489,14 @@ struct StudioView: View {
                 )
                 .tint(viewModel.isDurationIdeal ? .green : .orange)
                 .disabled(meta.durationSec <= 0.55)
-                .accessibilityLabel("实况片段时长 / Clip duration")
-                .accessibilityValue(String(format: "%.2f seconds", viewModel.durationSec))
+                .accessibilityLabel(L10n.tr("studio.timeline.durationA11y"))
+                .accessibilityValue(L10n.tr("studio.timeline.durationSeconds", viewModel.durationSec))
             }
 
             // 3. Cover Frame slider
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
-                    Label("封面帧 / Cover Frame", systemImage: "star.fill")
+                    Label(L10n.tr("studio.timeline.cover"), systemImage: "star.fill")
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(Color.orange)
                     Spacer()
@@ -512,7 +512,7 @@ struct StudioView: View {
                     in: viewModel.startSec...max(viewModel.startSec + 0.05, viewModel.startSec + viewModel.durationSec)
                 )
                 .tint(.orange)
-                .accessibilityLabel("封面静态照片帧 / Cover still frame")
+                .accessibilityLabel(L10n.tr("studio.timeline.coverA11y"))
                 .accessibilityValue(formatTime(viewModel.keyframeSec))
             }
         }
@@ -538,7 +538,7 @@ struct StudioView: View {
 
     private static var lockScreenDateString: String {
         let formatter = DateFormatter()
-        formatter.dateFormat = "M月d日 EEEE"
+        formatter.setLocalizedDateFormatFromTemplate("MMMMdEEEE")
         return formatter.string(from: Date())
     }
 }

@@ -19,8 +19,8 @@ struct ActiveSessionView: View {
             HStack {
                 Label(
                     session.kind == .serveToAndroid
-                        ? "iPhone → 安卓直传中"
-                        : "等待安卓上传动态照片",
+                        ? L10n.tr("session.servingAndroid")
+                        : L10n.tr("session.receivingAndroid"),
                     systemImage: session.kind == .serveToAndroid
                         ? "antenna.radiowaves.left.and.right"
                         : "tray.and.arrow.down.fill"
@@ -37,7 +37,7 @@ struct ActiveSessionView: View {
             }
 
             if session.endpoints.count > 1 {
-                Picker("Network", selection: Binding(
+                Picker(L10n.tr("session.network"), selection: Binding(
                     get: { session.selectedEndpointIndex },
                     set: { onSelectEndpoint($0) }
                 )) {
@@ -68,7 +68,7 @@ struct ActiveSessionView: View {
                         .frame(width: 60, height: 60)
                         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(session.kind == .serveToAndroid ? session.filename : "最新已保存实况 / Latest Saved")
+                        Text(session.kind == .serveToAndroid ? session.filename : L10n.tr("session.latestSaved"))
                             .font(.subheadline.weight(.semibold))
                             .lineLimit(1)
                         Text(session.lastEventText)
@@ -103,7 +103,7 @@ struct ActiveSessionView: View {
                     .lineLimit(1)
                     .truncationMode(.middle)
                 Spacer()
-                Button(copiedLinkToast ? "已复制" : "复制链接", action: onCopyURL)
+                Button(copiedLinkToast ? L10n.tr("session.copied") : L10n.tr("session.copyLink"), action: onCopyURL)
                     .font(.caption.weight(.semibold))
                     .buttonStyle(.bordered)
                     .controlSize(.small)
@@ -114,7 +114,7 @@ struct ActiveSessionView: View {
             .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
 
             Button(role: .destructive, action: onStop) {
-                Label("停止分享 / Stop Server", systemImage: "stop.circle.fill")
+                Label(L10n.tr("session.stop"), systemImage: "stop.circle.fill")
                     .frame(maxWidth: .infinity)
             }
             .buttonStyle(.borderedProminent)

@@ -38,9 +38,9 @@ struct NetworkEndpointInfo: Equatable, Sendable {
 
     var label: String {
         if isHotspot {
-            return "个人热点 / Hotspot (\(interfaceName))"
+            return L10n.tr("network.hotspot", interfaceName)
         }
-        return "Wi-Fi (\(interfaceName))"
+        return L10n.tr("network.wifi", interfaceName)
     }
 }
 
@@ -136,21 +136,21 @@ enum CompanionError: LocalizedError, Sendable {
     var errorDescription: String? {
         switch self {
         case .noLocalNetwork:
-            return "未检测到可用局域网地址，请连接 Wi-Fi 或开启 iPhone 个人热点后重试。\nNo Wi-Fi or Personal Hotspot IPv4 address detected."
+            return L10n.tr("error.noLocalNetwork")
         case .invalidJPEG:
-            return "图片不是有效的 JPEG 文件。\nImage is not a valid JPEG."
+            return L10n.tr("error.invalidJPEG")
         case .emptyVideo:
-            return "动态照片中的视频数据为空。\nEmbedded video payload is empty."
+            return L10n.tr("error.emptyVideo")
         case .notMotionPhoto:
-            return "该图片不包含安卓动态照片视频（未找到 Motion Photo / MicroVideo 数据）。\nNo Motion Photo video found in this image."
+            return L10n.tr("error.notMotionPhoto")
         case .invalidMedia(let detail):
-            return "媒体解析失败：\(detail)\nMedia error: \(detail)"
+            return L10n.tr("error.invalidMedia", detail)
         case .exportFailed(let detail):
-            return "视频封装失败：\(detail)\nVideo export failed: \(detail)"
+            return L10n.tr("error.exportFailed", detail)
         case .writeFailed(let detail):
-            return "文件写入失败：\(detail)\nWrite failed: \(detail)"
+            return L10n.tr("error.writeFailed", detail)
         case .serverFailed(let detail):
-            return "本地传输服务启动失败：\(detail)\nLocal HTTP server failed: \(detail)"
+            return L10n.tr("error.serverFailed", detail)
         case .networkFailed(let detail):
             return detail
         case .photoLibrary(let detail):

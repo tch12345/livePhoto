@@ -39,6 +39,7 @@ import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
@@ -48,6 +49,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.livephotostudio.bridge.R
 import com.livephotostudio.bridge.domain.BridgeTab
+import com.livephotostudio.bridge.domain.MotionPassVerdict
 import com.livephotostudio.bridge.domain.RecentHistoryItem
 import com.livephotostudio.bridge.domain.RecentItemSource
 import com.livephotostudio.bridge.domain.TransferProtocol
@@ -231,13 +233,45 @@ private fun RecentItemCard(
                 Spacer(modifier = Modifier.width(12.dp))
 
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = item.filename,
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = item.filename,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        val (pillBg, pillFg, pillText) = when (item.passVerdict) {
+                            MotionPassVerdict.PASS -> Triple(
+                                Color(0xFF15803D).copy(alpha = 0.16f),
+                                Color(0xFF15803D),
+                                stringResource(R.string.badge_pass_score, item.readinessScore),
+                            )
+                            MotionPassVerdict.CAUTION -> Triple(
+                                Color(0xFFB45309).copy(alpha = 0.16f),
+                                Color(0xFFB45309),
+                                stringResource(R.string.badge_caution_score, item.readinessScore),
+                            )
+                            MotionPassVerdict.FAIL -> Triple(
+                                MaterialTheme.colorScheme.error.copy(alpha = 0.16f),
+                                MaterialTheme.colorScheme.error,
+                                stringResource(R.string.badge_fail_score, item.readinessScore),
+                            )
+                        }
+                        Surface(color = pillBg, shape = RoundedCornerShape(10.dp)) {
+                            Text(
+                                text = pillText,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = pillFg,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
                     Spacer(modifier = Modifier.height(3.dp))
                     val metaParts = buildList {
                         if (item.durationMs > 0L) add(formatSecondsMs(item.durationMs))

@@ -13,6 +13,7 @@ import com.livephotostudio.bridge.domain.BridgeTab
 import com.livephotostudio.bridge.domain.HostMode
 import com.livephotostudio.bridge.domain.HostSessionInfo
 import com.livephotostudio.bridge.domain.MediaRepository
+import com.livephotostudio.bridge.domain.MotionPassVerdict
 import com.livephotostudio.bridge.domain.RecentHistoryItem
 import com.livephotostudio.bridge.domain.RecentItemSource
 import com.livephotostudio.bridge.domain.ScanPurpose
@@ -773,6 +774,8 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
             fileSizeBytes = saved.sizeBytes,
             source = RecentItemSource.RECEIVED_FROM_REMOTE,
             hasSamsungSeft = hasSeft,
+            readinessScore = if (hasSeft) 100 else 85,
+            passVerdict = if (hasSeft) MotionPassVerdict.PASS else MotionPassVerdict.CAUTION,
         )
         historyStore.addItem(item)
     }

@@ -383,6 +383,19 @@
                   <h3 class="section-title" data-i18n="inspector.wallpaperCheck"></h3>
                   <span class="score-pill" id="readiness-score">—</span>
                 </div>
+                <div class="pass-verdict-banner" id="pass-verdict-banner" role="status" hidden>
+                  <div class="verdict-top">
+                    <span class="verdict-icon" id="pass-verdict-icon" aria-hidden="true"></span>
+                    <div class="verdict-copy">
+                      <div class="verdict-title" id="pass-verdict-title"></div>
+                      <div class="verdict-hint" id="pass-verdict-hint"></div>
+                    </div>
+                  </div>
+                  <div class="verdict-platforms">
+                    <span class="platform-pill" id="verdict-ios-pill"></span>
+                    <span class="platform-pill" id="verdict-android-pill"></span>
+                  </div>
+                </div>
                 <p class="readiness-summary" id="readiness-summary" data-i18n="inspector.analyzing"></p>
                 <div class="autofix-bar" id="autofix-bar" hidden>
                   <button class="btn-secondary btn-block" id="btn-auto-wallpaper" type="button" data-i18n="autofix.button"></button>
@@ -437,7 +450,10 @@
                     </svg>
                   </div>
                   <div class="delivery-banner-text">
-                    <div class="delivery-banner-title" data-i18n="convert.done"></div>
+                    <div class="delivery-banner-title-row">
+                      <div class="delivery-banner-title" data-i18n="convert.done"></div>
+                      <span class="badge badge-green" id="result-verdict-pill" hidden></span>
+                    </div>
                     <div class="delivery-banner-meta mono" id="result-meta">—</div>
                   </div>
                 </div>

@@ -21,9 +21,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.Cancel
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.MotionPhotosOn
 import androidx.compose.material.icons.rounded.MovieCreation
 import androidx.compose.material.icons.rounded.OpenInNew
@@ -31,6 +31,7 @@ import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.VideoLibrary
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -57,12 +58,16 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.livephotostudio.bridge.R
-import com.livephotostudio.bridge.domain.MotionDurationGrade
+import com.livephotostudio.bridge.domain.MotionPassVerdict
+import com.livephotostudio.bridge.domain.StudioCheckId
+import com.livephotostudio.bridge.domain.StudioCheckStatus
 import com.livephotostudio.bridge.domain.StudioCreatedResult
+import com.livephotostudio.bridge.domain.StudioReadinessReport
 import com.livephotostudio.bridge.domain.StudioTrimDefaults
 import com.livephotostudio.bridge.domain.StudioTrimPlan
 import com.livephotostudio.bridge.domain.StudioVideoInfo
 import com.livephotostudio.bridge.domain.TransferProtocol
+import com.livephotostudio.bridge.domain.evaluateStudioReadiness
 import com.livephotostudio.bridge.domain.formatSecondsMs
 import com.livephotostudio.bridge.ui.BridgeUiEvent
 import com.livephotostudio.bridge.ui.BridgeUiState
@@ -633,7 +638,7 @@ private fun StudioMetadataAndCreateCard(
             }
 
             Spacer(modifier = Modifier.height(14.dp))
-            DurationGuidanceBanner(grade = plan.durationGrade)
+            StudioPassIndicatorCard(report = evaluateStudioReadiness(video, plan))
 
             Spacer(modifier = Modifier.height(16.dp))
             Button(
@@ -677,28 +682,27 @@ private fun StudioMetadataAndCreateCard(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun DurationGuidanceBanner(grade: MotionDurationGrade) {
-    val (container, content, titleRes, descRes) = when (grade) {
-        MotionDurationGrade.GOLDEN -> Quadruple(
-            MaterialTheme.colorScheme.secondaryContainer,
-            MaterialTheme.colorScheme.onSecondaryContainer,
-            R.string.studio_grade_golden_title,
-            R.string.studio_grade_golden_desc,
+private fun StudioPassIndicatorCard(report: StudioReadinessReport) {
+    val (container, accent, icon, titleText) = when (report.verdict) {
+        MotionPassVerdict.PASS -> Quadruple(
+            Color(0x1F16A34A),
+            Color(0xFF15803D),
+            Icons.Rounded.CheckCircle,
+            stringResource(R.string.studio_verdict_pass, report.score),
         )
-
-        MotionDurationGrade.SHORT -> Quadruple(
-            MaterialTheme.colorScheme.surfaceVariant,
-            MaterialTheme.colorScheme.onSurfaceVariant,
-            R.string.studio_grade_short_title,
-            R.string.studio_grade_short_desc,
+        MotionPassVerdict.CAUTION -> Quadruple(
+            Color(0x24D97706),
+            Color(0xFFB45309),
+            Icons.Rounded.WarningAmber,
+            stringResource(R.string.studio_verdict_caution, report.score),
         )
-
-        MotionDurationGrade.TOO_SHORT -> Quadruple(
+        MotionPassVerdict.FAIL -> Quadruple(
             MaterialTheme.colorScheme.errorContainer,
             MaterialTheme.colorScheme.onErrorContainer,
-            R.string.studio_grade_too_short_title,
-            R.string.studio_grade_too_short_desc,
+            Icons.Rounded.Cancel,
+            stringResource(R.string.studio_verdict_fail, report.score),
         )
     }
 
@@ -707,38 +711,125 @@ private fun DurationGuidanceBanner(grade: MotionDurationGrade) {
         shape = RoundedCornerShape(14.dp),
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Row(
-            modifier = Modifier.padding(12.dp),
-            verticalAlignment = Alignment.Top,
-        ) {
-            Icon(
-                imageVector = if (grade == MotionDurationGrade.GOLDEN) {
-                    Icons.Rounded.CheckCircle
-                } else {
-                    Icons.Rounded.Info
-                },
-                contentDescription = null,
-                tint = content,
-                modifier = Modifier
-                    .padding(top = 2.dp)
-                    .size(18.dp),
-            )
-            Spacer(modifier = Modifier.width(10.dp))
-            Column {
-                Text(
-                    text = stringResource(titleRes),
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.SemiBold,
-                    color = content,
+        Column(modifier = Modifier.padding(12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = accent,
+                    modifier = Modifier.size(20.dp),
                 )
-                Spacer(modifier = Modifier.height(2.dp))
+                Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = stringResource(descRes),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = content.copy(alpha = 0.9f),
+                    text = titleText,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = accent,
                 )
             }
+
+            Spacer(modifier = Modifier.height(8.dp))
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                PlatformPassPill(
+                    text = stringResource(
+                        if (report.androidGalleryPass) {
+                            R.string.studio_pill_android_pass
+                        } else {
+                            R.string.studio_pill_android_fail
+                        },
+                    ),
+                    passed = report.androidGalleryPass,
+                    isWarning = false,
+                )
+                PlatformPassPill(
+                    text = stringResource(
+                        if (report.iphoneLockScreenPass) {
+                            R.string.studio_pill_iphone_pass
+                        } else {
+                            R.string.studio_pill_iphone_caution
+                        },
+                    ),
+                    passed = report.iphoneLockScreenPass,
+                    isWarning = !report.iphoneLockScreenPass,
+                )
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+            report.checks.forEach { check ->
+                val (checkIcon, checkTint) = when (check.status) {
+                    StudioCheckStatus.PASS -> Icons.Rounded.CheckCircle to Color(0xFF15803D)
+                    StudioCheckStatus.WARN -> Icons.Rounded.WarningAmber to Color(0xFFB45309)
+                    StudioCheckStatus.FAIL -> Icons.Rounded.Cancel to MaterialTheme.colorScheme.error
+                }
+                val labelRes = when (check.id) {
+                    StudioCheckId.DURATION -> when (check.status) {
+                        StudioCheckStatus.PASS -> R.string.studio_check_duration_pass
+                        StudioCheckStatus.WARN -> R.string.studio_check_duration_warn
+                        StudioCheckStatus.FAIL -> R.string.studio_check_duration_fail
+                    }
+                    StudioCheckId.COVER_LEADIN -> when (check.status) {
+                        StudioCheckStatus.PASS -> R.string.studio_check_leadin_pass
+                        StudioCheckStatus.WARN -> R.string.studio_check_leadin_warn
+                        StudioCheckStatus.FAIL -> R.string.studio_check_leadin_fail
+                    }
+                    StudioCheckId.IPHONE_RESOLUTION -> when (check.status) {
+                        StudioCheckStatus.PASS -> R.string.studio_check_iphone_res_pass
+                        StudioCheckStatus.WARN, StudioCheckStatus.FAIL -> R.string.studio_check_iphone_res_warn
+                    }
+                    StudioCheckId.ANDROID_GALLERY -> when (check.status) {
+                        StudioCheckStatus.PASS, StudioCheckStatus.WARN -> R.string.studio_check_android_pass
+                        StudioCheckStatus.FAIL -> R.string.studio_check_android_fail
+                    }
+                }
+                Row(
+                    modifier = Modifier.padding(vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = checkIcon,
+                        contentDescription = null,
+                        tint = checkTint,
+                        modifier = Modifier.size(15.dp),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = stringResource(labelRes),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+            }
         }
+    }
+}
+
+@Composable
+private fun PlatformPassPill(
+    text: String,
+    passed: Boolean,
+    isWarning: Boolean,
+) {
+    val bg = when {
+        passed -> Color(0xFF15803D).copy(alpha = 0.16f)
+        isWarning -> Color(0xFFB45309).copy(alpha = 0.16f)
+        else -> MaterialTheme.colorScheme.error.copy(alpha = 0.16f)
+    }
+    val fg = when {
+        passed -> Color(0xFF15803D)
+        isWarning -> Color(0xFFB45309)
+        else -> MaterialTheme.colorScheme.error
+    }
+    Surface(color = bg, shape = RoundedCornerShape(10.dp)) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Bold,
+            color = fg,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+        )
     }
 }
 
@@ -766,7 +857,34 @@ private fun StudioResultCard(
                     text = stringResource(R.string.studio_result_title),
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f),
                 )
+                val (pillBg, pillFg, pillText) = when (result.passVerdict) {
+                    MotionPassVerdict.PASS -> Triple(
+                        Color(0xFF15803D).copy(alpha = 0.16f),
+                        Color(0xFF15803D),
+                        stringResource(R.string.badge_pass_score, result.readinessScore),
+                    )
+                    MotionPassVerdict.CAUTION -> Triple(
+                        Color(0xFFB45309).copy(alpha = 0.16f),
+                        Color(0xFFB45309),
+                        stringResource(R.string.badge_caution_score, result.readinessScore),
+                    )
+                    MotionPassVerdict.FAIL -> Triple(
+                        MaterialTheme.colorScheme.error.copy(alpha = 0.16f),
+                        MaterialTheme.colorScheme.error,
+                        stringResource(R.string.badge_fail_score, result.readinessScore),
+                    )
+                }
+                Surface(color = pillBg, shape = RoundedCornerShape(10.dp)) {
+                    Text(
+                        text = pillText,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = pillFg,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    )
+                }
             }
             Spacer(modifier = Modifier.height(6.dp))
             Text(

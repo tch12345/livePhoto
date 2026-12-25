@@ -391,7 +391,7 @@ fn detect_lan_ipv4() -> Option<String> {
         }
         if let Ok(addr) = socket.local_addr() {
             if let IpAddr::V4(ip) = addr.ip() {
-                if !ip.is_loopback() && !ip.is_unspecified() {
+                if !ip.is_loopback() && !ip.is_unspecified() && !ip.is_link_local() {
                     return Some(ip.to_string());
                 }
             }
@@ -405,15 +405,27 @@ fn handle_connection(
     payload: &SharedPayload,
     downloads: &AtomicUsize,
 ) -> std::io::Result<()> {
-    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
-    stream.set_write_timeout(Some(Duration::from_secs(30)))?;
+    // On Windows (Winsock2) and BSD/macOS, accepted sockets inherit nonblocking mode from the
+    // nonblocking TcpListener. Switch explicitly to blocking mode so Wi-Fi reads/writes honor timeouts
+    // instead of failing immediately with WSAEWOULDBLOCK.
+    stream.set_nonblocking(false)?;
+    stream.set_read_timeout(Some(Duration::from_secs(15)))?;
+    stream.set_write_timeout(Some(Duration::from_secs(120)))?;
 
-    let mut buf = [0u8; 4096];
-    let n = stream.read(&mut buf)?;
-    if n == 0 {
+    let mut header_buf = Vec::with_capacity(4096);
+    let mut tmp = [0u8; 4096];
+    while !header_buf.windows(4).any(|w| w == b"\r\n\r\n") && header_buf.len() < MAX_UPLOAD_HEADER_BYTES {
+        match stream.read(&mut tmp) {
+            Ok(0) => break,
+            Ok(n) => header_buf.extend_from_slice(&tmp[..n]),
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(err) => return Err(err),
+        }
+    }
+    if header_buf.is_empty() {
         return Ok(());
     }
-    let req = String::from_utf8_lossy(&buf[..n]);
+    let req = String::from_utf8_lossy(&header_buf);
     let mut parts = req.lines().next().unwrap_or_default().split_whitespace();
     let method = parts.next().unwrap_or("");
     let raw_target = parts.next().unwrap_or("");
@@ -945,8 +957,11 @@ fn handle_upload_connection(
     mut stream: TcpStream,
     payload: &SharedUpload,
 ) -> std::io::Result<()> {
-    stream.set_read_timeout(Some(Duration::from_secs(60)))?;
-    stream.set_write_timeout(Some(Duration::from_secs(30)))?;
+    // Accepted sockets inherit nonblocking mode from the nonblocking TcpListener on Windows/BSD.
+    // Always restore blocking mode before reading Wi-Fi upload headers/body!
+    stream.set_nonblocking(false)?;
+    stream.set_read_timeout(Some(Duration::from_secs(120)))?;
+    stream.set_write_timeout(Some(Duration::from_secs(60)))?;
 
     let mut header_buf = Vec::with_capacity(4096);
     let mut tmp = [0u8; 4096];
@@ -964,11 +979,12 @@ fn handle_upload_connection(
                 false,
             );
         }
-        let n = stream.read(&mut tmp)?;
-        if n == 0 {
-            return Ok(());
+        match stream.read(&mut tmp) {
+            Ok(0) => return Ok(()),
+            Ok(n) => header_buf.extend_from_slice(&tmp[..n]),
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(err) => return Err(err),
         }
-        header_buf.extend_from_slice(&tmp[..n]);
     };
 
     let header_text = String::from_utf8_lossy(&header_buf[..header_end]);
@@ -1013,6 +1029,7 @@ fn handle_upload_connection(
         }
         ("/upload", "POST") => {
             let mut content_length: Option<u64> = None;
+            let mut is_chunked = false;
             let mut raw_filename: Option<String> = None;
             let mut expect_continue = false;
             for line in lines {
@@ -1021,6 +1038,10 @@ fn handle_upload_connection(
                 let val = v.trim();
                 if key.eq_ignore_ascii_case("content-length") {
                     content_length = val.parse::<u64>().ok();
+                } else if key.eq_ignore_ascii_case("transfer-encoding")
+                    && val.to_ascii_lowercase().contains("chunked")
+                {
+                    is_chunked = true;
                 } else if key.eq_ignore_ascii_case("x-filename") {
                     raw_filename = Some(val.to_string());
                 } else if key.eq_ignore_ascii_case("expect")
@@ -1030,35 +1051,37 @@ fn handle_upload_connection(
                 }
             }
 
-            let Some(total_len) = content_length else {
-                return write_response(
-                    &mut stream,
-                    "411 Length Required",
-                    "application/json; charset=utf-8",
-                    None,
-                    br#"{"error":"content_length_required"}"#,
-                    false,
-                );
-            };
-            if total_len == 0 {
-                return write_response(
-                    &mut stream,
-                    "400 Bad Request",
-                    "application/json; charset=utf-8",
-                    None,
-                    br#"{"error":"empty_upload"}"#,
-                    false,
-                );
-            }
-            if total_len > MAX_UPLOAD_BODY_BYTES {
-                return write_response(
-                    &mut stream,
-                    "413 Payload Too Large",
-                    "application/json; charset=utf-8",
-                    None,
-                    br#"{"error":"file_too_large"}"#,
-                    false,
-                );
+            if !is_chunked {
+                let Some(total_len) = content_length else {
+                    return write_response(
+                        &mut stream,
+                        "411 Length Required",
+                        "application/json; charset=utf-8",
+                        None,
+                        br#"{"error":"content_length_required"}"#,
+                        false,
+                    );
+                };
+                if total_len == 0 {
+                    return write_response(
+                        &mut stream,
+                        "400 Bad Request",
+                        "application/json; charset=utf-8",
+                        None,
+                        br#"{"error":"empty_upload"}"#,
+                        false,
+                    );
+                }
+                if total_len > MAX_UPLOAD_BODY_BYTES {
+                    return write_response(
+                        &mut stream,
+                        "413 Payload Too Large",
+                        "application/json; charset=utf-8",
+                        None,
+                        br#"{"error":"file_too_large"}"#,
+                        false,
+                    );
+                }
             }
 
             if expect_continue {
@@ -1072,21 +1095,52 @@ fn handle_upload_connection(
                 .dest_dir
                 .join(format!(".uploading-{}.part", Uuid::new_v4()));
 
-            let stream_result = stream_upload_to_file(&mut stream, initial_body, total_len, &part_path);
-            if let Err(err) = stream_result {
-                let _ = fs::remove_file(&part_path);
-                if err.kind() == std::io::ErrorKind::UnexpectedEof {
+            let written_bytes = if is_chunked {
+                stream_chunked_upload_to_file(&mut stream, initial_body, &part_path)
+            } else {
+                let total_len = content_length.unwrap_or(0);
+                stream_upload_to_file(&mut stream, initial_body, total_len, &part_path)
+                    .map(|()| total_len)
+            };
+
+            let total_len = match written_bytes {
+                Ok(n) if n > 0 => n,
+                Ok(_) => {
+                    let _ = fs::remove_file(&part_path);
                     return write_response(
                         &mut stream,
                         "400 Bad Request",
                         "application/json; charset=utf-8",
                         None,
-                        br#"{"error":"incomplete_upload"}"#,
+                        br#"{"error":"empty_upload"}"#,
                         false,
                     );
                 }
-                return Err(err);
-            }
+                Err(err) => {
+                    let _ = fs::remove_file(&part_path);
+                    if err.kind() == std::io::ErrorKind::InvalidData {
+                        return write_response(
+                            &mut stream,
+                            "413 Payload Too Large",
+                            "application/json; charset=utf-8",
+                            None,
+                            br#"{"error":"file_too_large"}"#,
+                            false,
+                        );
+                    }
+                    if err.kind() == std::io::ErrorKind::UnexpectedEof {
+                        return write_response(
+                            &mut stream,
+                            "400 Bad Request",
+                            "application/json; charset=utf-8",
+                            None,
+                            br#"{"error":"incomplete_upload"}"#,
+                            false,
+                        );
+                    }
+                    return Err(err);
+                }
+            };
 
             let item = {
                 let mut guard = payload
@@ -1167,7 +1221,11 @@ fn stream_upload_to_file(
     let mut chunk = vec![0u8; UPLOAD_CHUNK_BYTES];
     while remaining > 0 {
         let to_read = remaining.min(chunk.len() as u64) as usize;
-        let n = stream.read(&mut chunk[..to_read])?;
+        let n = match stream.read(&mut chunk[..to_read]) {
+            Ok(n) => n,
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(err) => return Err(err),
+        };
         if n == 0 {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::UnexpectedEof,
@@ -1179,6 +1237,106 @@ fn stream_upload_to_file(
     }
 
     file.flush()
+}
+
+fn stream_chunked_upload_to_file(
+    stream: &mut TcpStream,
+    initial_body: &[u8],
+    part_path: &Path,
+) -> std::io::Result<u64> {
+    let mut file = File::create(part_path)?;
+    let mut buf = initial_body.to_vec();
+    let mut tmp = vec![0u8; UPLOAD_CHUNK_BYTES];
+    let mut total_written: u64 = 0;
+
+    loop {
+        let line_end = loop {
+            if let Some(pos) = buf.windows(2).position(|w| w == b"\r\n") {
+                break pos;
+            }
+            if buf.len() > 4096 {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::UnexpectedEof,
+                    "malformed chunk size header",
+                ));
+            }
+            let n = match stream.read(&mut tmp) {
+                Ok(n) => n,
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(err) => return Err(err),
+            };
+            if n == 0 {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::UnexpectedEof,
+                    "client closed connection mid-chunk header",
+                ));
+            }
+            buf.extend_from_slice(&tmp[..n]);
+        };
+
+        let size_line = String::from_utf8_lossy(&buf[..line_end]);
+        let size_hex = size_line.split(';').next().unwrap_or("").trim();
+        let chunk_len = usize::from_str_radix(size_hex, 16).map_err(|_| {
+            std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "invalid chunk length")
+        })?;
+        buf.drain(..line_end + 2);
+
+        if chunk_len == 0 {
+            break;
+        }
+        if total_written.saturating_add(chunk_len as u64) > MAX_UPLOAD_BODY_BYTES {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "chunked upload exceeds size limit",
+            ));
+        }
+
+        let mut remaining = chunk_len;
+        if !buf.is_empty() {
+            let take = remaining.min(buf.len());
+            file.write_all(&buf[..take])?;
+            buf.drain(..take);
+            remaining -= take;
+            total_written += take as u64;
+        }
+        while remaining > 0 {
+            let to_read = remaining.min(tmp.len());
+            let n = match stream.read(&mut tmp[..to_read]) {
+                Ok(n) => n,
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(err) => return Err(err),
+            };
+            if n == 0 {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::UnexpectedEof,
+                    "client closed connection mid-chunk data",
+                ));
+            }
+            file.write_all(&tmp[..n])?;
+            remaining -= n;
+            total_written += n as u64;
+        }
+
+        // Consume trailing CRLF after chunk payload
+        while buf.len() < 2 {
+            let n = match stream.read(&mut tmp) {
+                Ok(n) => n,
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(err) => return Err(err),
+            };
+            if n == 0 {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::UnexpectedEof,
+                    "client closed connection before chunk terminator",
+                ));
+            }
+            buf.extend_from_slice(&tmp[..n]);
+        }
+        buf.drain(..2);
+    }
+
+    file.flush()?;
+    Ok(total_written)
 }
 
 fn hex_val(b: u8) -> Option<u8> {
@@ -2451,5 +2609,57 @@ mod tests {
         assert_eq!(fs::read(dst.join("clip_2.mov")).unwrap(), b"MOV-V2");
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn slow_wifi_upload_and_chunked_upload_succeed_on_blocking_accepted_socket() {
+        let dest = std::env::temp_dir().join(format!("lp-slow-upload-{}", Uuid::new_v4()));
+        let (session, info) = start_upload_on_host("127.0.0.1", dest.clone()).unwrap();
+        let token = info.url.trim_end_matches('/').rsplit('/').next().unwrap();
+
+        // 1. Simulate real Wi-Fi latency: connect, pause before sending headers, pause between body chunks.
+        let mut s = TcpStream::connect(("127.0.0.1", info.port)).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        thread::sleep(Duration::from_millis(60));
+        let part1 = b"HELLO-SLOW-";
+        let part2 = b"WIFI-UPLOAD-DATA";
+        let total = part1.len() + part2.len();
+        let req = format!(
+            "POST /{token}/upload HTTP/1.1\r\nHost: localhost\r\nX-Filename: slow_clip.mov\r\nContent-Length: {total}\r\nConnection: close\r\n\r\n"
+        );
+        s.write_all(req.as_bytes()).unwrap();
+        s.flush().unwrap();
+        thread::sleep(Duration::from_millis(40));
+        s.write_all(part1).unwrap();
+        s.flush().unwrap();
+        thread::sleep(Duration::from_millis(40));
+        s.write_all(part2).unwrap();
+        s.flush().unwrap();
+
+        let mut resp = Vec::new();
+        s.read_to_end(&mut resp).unwrap();
+        let resp_str = String::from_utf8_lossy(&resp);
+        assert!(resp_str.starts_with("HTTP/1.1 200 OK"), "slow upload failed: {resp_str:?}");
+
+        // 2. Simulate Transfer-Encoding: chunked upload (sent by some mobile browsers / URLSession).
+        let mut s2 = TcpStream::connect(("127.0.0.1", info.port)).unwrap();
+        s2.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let chunked_req = format!(
+            "POST /{token}/upload HTTP/1.1\r\nHost: localhost\r\nX-Filename: chunked.jpg\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n5\r\nHELLO\r\n6\r\n_WORLD\r\n0\r\n\r\n"
+        );
+        s2.write_all(chunked_req.as_bytes()).unwrap();
+        s2.flush().unwrap();
+        let mut resp2 = Vec::new();
+        s2.read_to_end(&mut resp2).unwrap();
+        let resp2_str = String::from_utf8_lossy(&resp2);
+        assert!(resp2_str.starts_with("HTTP/1.1 200 OK"), "chunked upload failed: {resp2_str:?}");
+
+        let status = session.status();
+        assert_eq!(status.files.len(), 2);
+        assert_eq!(fs::read(&status.files[0].path).unwrap(), b"HELLO-SLOW-WIFI-UPLOAD-DATA");
+        assert_eq!(fs::read(&status.files[1].path).unwrap(), b"HELLO_WORLD");
+
+        session.stop();
+        let _ = fs::remove_dir_all(&dest);
     }
 }

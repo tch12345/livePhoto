@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import com.livephotostudio.bridge.domain.MotionPassVerdict
 import com.livephotostudio.bridge.domain.RecentHistoryItem
 import com.livephotostudio.bridge.domain.RecentItemSource
 import kotlinx.coroutines.Dispatchers
@@ -170,6 +171,9 @@ class RecentHistoryStore(
                 val sourceRaw = obj.optString("source", RecentItemSource.STUDIO_CREATED.name)
                 val source = runCatching { RecentItemSource.valueOf(sourceRaw) }
                     .getOrDefault(RecentItemSource.STUDIO_CREATED)
+                val verdictRaw = obj.optString("passVerdict", MotionPassVerdict.PASS.name)
+                val passVerdict = runCatching { MotionPassVerdict.valueOf(verdictRaw) }
+                    .getOrDefault(MotionPassVerdict.PASS)
                 result.add(
                     RecentHistoryItem(
                         id = obj.optString("id"),
@@ -183,6 +187,8 @@ class RecentHistoryStore(
                         fileSizeBytes = obj.optLong("fileSizeBytes", 0L),
                         source = source,
                         hasSamsungSeft = obj.optBoolean("hasSamsungSeft", true),
+                        readinessScore = obj.optInt("readinessScore", 100),
+                        passVerdict = passVerdict,
                     ),
                 )
             }
@@ -213,6 +219,8 @@ class RecentHistoryStore(
                 put("fileSizeBytes", item.fileSizeBytes)
                 put("source", item.source.name)
                 put("hasSamsungSeft", item.hasSamsungSeft)
+                put("readinessScore", item.readinessScore)
+                put("passVerdict", item.passVerdict.name)
             }
             array.put(obj)
         }

@@ -31,45 +31,77 @@ struct StudioInspectorView: View {
     // MARK: - Lock Screen Readiness Card
 
     private func readinessCard(report: WallpaperReadinessReport) -> some View {
-        let scoreColor: Color = report.ready
-            ? Color.green
-            : (report.score >= 60 ? Color.orange : Color.red)
+        let verdict = report.verdict
+        let verdictColor: Color = {
+            switch verdict {
+            case .pass: return Color.green
+            case .risk: return Color.orange
+            case .fail: return Color.red
+            }
+        }()
 
         return VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .center, spacing: 12) {
-                ZStack {
-                    Circle()
-                        .stroke(scoreColor.opacity(0.22), lineWidth: 5)
-                    Circle()
-                        .trim(from: 0, to: CGFloat(max(0, min(100, report.score))) / 100.0)
-                        .stroke(scoreColor, style: StrokeStyle(lineWidth: 5, lineCap: .round))
-                        .rotationEffect(.degrees(-90))
-                    Text("\(report.score)")
-                        .font(.subheadline.weight(.bold).monospacedDigit())
-                        .foregroundStyle(scoreColor)
-                }
-                .frame(width: 48, height: 48)
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel("锁屏适配评分 \(report.score) 分 / Lock Screen readiness score \(report.score) out of 100")
-
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 6) {
-                        Image(systemName: report.ready ? "checkmark.seal.fill" : "exclamationmark.triangle.fill")
-                            .foregroundStyle(report.ready ? Color.green : Color.orange)
-                        Text(report.ready ? "锁屏壁纸已达标" : "建议一键适配锁屏")
-                            .font(.headline)
-                            .foregroundStyle(Color.primary)
+            // Bold Pass / Risk / Fail Verdict Banner
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(alignment: .center, spacing: 12) {
+                    ZStack {
+                        Circle()
+                            .stroke(verdictColor.opacity(0.24), lineWidth: 5)
+                        Circle()
+                            .trim(from: 0, to: CGFloat(max(0, min(100, report.score))) / 100.0)
+                            .stroke(verdictColor, style: StrokeStyle(lineWidth: 5, lineCap: .round))
+                            .rotationEffect(.degrees(-90))
+                        Text("\(report.score)")
+                            .font(.subheadline.weight(.bold).monospacedDigit())
+                            .foregroundStyle(verdictColor)
                     }
-                    Text(
-                        report.ready
-                            ? "Ready for Lock Screen · 输出 \(report.outputWidth)×\(report.outputHeight) · \(Int(report.outputFPS.rounded()))fps"
-                            : "Needs Lock Screen adjustment for reliable motion"
-                    )
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .frame(width: 48, height: 48)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(L10n.tr("verdict.scoreA11y", report.score))
+
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 6) {
+                            Image(systemName: verdict.symbolName)
+                                .foregroundStyle(verdictColor)
+                            Text(verdict.label)
+                                .font(.headline)
+                                .foregroundStyle(verdictColor)
+                        }
+                        Text("\(report.outputWidth)×\(report.outputHeight) · \(Int(report.outputFPS.rounded())) fps")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 0)
                 }
-                Spacer(minLength: 0)
+
+                // Dual-platform Pass Indicator strip
+                HStack(spacing: 8) {
+                    Label(verdict.iosPillLabel, systemImage: verdict.symbolName)
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(verdictColor)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(verdictColor.opacity(0.14))
+                        .clipShape(Capsule())
+
+                    Label(L10n.tr("verdict.androidPass"), systemImage: "checkmark.circle.fill")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(Color.green)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Color.green.opacity(0.14))
+                        .clipShape(Capsule())
+
+                    Spacer(minLength: 0)
+                }
             }
+            .padding(12)
+            .background(verdictColor.opacity(0.08))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .stroke(verdictColor.opacity(0.28), lineWidth: 1)
+            )
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
 
             Divider()
 
@@ -82,13 +114,13 @@ struct StudioInspectorView: View {
             if let plan = viewModel.autoAdjustPlan, plan.hasChanges {
                 Divider()
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("自动适配将调整以下参数 / Auto-Adjust will apply:")
+                    Text(L10n.tr("autofix.header"))
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
 
                     ForEach(plan.changes) { change in
                         HStack(alignment: .firstTextBaseline, spacing: 6) {
-                            Text(change.labelCN)
+                            Text(change.label)
                                 .font(.caption.weight(.medium))
                                 .foregroundStyle(.primary)
                             Spacer(minLength: 4)
@@ -102,7 +134,7 @@ struct StudioInspectorView: View {
                     Button {
                         viewModel.applyAutoAdjust()
                     } label: {
-                        Label("一键自动适配锁屏 / Auto-Adjust for Lock Screen", systemImage: "wand.and.stars")
+                        Label(L10n.tr("autofix.button"), systemImage: "wand.and.stars")
                             .font(.subheadline.weight(.semibold))
                             .frame(maxWidth: .infinity)
                             .frame(minHeight: 44)
@@ -114,7 +146,7 @@ struct StudioInspectorView: View {
                 HStack(spacing: 6) {
                     Image(systemName: "checkmark.circle.fill")
                         .foregroundStyle(Color.green)
-                    Text("已按锁屏最佳参数自动适配 / Optimized for Lock Screen")
+                    Text(L10n.tr("autofix.done"))
                         .font(.caption)
                         .foregroundStyle(Color.green)
                 }
@@ -148,10 +180,10 @@ struct StudioInspectorView: View {
                 .padding(.top, 1)
 
             VStack(alignment: .leading, spacing: 2) {
-                Text("\(item.titleCN) · \(item.titleEN)")
+                Text(item.title)
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.primary)
-                Text(item.detailCN)
+                Text(item.detail)
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             }
@@ -166,9 +198,9 @@ struct StudioInspectorView: View {
         VStack(alignment: .leading, spacing: 8) {
             Toggle(isOn: $viewModel.losslessPassthrough) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("保留原视频流（无损直通）")
+                    Text(L10n.tr("studio.mode.title"))
                         .font(.subheadline.weight(.semibold))
-                    Text("Keep Original Video Stream (Passthrough)")
+                    Text(L10n.tr("studio.mode.subtitle"))
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                 }
@@ -177,8 +209,8 @@ struct StudioInspectorView: View {
 
             Text(
                 viewModel.willReencodeForLockScreen
-                    ? "当前将单次高质量编码为锁屏兼容 HEVC（封面仍保持 100% 原始分辨率，不降清晰度）。\nWill encode video once to Lock-Screen-safe HEVC while keeping the full-res still."
-                    : "当前使用 H.264/HEVC 无损直通封装，零重编码损耗，保留原始画质与 HDR。\nH.264/HEVC stream passes through untouched at 100% original quality."
+                    ? L10n.tr("studio.mode.reencodeHint")
+                    : L10n.tr("studio.mode.passthroughHint")
             )
             .font(.caption2)
             .foregroundStyle(.secondary)
@@ -215,7 +247,7 @@ struct StudioInspectorView: View {
                         await viewModel.createAndSave(recentStore: recentStore)
                     }
                 } label: {
-                    Label("生成并存入相册 / Create & Save Live Photo", systemImage: "livephoto")
+                    Label(L10n.tr("studio.create.button"), systemImage: "livephoto")
                         .font(.headline)
                         .frame(maxWidth: .infinity)
                         .frame(minHeight: 50)
@@ -230,16 +262,42 @@ struct StudioInspectorView: View {
     // MARK: - Post-Creation Success Card
 
     private func postCreateCard(result: StudioCreationResult) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
+        let passColor: Color = result.wallpaperReady ? Color.green : Color.red
+        return VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .top, spacing: 10) {
-                Image(systemName: "checkmark.circle.fill")
+                Image(systemName: result.wallpaperReady ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
                     .font(.title2)
-                    .foregroundStyle(Color.green)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("已生成原生实况并存入相册")
-                        .font(.headline)
-                        .foregroundStyle(.primary)
-                    Text("Saved to Photos · \(result.width)×\(result.height) · \(String(format: "%.2fs", result.durationSec)) · \(result.frameCount) 帧 · \(result.mode == "passthrough" ? "无损直通" : "HEVC 适配")")
+                    .foregroundStyle(passColor)
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 6) {
+                        Text(L10n.tr("studio.result.title"))
+                            .font(.headline)
+                            .foregroundStyle(.primary)
+                        Spacer(minLength: 4)
+                        Text(
+                            result.wallpaperReady
+                                ? L10n.tr("verdict.badgePassScore", result.wallpaperScore)
+                                : L10n.tr("verdict.badgeFailScore", result.wallpaperScore)
+                        )
+                            .font(.caption2.weight(.bold).monospacedDigit())
+                            .foregroundStyle(passColor)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(passColor.opacity(0.15))
+                            .clipShape(Capsule())
+                    }
+                    Text(
+                        L10n.tr(
+                            "studio.result.meta",
+                            result.width,
+                            result.height,
+                            result.durationSec,
+                            result.frameCount,
+                            result.mode == "passthrough"
+                                ? L10n.tr("studio.result.modePassthrough")
+                                : L10n.tr("studio.result.modeHevc")
+                        )
+                    )
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(.secondary)
                 }
@@ -250,7 +308,7 @@ struct StudioInspectorView: View {
                 Button {
                     onSendToAndroid(result.photoURL, result.videoURL, result.title)
                 } label: {
-                    Label("发给安卓 (QR)", systemImage: "qrcode")
+                    Label(L10n.tr("studio.result.sendAndroid"), systemImage: "qrcode")
                         .font(.subheadline.weight(.semibold))
                         .frame(maxWidth: .infinity)
                         .frame(minHeight: 44)
@@ -261,7 +319,7 @@ struct StudioInspectorView: View {
                 Button {
                     viewModel.openPhotosApp()
                 } label: {
-                    Label("打开照片", systemImage: "photo.on.rectangle.angled")
+                    Label(L10n.tr("studio.result.openPhotos"), systemImage: "photo.on.rectangle.angled")
                         .font(.subheadline.weight(.semibold))
                         .frame(maxWidth: .infinity)
                         .frame(minHeight: 44)

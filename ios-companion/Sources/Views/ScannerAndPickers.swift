@@ -107,7 +107,7 @@ struct StudioVideoPicker: UIViewControllerRepresentable {
             let suggestedTitle = itemProvider.suggestedName
             let typeId = UTType.movie.identifier
             guard itemProvider.hasItemConformingToTypeIdentifier(typeId) else {
-                onPicked(.failure(CompanionError.invalidMedia("所选项目不是受支持的视频格式 / Selected item is not a supported video")))
+                onPicked(.failure(CompanionError.invalidMedia(L10n.tr("error.unsupportedPickedVideo"))))
                 return
             }
 
@@ -120,7 +120,7 @@ struct StudioVideoPicker: UIViewControllerRepresentable {
                 }
                 guard let sourceURL else {
                     DispatchQueue.main.async {
-                        onPicked(.failure(CompanionError.invalidMedia("无法读取所选视频 / Could not read selected video")))
+                        onPicked(.failure(CompanionError.invalidMedia(L10n.tr("error.unreadablePickedVideo"))))
                     }
                     return
                 }
