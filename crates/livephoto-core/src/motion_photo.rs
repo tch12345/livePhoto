@@ -1,0 +1,259 @@
+//! Pure-Rust Android Motion Photo (XMP v2 + legacy MicroVideo v1) assembler and verifier.
+//!
+//! An Android Motion Photo is a single JPEG file with an MP4 video appended directly after
+//! the JPEG EOI (`FF D9`) marker, described by an XMP `APP1` segment (`Container:Directory`
+//! for Android 11+ / Google Photos / Samsung / Xiaomi / OPPO / vivo, plus `GCamera:MicroVideo`
+//! fields for older Android gallery apps).
+
+use std::fmt;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MotionPhotoInfo {
+    pub jpeg_size: usize,
+    pub video_size: usize,
+    pub presentation_timestamp_us: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MotionPhotoError {
+    NotAJpeg,
+    EmptyVideo,
+    MissingXmp,
+    InvalidOffsets,
+    InvalidVideoPayload,
+}
+
+impl fmt::Display for MotionPhotoError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotAJpeg => write!(f, "cover image is not a valid JPEG"),
+            Self::EmptyVideo => write!(f, "paired video payload is empty"),
+            Self::MissingXmp => write!(f, "motion photo XMP metadata is missing"),
+            Self::InvalidOffsets => write!(f, "motion photo XMP video length does not match file"),
+            Self::InvalidVideoPayload => write!(f, "appended video does not start with an ISO ftyp box"),
+        }
+    }
+}
+
+impl std::error::Error for MotionPhotoError {}
+
+/// Builds an Android Motion Photo `.jpg` by injecting XMP v2 + v1 metadata into `jpeg_bytes`
+/// and appending `mp4_bytes` immediately after the JPEG EOI.
+pub fn build_android_motion_photo(
+    jpeg_bytes: &[u8],
+    mp4_bytes: &[u8],
+    keyframe_offset_sec: f64,
+) -> Result<Vec<u8>, MotionPhotoError> {
+    if jpeg_bytes.len() < 4 || jpeg_bytes[0] != 0xFF || jpeg_bytes[1] != 0xD8 {
+        return Err(MotionPhotoError::NotAJpeg);
+    }
+    if mp4_bytes.len() < 8 {
+        return Err(MotionPhotoError::EmptyVideo);
+    }
+
+    let pts_us = if keyframe_offset_sec.is_finite() && keyframe_offset_sec >= 0.0 {
+        (keyframe_offset_sec * 1_000_000.0).round() as i64
+    } else {
+        -1
+    };
+    let video_len = mp4_bytes.len();
+
+    let xmp_xml = format!(
+        concat!(
+            "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\" x:xmptk=\"LivePhoto Studio\">",
+            "<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">",
+            "<rdf:Description rdf:about=\"\" ",
+            "xmlns:Camera=\"http://ns.google.com/photos/1.0/camera/\" ",
+            "xmlns:GCamera=\"http://ns.google.com/photos/1.0/camera/\" ",
+            "xmlns:Container=\"http://ns.google.com/photos/1.0/container/\" ",
+            "xmlns:Item=\"http://ns.google.com/photos/1.0/container/item/\" ",
+            "Camera:MotionPhoto=\"1\" ",
+            "Camera:MotionPhotoVersion=\"1\" ",
+            "Camera:MotionPhotoPresentationTimestampUs=\"{pts_us}\" ",
+            "GCamera:MicroVideo=\"1\" ",
+            "GCamera:MicroVideoVersion=\"1\" ",
+            "GCamera:MicroVideoOffset=\"{video_len}\" ",
+            "GCamera:MicroVideoPresentationTimestampUs=\"{pts_us}\">",
+            "<Container:Directory>",
+            "<rdf:Seq>",
+            "<rdf:li rdf:parseType=\"Resource\">",
+            "<Container:Item Item:Mime=\"image/jpeg\" Item:Semantic=\"Primary\" Item:Length=\"0\" Item:Padding=\"0\"/>",
+            "</rdf:li>",
+            "<rdf:li rdf:parseType=\"Resource\">",
+            "<Container:Item Item:Mime=\"video/mp4\" Item:Semantic=\"MotionPhoto\" Item:Length=\"{video_len}\" Item:Padding=\"0\"/>",
+            "</rdf:li>",
+            "</rdf:Seq>",
+            "</Container:Directory>",
+            "</rdf:Description>",
+            "</rdf:RDF>",
+            "</x:xmpmeta>"
+        ),
+        pts_us = pts_us,
+        video_len = video_len,
+    );
+
+    const XMP_HEADER: &[u8] = b"http://ns.adobe.com/xap/1.0/\0";
+    let payload_len = XMP_HEADER.len() + xmp_xml.len();
+    let segment_len = (payload_len + 2) as u16;
+
+    // Strip any pre-existing XMP APP1 segment (e.g. carried over from HEIC by ImageIO/sips)
+    // so our Motion Photo XMP is always the first and only XMP APP1 segment, while keeping EXIF.
+    let (cleaned_jpeg, insert_pos) = strip_existing_xmp_and_find_insert(jpeg_bytes, XMP_HEADER);
+    let mut out = Vec::with_capacity(cleaned_jpeg.len() + 4 + payload_len + mp4_bytes.len());
+    out.extend_from_slice(&cleaned_jpeg[..insert_pos]);
+    out.extend_from_slice(&[0xFF, 0xE1]);
+    out.extend_from_slice(&segment_len.to_be_bytes());
+    out.extend_from_slice(XMP_HEADER);
+    out.extend_from_slice(xmp_xml.as_bytes());
+    out.extend_from_slice(&cleaned_jpeg[insert_pos..]);
+    out.extend_from_slice(mp4_bytes);
+    Ok(out)
+}
+
+fn strip_existing_xmp_and_find_insert(jpeg: &[u8], xmp_header: &[u8]) -> (Vec<u8>, usize) {
+    let mut out = Vec::with_capacity(jpeg.len());
+    out.extend_from_slice(&jpeg[..2]); // SOI (FF D8)
+    let mut pos = 2;
+    let mut insert_pos: Option<usize> = None;
+
+    while pos + 4 <= jpeg.len() && jpeg[pos] == 0xFF {
+        let marker = jpeg[pos + 1];
+        if marker == 0xDA || marker == 0xD9 {
+            break;
+        }
+        let seg_len = u16::from_be_bytes([jpeg[pos + 2], jpeg[pos + 3]]) as usize;
+        let seg_end = pos + 2 + seg_len;
+        if seg_len < 2 || seg_end > jpeg.len() {
+            break;
+        }
+        let body = &jpeg[pos + 4..seg_end];
+        if marker == 0xE1 && body.starts_with(xmp_header) {
+            if insert_pos.is_none() {
+                insert_pos = Some(out.len());
+            }
+            pos = seg_end;
+            continue;
+        }
+        if marker != 0xE0 && marker != 0xE1 && insert_pos.is_none() {
+            insert_pos = Some(out.len());
+        }
+        out.extend_from_slice(&jpeg[pos..seg_end]);
+        pos = seg_end;
+    }
+    let final_insert = insert_pos.unwrap_or(out.len());
+    out.extend_from_slice(&jpeg[pos..]);
+    (out, final_insert)
+}
+
+/// Re-parses a Motion Photo file to confirm its XMP offsets point cleanly to an embedded MP4 box.
+pub fn verify_android_motion_photo(bytes: &[u8]) -> Result<MotionPhotoInfo, MotionPhotoError> {
+    if bytes.len() < 4 || bytes[0] != 0xFF || bytes[1] != 0xD8 {
+        return Err(MotionPhotoError::NotAJpeg);
+    }
+    const XMP_HEADER: &[u8] = b"http://ns.adobe.com/xap/1.0/\0";
+    let mut pos = 2;
+    let mut xmp_text: Option<String> = None;
+
+    while pos + 4 <= bytes.len() && bytes[pos] == 0xFF {
+        let marker = bytes[pos + 1];
+        if marker == 0xDA || marker == 0xD9 {
+            break;
+        }
+        let seg_len = u16::from_be_bytes([bytes[pos + 2], bytes[pos + 3]]) as usize;
+        if seg_len < 2 || pos + 2 + seg_len > bytes.len() {
+            break;
+        }
+        let body = &bytes[pos + 4..pos + 2 + seg_len];
+        if marker == 0xE1 && body.starts_with(XMP_HEADER) {
+            xmp_text = Some(String::from_utf8_lossy(&body[XMP_HEADER.len()..]).into_owned());
+            break;
+        }
+        pos += 2 + seg_len;
+    }
+
+    let xmp = xmp_text.ok_or(MotionPhotoError::MissingXmp)?;
+    let video_size = extract_xml_attr(&xmp, "GCamera:MicroVideoOffset")
+        .and_then(|v| v.parse::<usize>().ok())
+        .ok_or(MotionPhotoError::InvalidOffsets)?;
+    let presentation_timestamp_us = extract_xml_attr(&xmp, "Camera:MotionPhotoPresentationTimestampUs")
+        .and_then(|v| v.parse::<i64>().ok())
+        .unwrap_or(-1);
+
+    if video_size < 8 || video_size >= bytes.len() {
+        return Err(MotionPhotoError::InvalidOffsets);
+    }
+    let jpeg_size = bytes.len() - video_size;
+    let video_slice = &bytes[jpeg_size..];
+    if &video_slice[4..8] != b"ftyp" {
+        return Err(MotionPhotoError::InvalidVideoPayload);
+    }
+
+    Ok(MotionPhotoInfo {
+        jpeg_size,
+        video_size,
+        presentation_timestamp_us,
+    })
+}
+
+fn extract_xml_attr<'a>(xml: &'a str, attr: &str) -> Option<&'a str> {
+    let needle = format!("{attr}=\"");
+    let start = xml.find(&needle)? + needle.len();
+    let end = xml[start..].find('"')?;
+    Some(&xml[start..start + end])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn builds_and_verifies_android_motion_photo_xmp_v2_and_v1() {
+        // Minimal valid JPEG with APP0 + EOI
+        let jpeg = [
+            0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x06, b'J', b'F', b'I', b'F', 0xFF, 0xDA, 0x00, 0x02,
+            0xFF, 0xD9,
+        ];
+        // Minimal ISO BMFF ftyp header
+        let mp4 = b"\x00\x00\x00\x14ftypisom\x00\x00\x02\x00isom";
+
+        let motion = build_android_motion_photo(&jpeg, mp4, 1.875).unwrap();
+        let info = verify_android_motion_photo(&motion).unwrap();
+        assert_eq!(info.video_size, mp4.len());
+        assert_eq!(info.presentation_timestamp_us, 1_875_000);
+        assert_eq!(&motion[info.jpeg_size..], mp4.as_slice());
+        // Check JPEG EOI immediately precedes the appended MP4
+        assert_eq!(&motion[info.jpeg_size - 2..info.jpeg_size], &[0xFF, 0xD9]);
+    }
+
+    #[test]
+    fn replaces_preexisting_xmp_segment_while_keeping_exif() {
+        let old_xmp = b"http://ns.adobe.com/xap/1.0/\0<x:xmpmeta>old</x:xmpmeta>";
+        let old_len = (old_xmp.len() + 2) as u16;
+        let mut jpeg = vec![0xFF, 0xD8, 0xFF, 0xE1, 0x00, 0x06, b'E', b'x', b'i', b'f'];
+        jpeg.extend_from_slice(&[0xFF, 0xE1]);
+        jpeg.extend_from_slice(&old_len.to_be_bytes());
+        jpeg.extend_from_slice(old_xmp);
+        jpeg.extend_from_slice(&[0xFF, 0xDA, 0x00, 0x02, 0xFF, 0xD9]);
+
+        let mp4 = b"\x00\x00\x00\x14ftypisom\x00\x00\x02\x00isom";
+        let motion = build_android_motion_photo(&jpeg, mp4, 1.25).unwrap();
+        let info = verify_android_motion_photo(&motion).unwrap();
+        assert_eq!(info.presentation_timestamp_us, 1_250_000);
+        assert!(motion.windows(4).any(|w| w == b"Exif"));
+    }
+
+    #[test]
+    fn rejects_non_jpeg_and_corrupted_video_payload() {
+        assert_eq!(
+            build_android_motion_photo(b"PNG", b"\x00\x00\x00\x08ftyp", 1.0),
+            Err(MotionPhotoError::NotAJpeg)
+        );
+        let jpeg = [0xFF, 0xD8, 0xFF, 0xD9];
+        let bad_mp4 = b"NOT_AN_MP4_BOX";
+        let built = build_android_motion_photo(&jpeg, bad_mp4, 0.5).unwrap();
+        assert_eq!(
+            verify_android_motion_photo(&built),
+            Err(MotionPhotoError::InvalidVideoPayload)
+        );
+    }
+}

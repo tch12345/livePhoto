@@ -1,9 +1,14 @@
 pub mod models;
+pub mod motion_photo;
 pub mod storage;
 pub mod wallpaper;
 
 pub use models::*;
+pub use motion_photo::{
+    build_android_motion_photo, verify_android_motion_photo, MotionPhotoError, MotionPhotoInfo,
+};
 pub use storage::{AppPaths, HistoryStore, SettingsStore, StorageError};
 pub use wallpaper::{
-    evaluate_edited_readiness, evaluate_unedited_readiness, evaluate_wallpaper_readiness, lock_screen_size,
+    evaluate_edited_readiness, evaluate_unedited_readiness, evaluate_wallpaper_readiness,
+    lock_screen_fps, lock_screen_size,
 };

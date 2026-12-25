@@ -131,22 +131,35 @@
     const tooLarge = !edited && (long > 1920 || short > 1440);
     const scale = Math.min(1920 / long, 1440 / short);
     const even = (side) => Math.round((side * scale) / 2) * 2;
+    const adjustedFps = source.fps < 24 ? 30 : source.fps > 60.5 ? 60 : null;
     const resized = tooLarge && !keepOriginal;
-    const metadata = edited ? { ...source, width: 884, height: 1920, is_passthrough_compatible: true }
-      : resized ? { ...source, width: even(source.width), height: even(source.height), is_passthrough_compatible: true }
+    const autoFps = adjustedFps !== null && !keepOriginal;
+    const metadata = edited
+      ? { ...source, width: 884, height: 1920, fps: adjustedFps ?? source.fps, is_passthrough_compatible: true }
+      : (resized || autoFps)
+        ? {
+            ...source,
+            width: resized ? even(source.width) : source.width,
+            height: resized ? even(source.height) : source.height,
+            fps: adjustedFps ?? source.fps,
+            is_passthrough_compatible: true,
+          }
         : source;
     const duration = durationSec >= 1.5 && durationSec <= 3 ? 'pass'
       : durationSec >= 1 && durationSec <= 3.5 ? 'warn' : 'fail';
     const offset = keyframeSec - startSec;
+    const fpsStatus = metadata.fps >= 24 && metadata.fps <= 60.5 ? 'pass' : 'warn';
+    const reasonId = edited ? 'edit' : resized ? 'resize' : autoFps ? 'autofix' : 'codec';
     const checks = [
       { id: 'duration', status: duration },
-      { id: edited ? 'edit' : resized ? 'resize' : 'codec', status: metadata.is_passthrough_compatible ? 'pass' : 'warn' },
-      { id: 'fps', status: metadata.fps >= 24 ? 'pass' : 'warn' },
+      { id: reasonId, status: metadata.is_passthrough_compatible ? 'pass' : 'warn' },
+      { id: 'fps', status: fpsStatus },
       { id: 'keyframe', status: offset >= 0 && offset <= durationSec ? 'pass' : 'fail' },
       { id: 'aspect', status: metadata.height >= metadata.width ? 'pass' : 'warn' },
     ];
     if (tooLarge && keepOriginal) checks.push({ id: 'size', status: 'fail' });
-    const penalty = { size: 50, duration: duration === 'warn' ? 15 : 40, codec: 10, fps: 25, keyframe: 35, aspect: 10 };
+    const fpsPenalty = metadata.fps > 60.5 ? 10 : 25;
+    const penalty = { size: 50, duration: duration === 'warn' ? 15 : 40, codec: 10, fps: fpsPenalty, keyframe: 35, aspect: 10 };
     const score = checks.reduce((sum, c) => (c.status === 'pass' ? sum : sum - penalty[c.id]), 100);
     const recommended = Math.min(2.5, Math.max(0.5, metadata.duration_sec));
     return {
@@ -157,6 +170,7 @@
       recommended_keyframe_sec: recommended * 0.75,
       output_width: metadata.width,
       output_height: metadata.height,
+      output_fps: metadata.fps,
       checks,
     };
   }
@@ -250,6 +264,20 @@
           success: true,
           channel: 'airdrop',
         };
+      case 'start_phone_transfer':
+        return {
+          url: 'http://192.168.1.24:54321/demotoken/',
+          manifest_url: 'http://192.168.1.24:54321/demotoken/manifest.json',
+          host: '192.168.1.24',
+          port: 54321,
+          expires_in_sec: 600,
+        };
+      case 'stop_phone_transfer':
+        return null;
+      case 'get_phone_transfer_status':
+        return { active: true, url: 'http://192.168.1.24:54321/demotoken/', downloads: 0 };
+      case 'push_to_android':
+        return { device_path: '/sdcard/DCIM/Camera/MVIMG_Demo.jpg', file_size_bytes: 1_850_000 };
       case 'reveal_in_finder':
         return {
           success: true,
@@ -327,6 +355,11 @@
     permissionStatus: null,
     permissionBypassed: false,
     evalReqId: 0,
+    autoAdjustSnapshot: null,
+    autoAdjustChanges: [],
+    transferInfo: null,
+    transferDownloads: 0,
+    transferPollTimer: null,
   };
 
   // =========================================================================
@@ -400,6 +433,11 @@
     readinessScore: $('readiness-score'),
     readinessSummary: $('readiness-summary'),
     readinessChecks: $('readiness-checks'),
+    autofixBar: $('autofix-bar'),
+    btnAutoWallpaper: $('btn-auto-wallpaper'),
+    autofixSummary: $('autofix-summary'),
+    autofixList: $('autofix-list'),
+    btnAutofixReset: $('btn-autofix-reset'),
 
     btnAdjustReset: $('btn-adjust-reset'),
     btnAdjustFill: $('btn-adjust-fill'),
@@ -424,6 +462,8 @@
     wallpaperWarningTitle: $('wallpaper-warning-title'),
     wallpaperWarningText: $('wallpaper-warning-text'),
     btnFixWallpaper: $('btn-fix-wallpaper'),
+    btnSendPhone: $('btn-send-phone'),
+    btnPushAndroid: $('btn-push-android'),
     btnImportPhotos: $('btn-import-photos'),
     btnAirdrop: $('btn-airdrop'),
     btnRevealFinder: $('btn-reveal-finder'),
@@ -460,6 +500,12 @@
     settingsCacheImports: $('settings-cache-imports'),
     settingsCacheStaging: $('settings-cache-staging'),
     btnClearCache: $('btn-clear-cache'),
+    transferModal: $('transfer-modal'),
+    btnCloseTransfer: $('btn-close-transfer'),
+    transferQr: $('transfer-qr'),
+    transferUrl: $('transfer-url'),
+    btnCopyTransferUrl: $('btn-copy-transfer-url'),
+    transferStatus: $('transfer-status'),
     btnCloseShortcuts: $('btn-close-shortcuts'),
     toastContainer: $('toast-container'),
   };
@@ -616,9 +662,11 @@
       state.metadata = metadata;
       state.readiness = readiness;
       state.lastResult = null;
-      // Too large for the Lock Screen: made smaller unless the user asks to keep the original.
+      state.autoAdjustSnapshot = null;
+      state.autoAdjustChanges = [];
+      // Too large or outside 24–60 fps: auto-adjusted unless the user asks to keep the original.
       state.losslessPassthrough = Boolean(metadata.is_passthrough_compatible)
-        && !readiness.checks.some((check) => check.id === 'resize');
+        && !readiness.checks.some((check) => check.id === 'resize' || check.id === 'autofix');
       state.edit = { ...NO_EDIT };
 
       // Apply recommended clip window & keyframe from backend
@@ -796,7 +844,10 @@
     dom.wallpaperWarning.hidden = !r.warning;
     dom.wallpaperWarningTitle.textContent = r.warning || '';
     dom.wallpaperWarningText.textContent = r.summary || '';
-    dom.btnFixWallpaper.hidden = !wallpaperFix();
+    const fix = wallpaperFix();
+    dom.btnFixWallpaper.hidden = !fix;
+    dom.autofixBar.hidden = !fix;
+    renderAutofixSummary(r);
 
     const items = (r.checks || []).map((item) => {
       const status = item.status === 'pass' || item.status === 'warn' || item.status === 'fail'
@@ -816,35 +867,129 @@
     updateRecommendedButtonVisibility();
   }
 
-  /** The smallest change that makes the clip a valid wallpaper, or null when no setting can. */
+  /** Computes all adjustments needed to bring a clip to full Lock Screen wallpaper readiness. */
   function wallpaperFix() {
     const r = state.readiness;
-    if (!r || r.ready || !state.metadata) return null;
-    const failed = (id) => r.checks.some((c) => c.id === id && c.status !== 'pass');
-    const fix = { resize: failed('size'), startSec: state.startSec, durationSec: state.durationSec, keyframeSec: state.keyframeSec };
-    if (failed('duration')) {
-      fix.durationSec = round2(r.recommended_duration_sec);
-      fix.startSec = round2(clamp(state.startSec, 0, Math.max(0, state.metadata.duration_sec - fix.durationSec)));
+    if (!r || !state.metadata) return null;
+    const m = state.metadata;
+    const hasIssue = (id) => r.checks.some((c) => c.id === id && c.status !== 'pass');
+    const needsResize = hasIssue('size');
+    const needsFps = hasIssue('fps');
+    const needsCodec = hasIssue('codec');
+    const needsAspect = hasIssue('aspect') && !isEdited();
+    const needsDuration = hasIssue('duration') && m.duration_sec >= 1.5;
+    const needsKeyframe = hasIssue('keyframe');
+
+    const fix = {
+      disablePassthrough: (needsResize || needsFps || needsCodec) && state.losslessPassthrough,
+      framePortrait: needsAspect,
+      startSec: state.startSec,
+      durationSec: state.durationSec,
+      keyframeSec: state.keyframeSec,
+    };
+    if (needsDuration) {
+      fix.durationSec = round2(clamp(r.recommended_duration_sec, 1.5, Math.min(3.0, m.duration_sec)));
+      fix.startSec = round2(clamp(state.startSec, 0, Math.max(0, m.duration_sec - fix.durationSec)));
     }
-    // Keep the chosen cover when it is still inside the clip.
-    if (fix.keyframeSec < fix.startSec || fix.keyframeSec > fix.startSec + fix.durationSec) {
-      fix.keyframeSec = round2(fix.startSec + r.recommended_keyframe_sec - r.recommended_start_sec);
+    if (needsKeyframe || fix.keyframeSec < fix.startSec || fix.keyframeSec > fix.startSec + fix.durationSec) {
+      fix.keyframeSec = round2(clamp(fix.startSec + fix.durationSec * 0.75, fix.startSec, fix.startSec + fix.durationSec));
     }
     const changesClip = ['startSec', 'durationSec', 'keyframeSec'].some((key) => Math.abs(fix[key] - state[key]) > 0.01);
-    return fix.resize || changesClip ? fix : null;
+    return (fix.disablePassthrough || fix.framePortrait || changesClip) ? fix : null;
+  }
+
+  function renderAutofixSummary(r) {
+    if (!dom.autofixSummary || !state.metadata) return;
+    const m = state.metadata;
+    const lines = [];
+    const seen = new Set();
+    const pushLine = (key, params) => {
+      const text = t(key, params);
+      if (!seen.has(text)) {
+        seen.add(text);
+        lines.push(text);
+      }
+    };
+
+    // Report active automatic backend adjustments (even before clicking the button)
+    const outFps = Number(r.output_fps ?? m.fps);
+    if (Math.abs(outFps - m.fps) > 0.5) {
+      pushLine('autofix.changeFps', { from: Number(m.fps).toFixed(1), to: outFps.toFixed(1) });
+    }
+    if (r.checks.some((c) => c.id === 'resize')) {
+      pushLine('autofix.changeSize', { from: `${m.width}×${m.height}`, to: `${r.output_width}×${r.output_height}` });
+    }
+    for (const change of state.autoAdjustChanges) {
+      pushLine(change.key, change.params);
+    }
+    if (lines.length > 0 && (r.checks.some((c) => ['resize', 'autofix', 'edit'].includes(c.id)) || !state.losslessPassthrough)) {
+      pushLine('autofix.changeEncode');
+    }
+
+    dom.autofixSummary.hidden = lines.length === 0;
+    dom.btnAutofixReset.hidden = !state.autoAdjustSnapshot;
+    dom.autofixList.innerHTML = lines.map((line) => `<li>${escapeHtml(line)}</li>`).join('');
   }
 
   function applyWallpaperFix() {
     const fix = wallpaperFix();
-    if (!fix) return;
-    if (fix.resize) {
+    if (!fix || !state.metadata) return;
+    const m = state.metadata;
+    if (!state.autoAdjustSnapshot) {
+      state.autoAdjustSnapshot = {
+        startSec: state.startSec,
+        durationSec: state.durationSec,
+        keyframeSec: state.keyframeSec,
+        losslessPassthrough: state.losslessPassthrough,
+        lockscreenMode: state.lockscreenMode,
+        edit: { ...state.edit },
+      };
+    }
+
+    const changes = [...state.autoAdjustChanges];
+    const addChange = (key, params) => {
+      if (!changes.some((c) => c.key === key)) changes.push({ key, params });
+    };
+
+    if (Math.abs(fix.durationSec - state.durationSec) > 0.01) {
+      addChange('autofix.changeDuration', { from: state.durationSec.toFixed(2), to: fix.durationSec.toFixed(2) });
+    }
+    if (Math.abs(fix.keyframeSec - state.keyframeSec) > 0.01) {
+      addChange('autofix.changeKeyframe', { to: (fix.keyframeSec - fix.startSec).toFixed(2) });
+    }
+    if (fix.framePortrait) {
+      addChange('autofix.changeAspect', { from: `${m.width}×${m.height}`, to: '884×1920' });
+      state.edit = { zoom: fitZoom(), offsetX: 0, offsetY: 0, blurredBackground: true, settle: state.edit.settle };
+      state.losslessPassthrough = false;
+      dom.togglePassthrough.checked = false;
+      setLockscreenMode(true);
+      renderSourceSpecs();
+    } else if (fix.disablePassthrough) {
       state.losslessPassthrough = false;
       dom.togglePassthrough.checked = false;
       renderSourceSpecs();
     }
-    // Also drops the old result and checks the clip again, which removes the warning.
+
+    state.autoAdjustChanges = changes;
     setTimelineValues(fix, true);
     showToast(t('toast.wallpaperFixed'), 'success');
+  }
+
+  function resetWallpaperFix() {
+    const snap = state.autoAdjustSnapshot;
+    if (!snap) return;
+    state.autoAdjustSnapshot = null;
+    state.autoAdjustChanges = [];
+    state.losslessPassthrough = snap.losslessPassthrough;
+    state.edit = { ...snap.edit };
+    setLockscreenMode(snap.lockscreenMode);
+    renderSourceSpecs();
+    setTimelineValues({
+      startSec: snap.startSec,
+      durationSec: snap.durationSec,
+      keyframeSec: snap.keyframeSec,
+    }, true);
+    showToast(t('toast.autofixReset'), 'info');
   }
 
   function updateRecommendedButtonVisibility() {
@@ -1187,7 +1332,10 @@
     dom.rangeSettle.addEventListener('input', () => setEdit({ settle: Number(dom.rangeSettle.value) / 100 }));
     dom.btnAdjustFill.addEventListener('click', () => setEdit({ zoom: 1, offsetX: 0, offsetY: 0 }));
     dom.btnAdjustFit.addEventListener('click', () => setEdit({ zoom: fitZoom(), offsetX: 0, offsetY: 0 }));
-    dom.btnAdjustReset.addEventListener('click', () => setEdit({ ...NO_EDIT }));
+    dom.btnAdjustReset.addEventListener('click', () => {
+      state.autoAdjustChanges = state.autoAdjustChanges.filter((c) => c.key !== 'autofix.changeAspect');
+      setEdit({ ...NO_EDIT });
+    });
     dom.btnBackgroundBlur.addEventListener('click', () => setEdit({ blurredBackground: true }));
     dom.btnBackgroundBlack.addEventListener('click', () => setEdit({ blurredBackground: false }));
 
@@ -1336,6 +1484,69 @@
     }
   }
 
+  function renderTransferStatus() {
+    if (!dom.transferStatus) return;
+    dom.transferStatus.textContent = state.transferDownloads > 0
+      ? t('transfer.downloaded', { count: state.transferDownloads })
+      : t('transfer.waiting');
+  }
+
+  async function openPhoneTransfer(imagePath, videoPath, pvtPath, title, keyframeOffsetSec) {
+    try {
+      const info = await invokeCommand('start_phone_transfer', {
+        imagePath,
+        videoPath,
+        pvtPath,
+        title: title || null,
+        keyframeOffsetSec: Number.isFinite(keyframeOffsetSec) ? keyframeOffsetSec : null,
+      });
+      state.transferInfo = info;
+      state.transferDownloads = 0;
+      dom.transferUrl.textContent = info.url;
+      dom.transferQr.innerHTML = globalThis.QrCode ? globalThis.QrCode.toSvg(info.url) : '';
+      renderTransferStatus();
+      dom.transferModal.hidden = false;
+      if (state.transferPollTimer) clearInterval(state.transferPollTimer);
+      state.transferPollTimer = setInterval(async () => {
+        if (dom.transferModal.hidden) return;
+        try {
+          const status = await invokeCommand('get_phone_transfer_status');
+          if (status) {
+            state.transferDownloads = Number(status.downloads) || 0;
+            renderTransferStatus();
+          }
+        } catch (_) {}
+      }, 1500);
+    } catch (err) {
+      showToast(t('error.transfer', { error: describeError(err) }), 'error');
+    }
+  }
+
+  async function closePhoneTransfer() {
+    if (state.transferPollTimer) {
+      clearInterval(state.transferPollTimer);
+      state.transferPollTimer = null;
+    }
+    dom.transferModal.hidden = true;
+    state.transferInfo = null;
+    try {
+      await invokeCommand('stop_phone_transfer');
+    } catch (_) {}
+  }
+
+  async function runPushToAndroid(imagePath, videoPath, keyframeOffsetSec) {
+    try {
+      const res = await invokeCommand('push_to_android', {
+        imagePath,
+        videoPath,
+        keyframeOffsetSec: Number.isFinite(keyframeOffsetSec) ? keyframeOffsetSec : null,
+      });
+      showToast(t('toast.androidPushed', { path: res.device_path }), 'success');
+    } catch (err) {
+      showToast(t('error.pushAndroid', { error: describeError(err) }), 'error');
+    }
+  }
+
   // =========================================================================
   // Library View (History)
   // =========================================================================
@@ -1424,6 +1635,8 @@
 
           <div class="history-actions">
             <button class="btn-secondary" data-action="edit" data-id="${escapeHtml(rec.id)}" type="button" ${rec.source_missing ? `disabled title="${escapeHtml(t('library.sourceMissing'))}"` : ''}>${t('library.openInStudio')}</button>
+            <button class="btn-secondary" data-action="phone" data-id="${escapeHtml(rec.id)}" type="button" ${disabledAttr}>${t('library.sendPhone')}</button>
+            <button class="btn-secondary" data-action="android" data-id="${escapeHtml(rec.id)}" type="button" ${disabledAttr}>${t('library.pushAndroid')}</button>
             <button class="btn-secondary" data-action="photos" data-id="${escapeHtml(rec.id)}" type="button" ${disabledAttr}>${t('library.import')}</button>
             <button class="btn-secondary" data-action="airdrop" data-id="${escapeHtml(rec.id)}" type="button" ${disabledAttr}>AirDrop</button>
             <button class="btn-secondary" data-action="finder" data-id="${escapeHtml(rec.id)}" type="button" ${disabledAttr}>${t('library.finder')}</button>
@@ -1444,6 +1657,10 @@
 
     if (action === 'edit') {
       await loadVideoPath(rec.source_path);
+    } else if (action === 'phone') {
+      await openPhoneTransfer(rec.image_path, rec.video_path, rec.pvt_path, rec.source_name, -1);
+    } else if (action === 'android') {
+      await runPushToAndroid(rec.image_path, rec.video_path, -1);
     } else if (action === 'photos') {
       await runImportToPhotos(rec.image_path, rec.video_path, rec.asset_id);
     } else if (action === 'airdrop') {
@@ -1791,6 +2008,13 @@
         }
         return; // the page behind must not react
       }
+      if (!dom.transferModal.hidden) {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          closePhoneTransfer();
+        }
+        return;
+      }
 
       if (e.key === ' ' && state.view === 'studio' && !e.target.closest('button, input, select, [role=button]')) {
         e.preventDefault();
@@ -1871,13 +2095,51 @@
 
     dom.togglePassthrough.addEventListener('change', () => {
       state.losslessPassthrough = dom.togglePassthrough.checked;
+      if (state.losslessPassthrough) {
+        state.autoAdjustChanges = [];
+        state.autoAdjustSnapshot = null;
+      }
       discardLastResult();
       renderSourceSpecs();
       debouncedEvaluateWallpaper();
     });
 
     dom.btnFixWallpaper.addEventListener('click', applyWallpaperFix);
+    dom.btnAutoWallpaper.addEventListener('click', applyWallpaperFix);
+    dom.btnAutofixReset.addEventListener('click', resetWallpaperFix);
     dom.btnConvert.addEventListener('click', convertCurrentVideo);
+
+    dom.btnSendPhone.addEventListener('click', () => {
+      if (!state.lastResult) return;
+      openPhoneTransfer(
+        state.lastResult.image_path,
+        state.lastResult.video_path,
+        state.lastResult.pvt_path,
+        state.metadata?.file_name,
+        state.lastResult.keyframe_offset_sec,
+      );
+    });
+
+    dom.btnPushAndroid.addEventListener('click', () => {
+      if (!state.lastResult) return;
+      runPushToAndroid(
+        state.lastResult.image_path,
+        state.lastResult.video_path,
+        state.lastResult.keyframe_offset_sec,
+      );
+    });
+
+    dom.btnCloseTransfer.addEventListener('click', closePhoneTransfer);
+    dom.transferModal.addEventListener('click', (e) => {
+      if (e.target === dom.transferModal) closePhoneTransfer();
+    });
+    dom.btnCopyTransferUrl.addEventListener('click', async () => {
+      if (!state.transferInfo?.url) return;
+      try {
+        await navigator.clipboard.writeText(state.transferInfo.url);
+        showToast(t('transfer.copied'), 'success');
+      } catch (_) {}
+    });
 
     dom.btnImportPhotos.addEventListener('click', () => {
       if (!state.lastResult) return;
@@ -2032,6 +2294,7 @@
     renderIphoneVideos();
     renderPermissionGate();
     renderSettings();
+    renderTransferStatus();
   }
 
   function init() {

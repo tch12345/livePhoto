@@ -5,6 +5,21 @@ use crate::models::{CheckStatus, ClipEdit, VideoMetadata, WallpaperCheckItem, Wa
 /// Apple's code suggests the real limit is 2208 a side; raise this only after an iPhone has shown it.
 const LOCK_SCREEN_LONG_SIDE: u32 = 1920;
 const LOCK_SCREEN_SHORT_SIDE: u32 = 1440;
+const LOCK_SCREEN_MIN_FPS: f64 = 24.0;
+const LOCK_SCREEN_MAX_FPS: f64 = 60.0;
+const LOCK_SCREEN_TARGET_FPS: f64 = 30.0;
+
+/// The frame rate a clip is adjusted to for smooth Lock Screen playback, or `None` when it is
+/// already within the 24–60 fps range (with a small 0.5 fps margin for VFR 60 fps recordings).
+pub fn lock_screen_fps(fps: f64) -> Option<f64> {
+    if !fps.is_finite() || fps < LOCK_SCREEN_MIN_FPS {
+        Some(LOCK_SCREEN_TARGET_FPS)
+    } else if fps > LOCK_SCREEN_MAX_FPS + 0.5 {
+        Some(LOCK_SCREEN_MAX_FPS)
+    } else {
+        None
+    }
+}
 
 /// The size a video must shrink to before the Lock Screen can play it, or `None` when it already fits.
 /// The whole picture is kept, in the same shape.
@@ -67,11 +82,17 @@ pub fn evaluate_wallpaper_readiness(
     };
     checks.push(codec_check);
 
-    // 3. Frame rate & motion continuity
-    let fps_check = if meta.fps >= 24.0 {
+    // 3. Frame rate & motion continuity (24–60 fps is ideal for iOS Lock Screen motion)
+    let fps_check = if (LOCK_SCREEN_MIN_FPS..=LOCK_SCREEN_MAX_FPS + 0.5).contains(&meta.fps) {
         WallpaperCheckItem {
             id: "fps".into(),
             status: CheckStatus::Pass,
+        }
+    } else if meta.fps > LOCK_SCREEN_MAX_FPS + 0.5 {
+        score = score.saturating_sub(10);
+        WallpaperCheckItem {
+            id: "fps".into(),
+            status: CheckStatus::Warn,
         }
     } else {
         score = score.saturating_sub(25);
@@ -131,6 +152,7 @@ pub fn evaluate_wallpaper_readiness(
         recommended_keyframe_sec,
         output_width: meta.width,
         output_height: meta.height,
+        output_fps: meta.fps,
         checks,
     }
 }
@@ -142,11 +164,12 @@ pub fn evaluate_edited_readiness(
     duration_sec: f64,
     keyframe_sec: f64,
 ) -> WallpaperReadiness {
-    evaluate_encoded(meta, ClipEdit::CANVAS, "edit", start_sec, duration_sec, keyframe_sec)
+    let fps = lock_screen_fps(meta.fps).unwrap_or(meta.fps);
+    evaluate_encoded(meta, ClipEdit::CANVAS, fps, "edit", start_sec, duration_sec, keyframe_sec)
 }
 
 /// Checks for a clip without edits. `keep_original` copies the video as it is; otherwise one that is too
-/// large for the Lock Screen is exported smaller.
+/// large or outside the 24–60 fps Lock Screen range is automatically adjusted.
 pub fn evaluate_unedited_readiness(
     meta: &VideoMetadata,
     start_sec: f64,
@@ -154,24 +177,30 @@ pub fn evaluate_unedited_readiness(
     keyframe_sec: f64,
     keep_original: bool,
 ) -> WallpaperReadiness {
-    match lock_screen_size(meta.width, meta.height) {
-        Some(size) if !keep_original => {
-            evaluate_encoded(meta, size, "resize", start_sec, duration_sec, keyframe_sec)
+    if !keep_original {
+        let resized = lock_screen_size(meta.width, meta.height);
+        let adjusted_fps = lock_screen_fps(meta.fps);
+        if resized.is_some() || adjusted_fps.is_some() {
+            let size = resized.unwrap_or((meta.width, meta.height));
+            let fps = adjusted_fps.unwrap_or(meta.fps);
+            let reason = if resized.is_some() { "resize" } else { "autofix" };
+            return evaluate_encoded(meta, size, fps, reason, start_sec, duration_sec, keyframe_sec);
         }
-        _ => evaluate_wallpaper_readiness(meta, start_sec, duration_sec, keyframe_sec),
     }
+    evaluate_wallpaper_readiness(meta, start_sec, duration_sec, keyframe_sec)
 }
 
-/// The report for a clip that is encoded once at `size`; `reason` takes the place of the codec check.
+/// The report for a clip that is encoded once at `size` and `fps`; `reason` takes the place of the codec check.
 fn evaluate_encoded(
     meta: &VideoMetadata,
     (width, height): (u32, u32),
+    fps: f64,
     reason: &str,
     start_sec: f64,
     duration_sec: f64,
     keyframe_sec: f64,
 ) -> WallpaperReadiness {
-    let exported = VideoMetadata { width, height, is_passthrough_compatible: true, ..meta.clone() };
+    let exported = VideoMetadata { width, height, fps, is_passthrough_compatible: true, ..meta.clone() };
     let mut report = evaluate_wallpaper_readiness(&exported, start_sec, duration_sec, keyframe_sec);
     for check in report.checks.iter_mut().filter(|check| check.id == "codec") {
         check.id = reason.into();
@@ -301,5 +330,56 @@ mod tests {
         }
         .sanitized();
         assert_eq!((edit.zoom, edit.offset_x, edit.offset_y, edit.settle), (1.0, 0.0, -4.0, 0.8));
+    }
+
+    #[test]
+    fn frame_rate_outside_lock_screen_range_is_adjusted_automatically() {
+        assert_eq!(lock_screen_fps(23.976), Some(30.0));
+        assert_eq!(lock_screen_fps(15.0), Some(30.0));
+        assert_eq!(lock_screen_fps(24.0), None);
+        assert_eq!(lock_screen_fps(30.0), None);
+        assert_eq!(lock_screen_fps(60.0), None);
+        assert_eq!(lock_screen_fps(60.2), None);
+        assert_eq!(lock_screen_fps(120.0), Some(60.0));
+
+        // 1920x1080 23.976 fps landscape: fails readiness if kept as-is (65 < 70), ready when auto-adjusted.
+        let low_fps = VideoMetadata {
+            path: "/tmp/cinema.mp4".into(),
+            file_name: "cinema.mp4".into(),
+            file_size_bytes: 5_000_000,
+            duration_sec: 10.0,
+            width: 1920,
+            height: 1080,
+            fps: 23.976,
+            codec: "h264".into(),
+            is_passthrough_compatible: true,
+            is_hdr: false,
+            rotation_degrees: 0,
+            has_audio: true,
+        };
+        let kept = evaluate_unedited_readiness(&low_fps, 0.0, 2.5, 1.88, true);
+        assert!(!kept.ready);
+        assert_eq!(kept.score, 65);
+
+        let auto = evaluate_unedited_readiness(&low_fps, 0.0, 2.5, 1.88, false);
+        assert!(auto.ready);
+        assert_eq!(auto.score, 90);
+        assert_eq!(auto.output_fps, 30.0);
+        assert!(auto.checks.iter().any(|c| c.id == "autofix" && c.status == CheckStatus::Pass));
+        assert!(auto.checks.iter().any(|c| c.id == "fps" && c.status == CheckStatus::Pass));
+        assert!(!auto.checks.iter().any(|c| c.id == "codec"));
+
+        // Framed portrait edit also boosts low fps to 30 and reaches 100.
+        let edited = evaluate_edited_readiness(&low_fps, 0.0, 2.5, 1.88);
+        assert!(edited.ready);
+        assert_eq!(edited.score, 100);
+        assert_eq!(edited.output_fps, 30.0);
+
+        // 120 fps slow-mo normalizes down to 60 fps when auto-adjusted.
+        let high_fps = VideoMetadata { fps: 120.0, width: 1080, height: 1920, ..low_fps };
+        let capped = evaluate_unedited_readiness(&high_fps, 0.0, 2.5, 1.88, false);
+        assert!(capped.ready);
+        assert_eq!(capped.output_fps, 60.0);
+        assert!(capped.checks.iter().any(|c| c.id == "autofix"));
     }
 }

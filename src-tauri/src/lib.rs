@@ -2,6 +2,7 @@ mod commands;
 mod error;
 mod platform;
 mod state;
+mod transfer;
 
 use state::AppState;
 
@@ -19,6 +20,10 @@ pub fn run() {
             commands::convert_video,
             commands::import_to_photos,
             commands::airdrop_live_photo,
+            commands::start_phone_transfer,
+            commands::stop_phone_transfer,
+            commands::get_phone_transfer_status,
+            commands::push_to_android,
             commands::reveal_in_finder,
             commands::open_photos_app,
             commands::open_image_capture_app,

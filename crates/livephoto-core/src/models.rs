@@ -37,9 +37,10 @@ pub struct WallpaperReadiness {
     pub recommended_start_sec: f64,
     pub recommended_duration_sec: f64,
     pub recommended_keyframe_sec: f64,
-    /// Size of the video that will be exported.
+    /// Size and frame rate of the video that will be exported.
     pub output_width: u32,
     pub output_height: u32,
+    pub output_fps: f64,
     pub checks: Vec<WallpaperCheckItem>,
 }
 

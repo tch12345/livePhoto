@@ -130,9 +130,11 @@
   /** Translates the wallpaper report from Rust using its check ids and statuses.
       Rust stays the only place that decides pass/warn/fail; unknown checks show their id. */
   function describeReadiness(readiness, metadata, clip) {
+    const outputFps = Number(readiness.output_fps ?? metadata.fps);
     const params = {
       duration: Number(clip.durationSec).toFixed(2),
-      fps: Number(metadata.fps).toFixed(1),
+      fps: outputFps.toFixed(1),
+      sourceFps: Number(metadata.fps).toFixed(1),
       codec: String(metadata.codec).toUpperCase(),
       source: `${metadata.width}×${metadata.height}`,
       size: `${readiness.output_width}×${readiness.output_height}`,
@@ -141,8 +143,10 @@
     const checks = readiness.checks.map((check) => {
       const key = `check.${check.id}.${check.status}`;
       if (!has(`${key}.label`)) return { ...check, label: check.id, detail: '' };
-      const toStandardColor = check.id === 'resize' && metadata.is_hdr;
-      return { ...check, label: t(`${key}.label`), detail: t(`${key}.${toStandardColor ? 'detailHdr' : 'detail'}`, params) };
+      const toStandardColor = (check.id === 'resize' || check.id === 'autofix') && metadata.is_hdr;
+      const highFps = check.id === 'fps' && check.status === 'warn' && outputFps > 60.5;
+      const detailSuffix = toStandardColor ? 'detailHdr' : highFps ? 'detailHigh' : 'detail';
+      return { ...check, label: t(`${key}.label`), detail: t(`${key}.${detailSuffix}`, params) };
     });
     let summary = 'readiness.notReady';
     if (readiness.ready) {
@@ -150,6 +154,7 @@
       // An adjusted clip is encoded, so it must not promise the original quality.
       if (summary === 'readiness.perfect' && checks.some((c) => c.id === 'edit')) summary = 'readiness.edited';
       if (summary === 'readiness.perfect' && checks.some((c) => c.id === 'resize')) summary = 'readiness.resized';
+      if (summary === 'readiness.perfect' && checks.some((c) => c.id === 'autofix')) summary = 'readiness.autofixed';
     } else if (checks.some((c) => c.id === 'size')) {
       summary = 'readiness.tooLarge';
     } else if (checks.some((c) => c.id === 'keyframe' && c.status === 'fail')) {

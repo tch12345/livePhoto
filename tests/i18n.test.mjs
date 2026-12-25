@@ -144,16 +144,19 @@ test('every error code from Rust and Swift has a message', () => {
 
 test('an adjusted clip never promises original quality', () => {
   const { I18n } = load();
-  const metadata = { fps: 30, codec: 'h264', width: 1920, height: 1080 };
+  const metadata = { fps: 23.976, codec: 'h264', width: 1920, height: 1080 };
   const clip = { durationSec: 2.5, keyframeSec: 1.8, startSec: 0 };
   const report = (id) => I18n.describeReadiness(
-    { ready: true, output_width: 884, output_height: 1920, checks: [{ id, status: 'pass' }] }, metadata, clip);
+    { ready: true, output_width: 884, output_height: 1920, output_fps: 30, checks: [{ id, status: 'pass' }] }, metadata, clip);
   assert.match(report('codec').summary, /original quality/);
   assert.doesNotMatch(report('edit').summary, /original quality/);
   assert.doesNotMatch(report('resize').summary, /original quality/);
+  assert.doesNotMatch(report('autofix').summary, /original quality/);
+  assert.match(report('autofix').checks[0].detail, /24\.0 fps → 30\.0 fps/);
   assert.match(report('resize').checks[0].detail, /^1920×1080 becomes 884×1920/);
   metadata.is_hdr = true;
   assert.match(report('resize').checks[0].detail, /HDR becomes standard color/);
+  assert.match(report('autofix').checks[0].detail, /HDR becomes standard color/);
 });
 
 test('a clip that is not ready always comes with a wallpaper warning', () => {

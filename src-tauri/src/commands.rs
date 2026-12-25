@@ -2,9 +2,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use livephoto_core::{
-    evaluate_edited_readiness, evaluate_unedited_readiness, evaluate_wallpaper_readiness, lock_screen_size, AppPaths, AppSettings, CacheSummary,
-    ConnectedDevice, ClipEdit, ConversionRequest, ConversionResult, DeviceVideoItem, HistoryRecord, ImportOutcome, PermissionStatus, PulledVideo,
-    VideoMetadata, WallpaperReadiness,
+    evaluate_edited_readiness, evaluate_unedited_readiness, evaluate_wallpaper_readiness,
+    lock_screen_fps, lock_screen_size, AppPaths, AppSettings, CacheSummary, ConnectedDevice,
+    ClipEdit, ConversionRequest, ConversionResult, DeviceVideoItem, HistoryRecord, ImportOutcome,
+    PermissionStatus, PulledVideo, VideoMetadata, WallpaperReadiness,
 };
 use serde::Serialize;
 use tauri::{AppHandle, Manager, State};
@@ -13,6 +14,7 @@ use uuid::Uuid;
 use crate::error::CommandError;
 use crate::platform;
 use crate::state::AppState;
+use crate::transfer::{self, AndroidPushResult, PhoneTransferInfo, PhoneTransferStatus};
 
 #[derive(Debug, Serialize)]
 pub struct ProbeResponse {
@@ -91,8 +93,8 @@ pub fn evaluate_wallpaper(
 /// The change to make and the size of the finished picture.
 type Render = (ClipEdit, (u32, u32));
 
-/// What must be rendered before the conversion, and at which size: the user's framing and settling, or
-/// only a smaller picture. `None` leaves the video as it is.
+/// What must be rendered before the conversion, and at which size: the user's framing and settling,
+/// a smaller picture, or a Lock-Screen-safe frame rate. `None` leaves the video as it is.
 fn needed_render(request: &ConversionRequest) -> Result<Option<Render>, CommandError> {
     if let Some(edit) = &request.edit {
         return Ok(Some((edit.clone(), ClipEdit::CANVAS)));
@@ -101,7 +103,13 @@ fn needed_render(request: &ConversionRequest) -> Result<Option<Render>, CommandE
         return Ok(None);
     }
     let source = platform::probe_video(&request.video_path)?;
-    Ok(lock_screen_size(source.width, source.height).map(|size| (ClipEdit::UNCHANGED, size)))
+    let resized = lock_screen_size(source.width, source.height);
+    let adjusted_fps = lock_screen_fps(source.fps);
+    if resized.is_some() || adjusted_fps.is_some() {
+        let size = resized.unwrap_or((source.width, source.height));
+        return Ok(Some((ClipEdit::UNCHANGED, size)));
+    }
+    Ok(None)
 }
 
 /// Runs the Live Photo conversion, first rendering a changed or smaller movie if one is needed.
@@ -373,6 +381,70 @@ pub async fn airdrop_live_photo(
     })
     .await
     .map_err(CommandError::internal)?
+}
+
+/// Starts a temporary LAN HTTP server so a phone on the same Wi-Fi can scan a QR code and download
+/// the exported Live Photo (works on both Windows and macOS).
+#[tauri::command]
+pub async fn start_phone_transfer(
+    image_path: String,
+    video_path: String,
+    pvt_path: String,
+    title: Option<String>,
+    keyframe_offset_sec: Option<f64>,
+    state: State<'_, AppState>,
+) -> Result<PhoneTransferInfo, CommandError> {
+    let transfer_slot = state.transfer.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let (session, info) = transfer::start_transfer(
+            &image_path,
+            &video_path,
+            &pvt_path,
+            title,
+            keyframe_offset_sec.unwrap_or(-1.0),
+        )?;
+        let mut guard = transfer_slot.lock().map_err(CommandError::internal)?;
+        if let Some(prev) = guard.take() {
+            prev.stop();
+        }
+        *guard = Some(session);
+        Ok(info)
+    })
+    .await
+    .map_err(CommandError::internal)?
+}
+
+/// Pushes an Android Motion Photo (`MVIMG_*.jpg`) directly to a USB-connected Android device via adb.
+#[tauri::command]
+pub async fn push_to_android(
+    image_path: String,
+    video_path: String,
+    keyframe_offset_sec: Option<f64>,
+) -> Result<AndroidPushResult, CommandError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        transfer::push_to_android_adb(&image_path, &video_path, keyframe_offset_sec.unwrap_or(-1.0))
+    })
+    .await
+    .map_err(CommandError::internal)?
+}
+
+/// Stops the active LAN phone transfer server, if any.
+#[tauri::command]
+pub fn stop_phone_transfer(state: State<'_, AppState>) -> Result<(), CommandError> {
+    let mut guard = state.transfer.lock().map_err(CommandError::internal)?;
+    if let Some(prev) = guard.take() {
+        prev.stop();
+    }
+    Ok(())
+}
+
+/// Returns whether the LAN phone transfer server is active and how many files have been downloaded.
+#[tauri::command]
+pub fn get_phone_transfer_status(
+    state: State<'_, AppState>,
+) -> Result<Option<PhoneTransferStatus>, CommandError> {
+    let guard = state.transfer.lock().map_err(CommandError::internal)?;
+    Ok(guard.as_ref().map(transfer::TransferSession::status))
 }
 
 /// Reveals a file or `.pvt` bundle in macOS Finder.

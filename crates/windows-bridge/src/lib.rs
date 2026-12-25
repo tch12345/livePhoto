@@ -444,7 +444,14 @@ pub fn convert_video_to_live_photo(
 
 /// The FFmpeg filter for a `ClipEdit`. It must place the picture exactly like `FrameComposer` and time it
 /// like `SettleCurve` in macos-bridge/swift/WallpaperEdit.swift, because the preview shows that.
-fn edit_filter(source: (u32, u32), (cw, ch): (u32, u32), duration: f64, cover: f64, edit: &ClipEdit) -> String {
+fn edit_filter(
+    source: (u32, u32),
+    (cw, ch): (u32, u32),
+    source_fps: f64,
+    duration: f64,
+    cover: f64,
+    edit: &ClipEdit,
+) -> String {
     let (width, height) = (f64::from(cw), f64::from(ch));
     let (source_w, source_h) = (f64::from(source.0.max(1)), f64::from(source.1.max(1)));
     let scale = (width / source_w).max(height / source_h) * edit.zoom;
@@ -461,6 +468,8 @@ fn edit_filter(source: (u32, u32), (cw, ch): (u32, u32), duration: f64, cover: f
     };
     let timing = if edit.settle > 0.001 {
         format!(",{},fps=60", settle_filter(duration, cover, edit.settle))
+    } else if let Some(target_fps) = livephoto_core::lock_screen_fps(source_fps) {
+        format!(",fps={}", target_fps.round() as u32)
     } else {
         String::new()
     };
@@ -506,7 +515,14 @@ pub fn render_wallpaper_edit(
     let dur_str = format!("{length:.3}");
     // Slow down into a real frame, not a moment between two.
     let cover = (((keyframe_sec - start).clamp(0.0, length) + 0.001) * source.fps).floor() / source.fps;
-    let filter = edit_filter((source.width, source.height), (width, height), length, cover, &edit.sanitized());
+    let filter = edit_filter(
+        (source.width, source.height),
+        (width, height),
+        source.fps,
+        length,
+        cover,
+        &edit.sanitized(),
+    );
 
     run_command_checked(
         "ffmpeg",
@@ -784,18 +800,24 @@ mod tests {
     fn size_and_position_match_the_preview() {
         // 1920x1080 filling 884x1920 is 3413 wide. At half size it is 1706x960, moved 88 right and 192 up.
         for blurred in [true, false] {
-            let filter = edit_filter((1920, 1080), ClipEdit::CANVAS, 2.5, 1.8, &edit(0.5, blurred, 0.0));
+            let filter = edit_filter((1920, 1080), ClipEdit::CANVAS, 30.0, 2.5, 1.8, &edit(0.5, blurred, 0.0));
             assert!(filter.contains("[fg]scale=1706:960[f]"), "{filter}");
             assert!(filter.contains("overlay=-323:288"), "{filter}");
             assert_eq!(filter.contains("gblur"), blurred);
             assert!(!filter.contains("setpts"), "no settling was asked for");
+            assert!(!filter.contains("fps="), "30 fps needs no frame-rate change");
         }
-        let full = edit_filter((1920, 1080), ClipEdit::CANVAS, 2.5, 1.8, &edit(1.0, true, 0.6));
+        let full = edit_filter((1920, 1080), ClipEdit::CANVAS, 30.0, 2.5, 1.8, &edit(1.0, true, 0.6));
         assert!(full.contains("[fg]scale=3414:1920[f]"), "{full}");
         assert!(full.contains("setpts=") && full.contains("fps=60"), "{full}");
         // Only made smaller: the whole picture, nothing cut off.
-        let smaller = edit_filter((1440, 2560), (1080, 1920), 2.5, 1.8, &ClipEdit::UNCHANGED);
+        let smaller = edit_filter((1440, 2560), (1080, 1920), 30.0, 2.5, 1.8, &ClipEdit::UNCHANGED);
         assert!(smaller.contains("[fg]scale=1080:1920[f]") && smaller.contains("overlay=0:0"), "{smaller}");
+        // Low fps (< 24) raises to 30 fps; high fps (> 60) normalizes to 60 fps.
+        let boosted = edit_filter((1920, 1080), (1920, 1080), 23.976, 2.5, 1.8, &ClipEdit::UNCHANGED);
+        assert!(boosted.contains(",fps=30[out]") && !boosted.contains("setpts"), "{boosted}");
+        let capped = edit_filter((1080, 1920), (1080, 1920), 120.0, 2.5, 1.8, &ClipEdit::UNCHANGED);
+        assert!(capped.contains(",fps=60[out]") && !capped.contains("setpts"), "{capped}");
     }
 
     #[test]

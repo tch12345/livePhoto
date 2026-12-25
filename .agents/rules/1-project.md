@@ -42,8 +42,8 @@ Optional framing (zoom, position, background) and settling (slowing into the cov
 Windows does the same with FFmpeg (`edit_filter` in `crates/windows-bridge`). Change both together.
 - Without an edit the video is passed through untouched. With one it is encoded **once**: `WallpaperEdit.swift`
   renders 884×1920 HEVC, then the normal conversion copies that movie with passthrough.
-- A video larger than 1920×1440 goes through the same renderer at its own shape, without cropping, unless the user
-  turns on "Lossless passthrough". `needed_render` in `commands.rs` decides.
+- A video larger than 1920×1440 or outside 24–60 fps goes through the same renderer without cropping (normalizing
+  low fps to 30 fps and >60 fps to 60 fps), unless the user turns on "Lossless passthrough". `needed_render` in `commands.rs` decides.
 - `offset` is a share of the phone screen, positive is right and down. `zoom` 1 fills the screen.
 - Settling keeps the clip length, the cover time and the sound. Only the picture speed changes.
 - The preview must match the export. `PHONE_SHAPE` and `settleRate` in `app.js` copy `ClipEdit::CANVAS` and `SettleCurve`.

@@ -3,6 +3,8 @@ use std::sync::{Arc, Mutex, RwLock};
 
 use livephoto_core::{AppPaths, HistoryStore, SettingsStore};
 
+use crate::transfer::TransferSession;
+
 /// Shared application state managed by Tauri.
 ///
 /// Follows the macOS data-management rules:
@@ -17,6 +19,8 @@ pub struct AppState {
     pub cache_use: Arc<RwLock<()>>,
     /// The video in the Studio. Clearing the cache must not delete it.
     pub open_video: Arc<Mutex<Option<PathBuf>>>,
+    /// Active LAN HTTP server for sending a Live Photo to a phone over Wi-Fi.
+    pub transfer: Arc<Mutex<Option<TransferSession>>>,
 }
 
 impl AppState {
@@ -31,6 +35,7 @@ impl AppState {
             settings,
             cache_use: Arc::default(),
             open_video: Arc::default(),
+            transfer: Arc::default(),
         })
     }
 }

@@ -22,8 +22,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - run: node --check ui/qr.js
       - run: node --check ui/app.js
-      - run: node --test tests/i18n.test.mjs
+      - run: node --test tests/i18n.test.mjs tests/qr.test.mjs
 
   lint:
     name: Clippy

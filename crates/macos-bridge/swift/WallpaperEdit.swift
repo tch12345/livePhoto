@@ -149,15 +149,20 @@ private func renderEditedMovie(
     let wantedCover = max(0, min(keyframeSec - start, length))
     let cover = frames.last { $0 <= wantedCover + 0.001 } ?? firstFrame
 
-    // Without settling every source frame is used once, at its own time. With settling, a steady 60 fps
-    // gives the slow part enough steps.
+    // Without settling or frame-rate adjustment every source frame is used once, at its own time.
+    // Settling uses 60 fps; clips outside 24–60 fps are normalized to 30 or 60 fps for the Lock Screen.
     let settling = edit.settle > 0.001
+    let sourceFps = Double(loaded.nominalFrameRate)
+    let targetFps: Double? = settling
+        ? 60.0
+        : (sourceFps < 24.0 ? 30.0 : (sourceFps > 60.5 ? 60.0 : nil))
+    let encodeFps = targetFps ?? sourceFps
     let curve = SettleCurve(duration: length, cover: cover, strength: edit.settle)
     var outputTimes = frames
     var coverIndex = frames.firstIndex(of: cover) ?? 0
-    if settling {
-        let before = Int((cover * 60).rounded())
-        let after = max(1, Int(((length - cover) * 60).rounded(.down)))
+    if let rate = targetFps {
+        let before = Int((cover * rate).rounded())
+        let after = max(1, Int(((length - cover) * rate).rounded(.down)))
         outputTimes = (0..<before).map { cover * Double($0) / Double(before) }
             + (0..<after).map { cover + (length - cover) * Double($0) / Double(after) }
         coverIndex = before
@@ -189,8 +194,8 @@ private func renderEditedMovie(
             AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2,
         ],
         AVVideoCompressionPropertiesKey: [
-            AVVideoAverageBitRateKey: highQualityBitRate(edit.canvas, framesPerSecond: settling ? 60 : Double(loaded.nominalFrameRate)),
-            AVVideoExpectedSourceFrameRateKey: settling ? 60 : max(24, Int(loaded.nominalFrameRate.rounded())),
+            AVVideoAverageBitRateKey: highQualityBitRate(edit.canvas, framesPerSecond: encodeFps),
+            AVVideoExpectedSourceFrameRateKey: max(24, Int(encodeFps.rounded())),
         ],
     ])
     videoInput.expectsMediaDataInRealTime = false

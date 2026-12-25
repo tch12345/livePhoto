@@ -74,29 +74,70 @@ fn parse_windows_pnp_report(report: &Value) -> Vec<ConnectedDevice> {
         Value::Object(_) => vec![report],
         _ => Vec::new(),
     };
-    let mut devices = Vec::new();
+    let mut devices: Vec<ConnectedDevice> = Vec::new();
     for entry in entries {
         let name = entry.get("FriendlyName").and_then(Value::as_str).unwrap_or("Apple iPhone");
         let instance_id = entry.get("InstanceId").and_then(Value::as_str).unwrap_or("");
         let lower = name.to_lowercase();
+        let is_composite_driver = lower.contains("apple mobile device");
+        let is_child_interface = instance_id.contains("&MI_");
         let model = if lower.contains("ipad") { "iPad" } else { "iPhone" };
         let serial = instance_id.rsplit('\\').next().unwrap_or("").to_string();
-        if devices.iter().any(|d: &ConnectedDevice| !serial.is_empty() && d.serial == serial) {
+        let pid = extract_windows_pid(instance_id).unwrap_or_default();
+
+        // Windows lists the same plugged-in iPhone/iPad twice: once as the parent USBDevice
+        // ("Apple Mobile Device USB Composite Device", real hardware serial) and once as the
+        // child WPD interface ("Apple iPad" / "Apple iPhone", instance ID containing `&MI_00`).
+        // Merge matching PID entries ONLY when pairing a child interface with a composite entry
+        // (never merge two distinct hardware serials when multiple iPhones/iPads are plugged in).
+        if let Some(existing) = devices.iter_mut().find(|d| {
+            let same_serial = !is_child_interface && !serial.is_empty() && d.serial == serial;
+            let existing_is_composite = d.name.to_lowercase().contains("apple mobile device");
+            let pairs_child_and_parent = !pid.is_empty()
+                && d.product_id == pid
+                && ((is_child_interface && existing_is_composite)
+                    || (is_composite_driver && d.serial.is_empty()));
+            same_serial || pairs_child_and_parent
+        }) {
+            if !is_composite_driver {
+                existing.name = name.to_string();
+                existing.model = model.to_string();
+            }
+            if !is_child_interface && !serial.is_empty() {
+                existing.serial = serial.clone();
+                existing.id = serial;
+            }
             continue;
         }
+
+        let clean_serial = if is_child_interface { String::new() } else { serial.clone() };
         devices.push(ConnectedDevice {
-            id: if serial.is_empty() { name.to_string() } else { serial.clone() },
+            id: if clean_serial.is_empty() {
+                if !pid.is_empty() { pid.clone() } else { name.to_string() }
+            } else {
+                clean_serial.clone()
+            },
             name: name.to_string(),
             model: model.to_string(),
             connection: "USB".to_string(),
-            serial,
+            serial: clean_serial,
             vendor_id: "0x05ac".to_string(),
-            product_id: String::new(),
+            product_id: pid,
             ios_version: None,
             marketing_name: None,
         });
     }
     devices
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn extract_windows_pid(instance_id: &str) -> Option<String> {
+    let start = instance_id.find("PID_")? + 4;
+    let hex: String = instance_id[start..]
+        .chars()
+        .take_while(|c| c.is_ascii_hexdigit())
+        .collect();
+    (!hex.is_empty()).then(|| format!("0x{}", hex.to_ascii_lowercase()))
 }
 
 /// Best-effort enrichment via `xcrun devicectl` to attach marketing model (e.g. "iPhone 16 Pro")
@@ -361,6 +402,41 @@ mod tests {
         assert_eq!(devices.len(), 1);
         assert_eq!(devices[0].model, "iPhone");
         assert_eq!(devices[0].serial, "00008140WIN1234");
+    }
+
+    #[test]
+    fn merges_windows_wpd_and_composite_entries_for_same_ipad() {
+        let devices = parse_windows_pnp_report(&json!([
+            {
+                "FriendlyName": "Apple iPad",
+                "InstanceId": "USB\\VID_05AC&PID_12AB&MI_00\\7&381AC7BE&0&0000"
+            },
+            {
+                "FriendlyName": "Apple Mobile Device USB Composite Device",
+                "InstanceId": "USB\\VID_05AC&PID_12AB\\00008103000548440EFA201E"
+            }
+        ]));
+        assert_eq!(devices.len(), 1);
+        assert_eq!(devices[0].name, "Apple iPad");
+        assert_eq!(devices[0].model, "iPad");
+        assert_eq!(devices[0].serial, "00008103000548440EFA201E");
+    }
+
+    #[test]
+    fn keeps_two_distinct_iphones_separate_on_windows() {
+        let devices = parse_windows_pnp_report(&json!([
+            {
+                "FriendlyName": "Apple Mobile Device USB Composite Device",
+                "InstanceId": "USB\\VID_05AC&PID_12A8\\SERIAL_ONE"
+            },
+            {
+                "FriendlyName": "Apple Mobile Device USB Composite Device",
+                "InstanceId": "USB\\VID_05AC&PID_12A8\\SERIAL_TWO"
+            }
+        ]));
+        assert_eq!(devices.len(), 2);
+        assert_eq!(devices[0].serial, "SERIAL_ONE");
+        assert_eq!(devices[1].serial, "SERIAL_TWO");
     }
 
     /// Needs an unlocked iPhone on a cable: `cargo test -p device-sync -- --ignored`.
