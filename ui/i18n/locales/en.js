@@ -96,6 +96,8 @@ I18n.register('en', 'English', {
   'delivery.sendPhoneHint': 'Scan on iPhone or Android over the same Wi-Fi — works on Windows & Mac',
   'delivery.pushAndroid': 'Push to Android (USB)',
   'delivery.pushAndroidHint': 'Save Motion Photo directly into Android Gallery via USB',
+  'delivery.exportAndroid': 'Save Android Motion Photo (.jpg)',
+  'delivery.exportAndroidHint': 'Export a single-file Motion Photo (.jpg) for Android Gallery & Google Photos',
   'delivery.airdrop': 'AirDrop to iPhone',
   'delivery.airdropHint': 'Send the Live Photo wirelessly, no cable needed',
   'delivery.finder': 'Show in Finder',
@@ -108,6 +110,7 @@ I18n.register('en', 'English', {
   'library.import': 'Add to Photos',
   'library.sendPhone': 'Send to Phone',
   'library.pushAndroid': 'Push Android',
+  'library.exportAndroid': 'Android .jpg',
   'library.openInStudio': 'Open in Studio',
   'library.sourceMissing': 'The original video was moved or deleted',
   'library.finder': 'Finder',
@@ -258,7 +261,15 @@ I18n.register('en', 'English', {
   'problem.transfer_failed': 'Could not transfer to phone ({detail})',
   'problem.adb_missing': 'ADB is required for USB push to Android. Install Android Platform Tools or use Wi-Fi QR transfer instead',
   'problem.android_not_connected': 'No authorized Android phone found on USB. Enable USB Debugging and allow this computer, or use Wi-Fi QR transfer',
+  'problem.live_photo_pair_missing': 'Could not find the matching Live Photo file. Make sure the photo (.heic/.jpg) and video (.mov) with the same name are in the same folder',
   'problem.internal': 'Something unexpected went wrong',
+
+  // iOS Live Photo to Android Motion Photo
+  'android.convertIosBtn': 'iOS Live Photo → Android',
+  'android.pickerTitle': 'Choose an iOS Live Photo (.heic / .jpg / .mov)',
+  'android.pickerFilter': 'iOS Live Photo',
+  'toast.androidExported': 'Saved Android Motion Photo: {path}',
+  'error.exportAndroid': 'Could not export Android Motion Photo: {error}',
 
   // Auto-adjust for Lock Screen Wallpaper
   'autofix.button': 'Auto-adjust for Lock Screen',

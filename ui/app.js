@@ -185,6 +185,8 @@
     switch (cmd) {
       case 'pick_video_file':
         return '/Users/demo/Movies/Kyoto_Evening_4K60_HDR.mov';
+      case 'pick_live_photo_file':
+        return '/Users/demo/Pictures/IMG_4821.HEIC';
       case 'probe_video': {
         const path = args.path || '/Users/demo/Movies/Kyoto_Evening_4K60_HDR.mov';
         const fileName = path.split('/').pop() || 'Demo_Video.mov';
@@ -278,6 +280,9 @@
         return { active: true, url: 'http://192.168.1.24:54321/demotoken/', downloads: 0 };
       case 'push_to_android':
         return { device_path: '/sdcard/DCIM/Camera/MVIMG_Demo.jpg', file_size_bytes: 1_850_000 };
+      case 'export_android_motion_photo':
+      case 'convert_live_photo_to_android':
+        return { output_path: '/Users/demo/Pictures/LivePhoto Studio/MVIMG_Demo.jpg', file_size_bytes: 1_850_000 };
       case 'reveal_in_finder':
         return {
           success: true,
@@ -393,6 +398,7 @@
     studioEmpty: $('studio-empty'),
     studioDropzone: $('studio-dropzone'),
     btnEmptyOpen: $('btn-empty-open'),
+    btnEmptyIosToAndroid: $('btn-empty-ios-to-android'),
     studioWorkspace: $('studio-workspace'),
 
     stageTimecode: $('stage-timecode'),
@@ -464,6 +470,7 @@
     btnFixWallpaper: $('btn-fix-wallpaper'),
     btnSendPhone: $('btn-send-phone'),
     btnPushAndroid: $('btn-push-android'),
+    btnExportAndroid: $('btn-export-android'),
     btnImportPhotos: $('btn-import-photos'),
     btnAirdrop: $('btn-airdrop'),
     btnRevealFinder: $('btn-reveal-finder'),
@@ -1547,6 +1554,35 @@
     }
   }
 
+  async function runExportAndroidMotionPhoto(imagePath, videoPath, keyframeOffsetSec) {
+    try {
+      const res = await invokeCommand('export_android_motion_photo', {
+        imagePath,
+        videoPath,
+        keyframeOffsetSec: Number.isFinite(keyframeOffsetSec) ? keyframeOffsetSec : null,
+      });
+      showToast(t('toast.androidExported', { path: res.output_path }), 'success');
+      await runRevealInFinder(res.output_path);
+    } catch (err) {
+      showToast(t('error.exportAndroid', { error: describeError(err) }), 'error');
+    }
+  }
+
+  async function convertIosLivePhotoToAndroidDialog() {
+    try {
+      const selected = await invokeCommand('pick_live_photo_file', {
+        title: t('android.pickerTitle'),
+        filterName: t('android.pickerFilter'),
+      });
+      if (!selected) return;
+      const res = await invokeCommand('convert_live_photo_to_android', { inputPath: selected });
+      showToast(t('toast.androidExported', { path: res.output_path }), 'success');
+      await runRevealInFinder(res.output_path);
+    } catch (err) {
+      showToast(t('error.exportAndroid', { error: describeError(err) }), 'error');
+    }
+  }
+
   // =========================================================================
   // Library View (History)
   // =========================================================================
@@ -1637,6 +1673,7 @@
             <button class="btn-secondary" data-action="edit" data-id="${escapeHtml(rec.id)}" type="button" ${rec.source_missing ? `disabled title="${escapeHtml(t('library.sourceMissing'))}"` : ''}>${t('library.openInStudio')}</button>
             <button class="btn-secondary" data-action="phone" data-id="${escapeHtml(rec.id)}" type="button" ${disabledAttr}>${t('library.sendPhone')}</button>
             <button class="btn-secondary" data-action="android" data-id="${escapeHtml(rec.id)}" type="button" ${disabledAttr}>${t('library.pushAndroid')}</button>
+            <button class="btn-secondary" data-action="export-android" data-id="${escapeHtml(rec.id)}" type="button" ${disabledAttr}>${t('library.exportAndroid')}</button>
             <button class="btn-secondary" data-action="photos" data-id="${escapeHtml(rec.id)}" type="button" ${disabledAttr}>${t('library.import')}</button>
             <button class="btn-secondary" data-action="airdrop" data-id="${escapeHtml(rec.id)}" type="button" ${disabledAttr}>AirDrop</button>
             <button class="btn-secondary" data-action="finder" data-id="${escapeHtml(rec.id)}" type="button" ${disabledAttr}>${t('library.finder')}</button>
@@ -1661,6 +1698,8 @@
       await openPhoneTransfer(rec.image_path, rec.video_path, rec.pvt_path, rec.source_name, -1);
     } else if (action === 'android') {
       await runPushToAndroid(rec.image_path, rec.video_path, -1);
+    } else if (action === 'export-android') {
+      await runExportAndroidMotionPhoto(rec.image_path, rec.video_path, -1);
     } else if (action === 'photos') {
       await runImportToPhotos(rec.image_path, rec.video_path, rec.asset_id);
     } else if (action === 'airdrop') {
@@ -2081,6 +2120,10 @@
       e.stopPropagation();
       openVideoDialog();
     });
+    dom.btnEmptyIosToAndroid.addEventListener('click', (e) => {
+      e.stopPropagation();
+      convertIosLivePhotoToAndroidDialog();
+    });
     dom.studioDropzone.addEventListener('click', openVideoDialog);
     dom.studioDropzone.addEventListener('keydown', (e) => {
       if (e.key === 'Enter' || e.key === ' ') {
@@ -2123,6 +2166,15 @@
     dom.btnPushAndroid.addEventListener('click', () => {
       if (!state.lastResult) return;
       runPushToAndroid(
+        state.lastResult.image_path,
+        state.lastResult.video_path,
+        state.lastResult.keyframe_offset_sec,
+      );
+    });
+
+    dom.btnExportAndroid.addEventListener('click', () => {
+      if (!state.lastResult) return;
+      runExportAndroidMotionPhoto(
         state.lastResult.image_path,
         state.lastResult.video_path,
         state.lastResult.keyframe_offset_sec,

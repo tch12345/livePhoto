@@ -14,6 +14,7 @@ pub fn run() {
         .manage(app_state)
         .invoke_handler(tauri::generate_handler![
             commands::pick_video_file,
+            commands::pick_live_photo_file,
             commands::probe_video,
             commands::evaluate_wallpaper,
             commands::extract_frame_preview,
@@ -24,6 +25,8 @@ pub fn run() {
             commands::stop_phone_transfer,
             commands::get_phone_transfer_status,
             commands::push_to_android,
+            commands::export_android_motion_photo,
+            commands::convert_live_photo_to_android,
             commands::reveal_in_finder,
             commands::open_photos_app,
             commands::open_image_capture_app,

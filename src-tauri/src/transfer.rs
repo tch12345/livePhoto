@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use livephoto_core::build_android_motion_photo;
+use livephoto_core::{build_android_motion_photo, verify_android_motion_photo};
 use serde::Serialize;
 use uuid::Uuid;
 
@@ -36,6 +36,12 @@ pub struct PhoneTransferStatus {
 #[derive(Debug, Clone, Serialize)]
 pub struct AndroidPushResult {
     pub device_path: String,
+    pub file_size_bytes: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AndroidMotionExport {
+    pub output_path: String,
     pub file_size_bytes: usize,
 }
 
@@ -648,6 +654,137 @@ pub fn push_to_android_adb(
     })
 }
 
+fn is_still_ext(ext: &str) -> bool {
+    matches!(ext, "heic" | "heif" | "jpg" | "jpeg")
+}
+
+/// Resolves an iOS Live Photo input (`.pvt` directory, or either half of a paired still + `.mov`
+/// with the same stem in the same folder) into `(image_path, video_path)`.
+pub fn resolve_live_photo_pair(input: &Path) -> Result<(PathBuf, PathBuf), CommandError> {
+    if input.is_dir() {
+        let mut image: Option<PathBuf> = None;
+        let mut video: Option<PathBuf> = None;
+        let entries = fs::read_dir(input).map_err(CommandError::storage)?;
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            let ext = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(str::to_ascii_lowercase)
+                .unwrap_or_default();
+            if image.is_none() && is_still_ext(&ext) {
+                image = Some(path);
+            } else if video.is_none() && ext == "mov" {
+                video = Some(path);
+            }
+        }
+        return match (image, video) {
+            (Some(img), Some(vid)) => Ok((img, vid)),
+            _ => Err(CommandError::new(
+                "live_photo_pair_missing",
+                format!("No paired image and .mov inside {}", input.display()),
+            )),
+        };
+    }
+
+    if !input.is_file() {
+        return Err(CommandError::new("file_missing", input.display().to_string()));
+    }
+    let dir = input.parent().unwrap_or_else(|| Path::new("."));
+    let stem = input
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .ok_or_else(|| CommandError::new("file_missing", input.display().to_string()))?;
+    let ext = input
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+
+    let entries = fs::read_dir(dir).map_err(CommandError::storage)?;
+    if is_still_ext(&ext) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if !p.is_file() {
+                continue;
+            }
+            let same_stem = p.file_stem().and_then(|s| s.to_str()).is_some_and(|s| s.eq_ignore_ascii_case(stem));
+            let is_mov = p.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("mov"));
+            if same_stem && is_mov {
+                return Ok((input.to_path_buf(), p));
+            }
+        }
+    } else if ext == "mov" {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if !p.is_file() {
+                continue;
+            }
+            let same_stem = p.file_stem().and_then(|s| s.to_str()).is_some_and(|s| s.eq_ignore_ascii_case(stem));
+            let p_ext = p.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
+            if same_stem && is_still_ext(&p_ext) {
+                return Ok((p, input.to_path_buf()));
+            }
+        }
+    }
+
+    Err(CommandError::new(
+        "live_photo_pair_missing",
+        format!("Could not find the matching Live Photo partner for {}", input.display()),
+    ))
+}
+
+/// Builds, verifies, and atomically writes an Android Motion Photo (`MVIMG_<stem>.jpg`) into
+/// `export_dir` via `staging_dir` without ever overwriting an earlier export or source file.
+pub fn export_android_motion_photo(
+    image_path: &Path,
+    video_path: &Path,
+    keyframe_offset_sec: f64,
+    export_dir: &Path,
+    staging_dir: &Path,
+) -> Result<AndroidMotionExport, CommandError> {
+    if !image_path.is_file() || !video_path.is_file() {
+        return Err(CommandError::new("file_missing", "Live Photo files are missing"));
+    }
+    let motion_bytes = build_android_motion_photo_bytes(image_path, video_path, keyframe_offset_sec)?;
+    verify_android_motion_photo(&motion_bytes)
+        .map_err(|e| CommandError::new("transfer_failed", e.to_string()))?;
+
+    let stem = image_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("LivePhoto");
+    let safe_stem: String = stem
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '-' | '_') { c } else { '_' })
+        .collect();
+
+    fs::create_dir_all(export_dir).map_err(CommandError::storage)?;
+    let staged = staging_dir.join(format!("MVIMG_{safe_stem}.jpg"));
+    fs::write(&staged, &motion_bytes).map_err(CommandError::storage)?;
+
+    let mut target = export_dir.join(format!("MVIMG_{safe_stem}.jpg"));
+    let mut suffix = 2u32;
+    while target.exists() {
+        target = export_dir.join(format!("MVIMG_{safe_stem}_{suffix}.jpg"));
+        suffix += 1;
+    }
+
+    if fs::rename(&staged, &target).is_err() {
+        fs::copy(&staged, &target).map_err(CommandError::storage)?;
+        let _ = fs::remove_file(&staged);
+    }
+
+    Ok(AndroidMotionExport {
+        output_path: target.to_string_lossy().into_owned(),
+        file_size_bytes: motion_bytes.len(),
+    })
+}
+
 fn build_pvt_zip(payload: &SharedPayload) -> std::io::Result<Vec<u8>> {
     let photo_bytes = fs::read(&payload.photo_path)?;
     let video_bytes = fs::read(&payload.video_path)?;
@@ -827,6 +964,36 @@ mod tests {
         assert!(head.starts_with("HTTP/1.1 404 Not Found"), "{head}");
 
         session.stop();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resolves_and_exports_ios_live_photo_pair_to_android_motion_photo() {
+        let dir = std::env::temp_dir().join(format!("lp-ios2and-{}", Uuid::new_v4()));
+        let pvt = dir.join("IMG_0001.pvt");
+        let export_dir = dir.join("exports");
+        let staging = dir.join("staging");
+        fs::create_dir_all(&pvt).unwrap();
+        fs::create_dir_all(&staging).unwrap();
+
+        let jpg_bytes = b"\xFF\xD8\xFF\xE0\x00\x06JFIF\xFF\xD9";
+        let mov_bytes = b"\x00\x00\x00\x14ftypisom\x00\x00\x02\x00isom";
+        let img = pvt.join("IMG_0001.jpg");
+        let mov = pvt.join("IMG_0001.mov");
+        fs::write(&img, jpg_bytes).unwrap();
+        fs::write(&mov, mov_bytes).unwrap();
+
+        // Works from the .pvt directory, from the image half, or from the .mov half.
+        assert_eq!(resolve_live_photo_pair(&pvt).unwrap(), (img.clone(), mov.clone()));
+        assert_eq!(resolve_live_photo_pair(&img).unwrap(), (img.clone(), mov.clone()));
+        assert_eq!(resolve_live_photo_pair(&mov).unwrap(), (img.clone(), mov.clone()));
+
+        let first = export_android_motion_photo(&img, &mov, 1.2, &export_dir, &staging).unwrap();
+        let second = export_android_motion_photo(&img, &mov, 1.2, &export_dir, &staging).unwrap();
+        assert_ne!(first.output_path, second.output_path, "must never overwrite earlier export");
+        let saved = fs::read(&first.output_path).unwrap();
+        assert_eq!(verify_android_motion_photo(&saved).unwrap().presentation_timestamp_us, 1_200_000);
+
         let _ = fs::remove_dir_all(&dir);
     }
 }

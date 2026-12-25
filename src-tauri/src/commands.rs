@@ -14,7 +14,7 @@ use uuid::Uuid;
 use crate::error::CommandError;
 use crate::platform;
 use crate::state::AppState;
-use crate::transfer::{self, AndroidPushResult, PhoneTransferInfo, PhoneTransferStatus};
+use crate::transfer::{self, AndroidMotionExport, AndroidPushResult, PhoneTransferInfo, PhoneTransferStatus};
 
 #[derive(Debug, Serialize)]
 pub struct ProbeResponse {
@@ -34,12 +34,24 @@ pub struct ConvertResponse {
     pub history_record: HistoryRecord,
 }
 
-/// Opens a native macOS file picker for a source video. The UI passes its text already translated.
+/// Opens a native file picker for a source video. The UI passes its text already translated.
 #[tauri::command]
 pub async fn pick_video_file(title: String, filter_name: String) -> Result<Option<String>, CommandError> {
     let handle = rfd::AsyncFileDialog::new()
         .set_title(title)
         .add_filter(filter_name, &["mov", "mp4", "m4v"])
+        .pick_file()
+        .await;
+
+    Ok(handle.map(|f| f.path().to_string_lossy().into_owned()))
+}
+
+/// Opens a native file picker for an existing iOS Live Photo (either half of a paired still + .mov).
+#[tauri::command]
+pub async fn pick_live_photo_file(title: String, filter_name: String) -> Result<Option<String>, CommandError> {
+    let handle = rfd::AsyncFileDialog::new()
+        .set_title(title)
+        .add_filter(filter_name, &["heic", "heif", "jpg", "jpeg", "mov", "pvt"])
         .pick_file()
         .await;
 
@@ -423,6 +435,75 @@ pub async fn push_to_android(
 ) -> Result<AndroidPushResult, CommandError> {
     tauri::async_runtime::spawn_blocking(move || {
         transfer::push_to_android_adb(&image_path, &video_path, keyframe_offset_sec.unwrap_or(-1.0))
+    })
+    .await
+    .map_err(CommandError::internal)?
+}
+
+/// Exports an Android Motion Photo (`MVIMG_*.jpg`) atomically into the user's export folder.
+#[tauri::command]
+pub async fn export_android_motion_photo(
+    image_path: String,
+    video_path: String,
+    keyframe_offset_sec: Option<f64>,
+    state: State<'_, AppState>,
+) -> Result<AndroidMotionExport, CommandError> {
+    let paths = state.paths.clone();
+    let settings = state.settings.clone();
+    let cache_use = state.cache_use.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _using_cache = cache_use.read().map_err(CommandError::internal)?;
+        let export_dir = match settings.lock().map_err(CommandError::internal)?.load()?.export_dir {
+            Some(dir) => {
+                let p = PathBuf::from(&dir);
+                if !p.is_dir() {
+                    return Err(CommandError::new("export_dir_missing", dir));
+                }
+                p
+            }
+            None => paths.default_export_dir.clone(),
+        };
+        let staging = paths.create_staging_dir().map_err(CommandError::from)?;
+        let res = transfer::export_android_motion_photo(
+            Path::new(&image_path),
+            Path::new(&video_path),
+            keyframe_offset_sec.unwrap_or(-1.0),
+            &export_dir,
+            &staging,
+        );
+        let _ = fs::remove_dir_all(&staging);
+        res
+    })
+    .await
+    .map_err(CommandError::internal)?
+}
+
+/// Converts an existing iOS Live Photo (`.pvt` or paired `.heic`/`.jpg` + `.mov`) to an Android Motion Photo.
+#[tauri::command]
+pub async fn convert_live_photo_to_android(
+    input_path: String,
+    state: State<'_, AppState>,
+) -> Result<AndroidMotionExport, CommandError> {
+    let paths = state.paths.clone();
+    let settings = state.settings.clone();
+    let cache_use = state.cache_use.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _using_cache = cache_use.read().map_err(CommandError::internal)?;
+        let (image_path, video_path) = transfer::resolve_live_photo_pair(Path::new(&input_path))?;
+        let export_dir = match settings.lock().map_err(CommandError::internal)?.load()?.export_dir {
+            Some(dir) => {
+                let p = PathBuf::from(&dir);
+                if !p.is_dir() {
+                    return Err(CommandError::new("export_dir_missing", dir));
+                }
+                p
+            }
+            None => paths.default_export_dir.clone(),
+        };
+        let staging = paths.create_staging_dir().map_err(CommandError::from)?;
+        let res = transfer::export_android_motion_photo(&image_path, &video_path, -1.0, &export_dir, &staging);
+        let _ = fs::remove_dir_all(&staging);
+        res
     })
     .await
     .map_err(CommandError::internal)?

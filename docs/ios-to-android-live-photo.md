@@ -53,10 +53,10 @@ Supported by Android 11+, Google Photos, Pixel, Xiaomi, OPPO, vivo, OnePlus, and
 | `src-tauri/src/commands.rs` & `lib.rs` | Export target option (`ios` / `android` / `both`) + `convert_live_photo_to_android` command (`spawn_blocking`) |
 | `ui/index.html`, `app.js`, `ui/i18n/locales/` | Format picker UI, `.pvt` / paired-file drop handling, and English + Simplified Chinese copy |
 
-## Implementation checklist
+## Implementation status
 
-- [ ] Implement pure-Rust XMP Motion Photo v2 injector & verifier in `crates/livephoto-core` with unit tests.
-- [ ] Add `.mov` → `.mp4` remux and HEIC → JPEG helpers in `crates/macos-bridge` and `crates/windows-bridge`.
-- [ ] Wire Tauri command(s), browser mock in `ui/app.js`, and i18n strings (`en.js` + `zh-CN.js`).
-- [ ] Add end-to-end tests that verify the generated `.jpg` decodes as an image AND its trailing `Item:Length` bytes probe as a valid MP4.
-- [ ] Test on real Android devices (Google Photos, Samsung Gallery, Xiaomi/OPPO/vivo Gallery) before claiming full Android compatibility.
+- [x] Implemented pure-Rust XMP Motion Photo v2 + legacy MicroVideo v1 injector & verifier in `crates/livephoto-core/src/motion_photo.rs` with unit tests.
+- [x] Added `.mov` → `.mp4` remux and `.heic` → `.jpg` conversion helpers plus `.pvt` / paired-file resolver in `src-tauri/src/transfer.rs`.
+- [x] Wired `pick_live_photo_file`, `export_android_motion_photo`, `convert_live_photo_to_android`, `push_to_android` (USB `adb`), and Wi-Fi QR `/android.jpg` endpoint, plus browser mocks in `ui/app.js` and `en.js` + `zh-CN.js` copy.
+- [x] Added unit tests covering XMP replacement, `.pvt` & paired-file resolution, collision-safe export, and HTTP `/android.jpg` verification.
+- [ ] Test generated `MVIMG_*.jpg` on real Android devices (Google Photos, Samsung Gallery, Xiaomi/OPPO/vivo Gallery) before claiming full Android compatibility.

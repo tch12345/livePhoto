@@ -67,10 +67,10 @@ Because `libx265` is GPL-licensed, any FFmpeg build that includes it is distribu
 - Update `.github/workflows/release.yml` release notes to remove the `winget install Gyan.FFmpeg` instruction once bundled.
 - In `.github/workflows/windows.yml` (or a smoke test step), verify the installed/bundled app can probe and convert a video **without** `ffmpeg` on `PATH` (e.g. run with a minimal `PATH` that excludes Chocolatey/WinGet FFmpeg).
 
-## Implementation checklist
+## Implementation status
 
-- [ ] Add `src-tauri/binaries/*.exe` to `.gitignore`.
-- [ ] Add `src-tauri/tauri.windows.conf.json` with `bundle.resources` for `ffmpeg.exe`, `ffprobe.exe`, and `FFMPEG-LICENSE.txt`.
-- [ ] Update `packaging/build-windows.ps1` to download a pinned FFmpeg release, verify SHA-256, extract `ffmpeg.exe` + `ffprobe.exe` + license, and pass `--config src-tauri/tauri.windows.conf.json`.
-- [ ] Remove the manual `winget install Gyan.FFmpeg` requirement from `.github/workflows/release.yml` and `README.md`.
-- [ ] Verify on a clean Windows environment (without FFmpeg on `PATH`) that opening, previewing, and exporting a Live Photo all work out of the box.
+- [x] Added `src-tauri/binaries/*.exe` and `src-tauri/binaries/FFMPEG-LICENSE.txt` to `.gitignore`.
+- [x] Added `src-tauri/tauri.windows.conf.json` with `bundle.resources` for `ffmpeg.exe`, `ffprobe.exe`, and `FFMPEG-LICENSE.txt`.
+- [x] Updated `packaging/build-windows.ps1` to download pinned FFmpeg 9.1 essentials (`b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd`), verify SHA-256, extract `ffmpeg.exe` + `ffprobe.exe` + `LICENSE`, and pass `--config src-tauri/tauri.windows.conf.json`.
+- [x] Updated `.github/workflows/release.yml` and `README.md` to reflect that FFmpeg is bundled inside Windows installers.
+- [ ] Verify installed `.exe` / `.msi` on a clean Windows machine without FFmpeg on `PATH`.

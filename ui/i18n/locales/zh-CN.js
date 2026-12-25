@@ -96,6 +96,8 @@ I18n.register('zh-CN', '简体中文', {
   'delivery.sendPhoneHint': '同一 Wi-Fi 扫码直传 iPhone / 安卓，Windows 与 Mac 均可用',
   'delivery.pushAndroid': 'USB 直传安卓相册',
   'delivery.pushAndroidHint': '直接将动态照片（Motion Photo）推送到安卓手机相册',
+  'delivery.exportAndroid': '导出安卓动态照片 (.jpg)',
+  'delivery.exportAndroidHint': '保存单文件 Motion Photo (.jpg)，可直接拷贝到安卓相册播放',
   'delivery.airdrop': '隔空投送 AirDrop 到 iPhone',
   'delivery.airdropHint': '无线直传实况照片，免数据线',
   'delivery.finder': '在访达中显示',
@@ -108,6 +110,7 @@ I18n.register('zh-CN', '简体中文', {
   'library.import': '导入相册',
   'library.sendPhone': '扫码传手机',
   'library.pushAndroid': 'USB 传安卓',
+  'library.exportAndroid': '安卓 .jpg',
   'library.openInStudio': '在工作台打开',
   'library.sourceMissing': '原视频已被移动或删除',
   'library.finder': '访达',
@@ -258,7 +261,15 @@ I18n.register('zh-CN', '简体中文', {
   'problem.transfer_failed': '传输到手机失败（{detail}）',
   'problem.adb_missing': 'USB 推送安卓需要 ADB 工具，请安装 ADB 或直接使用「扫码传到手机」',
   'problem.android_not_connected': '未检测到已授权的 USB 安卓设备，请开启 USB 调试并允许此电脑，或改用「扫码传到手机」',
+  'problem.live_photo_pair_missing': '未找到配对的实况照片文件。请确认同名的封面图（.heic/.jpg）和视频（.mov）在同一个文件夹内',
   'problem.internal': '发生意外错误',
+
+  // iOS Live Photo to Android Motion Photo
+  'android.convertIosBtn': 'iOS 实况照片 → 安卓动态照片',
+  'android.pickerTitle': '选择 iPhone 实况照片（.heic / .jpg / .mov）',
+  'android.pickerFilter': 'iOS 实况照片',
+  'toast.androidExported': '已导出安卓动态照片：{path}',
+  'error.exportAndroid': '导出安卓动态照片失败：{error}',
 
   // Auto-adjust for Lock Screen Wallpaper
   'autofix.button': '一键自动适配锁屏壁纸',

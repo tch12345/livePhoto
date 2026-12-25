@@ -1,8 +1,8 @@
 <p align="center"><img src="src-tauri/icons/128x128@2x.png" width="128" alt="LivePhoto Studio"></p>
 
-# LivePhoto Studio (macOS)
+# LivePhoto Studio (macOS & Windows)
 
-一款专为 macOS 打造、核心采用 **Rust + Tauri v2 + 原生 Swift/AVFoundation** 编写的现代化桌面应用（打包为独立 `.dmg` 安装包）。专注于将视频无损转换为 **iPhone 锁屏壁纸可用的实况照片（Live Photo）**，并支持连接 iPhone 将生成的实况照片原画导入手机相册。
+一款跨 **macOS（Apple Silicon）与 Windows（x64）** 的现代化桌面应用，采用 **Rust + Tauri v2 + 原生 Swift/AVFoundation（macOS）/ 内置 FFmpeg（Windows）** 打造。专注于将视频转换为 **iPhone 锁屏动态壁纸可用的实况照片（Live Photo）** 与 **Android 动态照片（Motion Photo）**，并支持局域网扫码直传、USB 推送与原画同步。
 
 ---
 
@@ -14,16 +14,20 @@
   - **静态封面图（`.heic`）**：使用零容差 `AVAssetImageGenerator` 精准抽取选定关键帧，保留原分辨率、方向矩阵与色域，写入 Apple MakerNote（`kCGImagePropertyMakerAppleDictionary["17"]`）共享 UUID。
   - **动态视频轨（`.mov`）**：注入 `com.apple.quicktime.content.identifier` 与精确对齐的 `com.apple.quicktime.still-image-time` 定时元数据轨道。
   - **`.pvt` 实况包**：自动同步生成 macOS Finder / AirDrop 原生识别的 `.pvt` 实况照片包。
-- **iOS 17+ 锁屏实况壁纸合规检测**：
-  - 实时检测片段时长（推荐 **1.5s – 3.0s**）、无损透传编码、帧率连续性（≥ 24fps）与封面关键帧对齐。
+- **iOS 17+ 锁屏实况壁纸合规检测与一键自动适配**：
+  - 实时检测片段时长（推荐 **1.5s – 3.0s**）、无损透传编码、帧率连续性（**24–60 fps**）、画面尺寸（`≤ 1920×1440`）与封面关键帧对齐。
+  - **一键自动适配锁屏壁纸**：自动修正过低/过高帧率（`<24→30fps`、`>60→60fps`）、超清尺寸、时长、封面帧及横屏竖化构图，并透明列出所有变更明细。
   - 内置 **iPhone 锁屏实况壁纸实时预览**（含动态岛与锁屏时间排版）。
+- **iOS 实况照片 → Android 动态照片（Motion Photo）**：
+  - 支持直接导出单文件 `MVIMG_*.jpg`（标准 XMP v2 + 兼容旧版 MicroVideo v1），也可将已有的 iPhone `.pvt` 或 `.heic`/`.jpg` + `.mov` 配对实况照片一键转为安卓动态照片。
 
-### 2. 连接 iPhone 并导入实况照片
-- **实时 USB 设备检测**：通过 macOS `system_profiler`（兼容新旧两种 USB 数据格式）自动识别已通过数据线连接的 iPhone / iPad，展示设备名称、连接状态与序列号。
-- **三种符合 Apple 规范的原画导入通道**：
-  1. **一键写入 macOS 照片图库（PhotoKit）+ iCloud 自动同步**：通过 `PHAssetCreationRequest` 以标准 `.photo` + `.pairedVideo` 写入系统相册，开启 iCloud 照片后秒级原画同步至 iPhone。
-  2. **隔空投送（AirDrop）直传 iPhone**：调用 macOS 原生 `NSSharingService(named: .sendViaAirDrop)` 将实况照片直传至 iPhone 相册。
-  3. **导出 `.pvt` / `.heic` + `.mov`**：碰撞安全目录命名，原子写入至 `~/Pictures/LivePhoto Studio/`，绝不修改用户原视频。
+### 2. 直传手机（macOS & Windows 全支持）
+- **实时 USB 设备检测**：macOS 通过 `system_profiler`，Windows 通过 PnP 精准检测已连接的 iPhone / iPad（自动去重合并复合接口）。
+- **多种无损传手机通道**：
+  1. **局域网 Wi-Fi 扫码直传（Windows & macOS 通用）**：内置临时局域网 HTTP 服务与本地 SVG 二维码；Android 扫码直接保存 `MVIMG_*.jpg` 动态照片进相册（免装 App）；iPhone 可配合 [`ios-companion/`](ios-companion/README.md)（PhotoKit）原样写入相册并保留全部 3 条锁屏元数据。
+  2. **USB 直传安卓相册（ADB）**：直接将 `MVIMG_*.jpg` 推送至 `/sdcard/DCIM/Camera/` 并刷新媒体库。
+  3. **macOS 原生通道**：一键写入系统照片图库（PhotoKit + iCloud 自动同步）或隔空投送 AirDrop。
+  4. **本地导出**：碰撞安全目录命名，原子写入导出文件夹，绝不修改用户原视频。
 
 ### 3. 现代化 macOS 原生体验
 - 严格遵循 `macos-design` 与 Apple Human Interface Guidelines：毛玻璃侧边栏、融合红绿灯标题栏（`titleBarStyle: Overlay`）、独立设计的深浅色模式、原生拖拽导入、完整快捷键支持（`⌘O` / `⌘E` / `⌘I` / `⌘⇧A` / `⌘R` / `⌘/`）。
@@ -55,21 +59,19 @@ livePhoto/
 
 ---
 
-## 构建与打包 `.dmg`
+## 构建与打包
 
-### 环境要求
-- macOS 13.0+（Apple Silicon）
-- Rust toolchain (`rustc` / `cargo`) 与 Xcode Command Line Tools (`swiftc`, `iconutil`, `hdiutil`)
-- 无需 Node.js，无需外挂 `ffmpeg`
-
-### 常用命令
+### macOS（`.dmg`）
+- 环境要求：macOS 13.0+（Apple Silicon）、Rust toolchain、Xcode Command Line Tools（无需外挂 `ffmpeg`）
 ```bash
-# 运行全部单元测试与 Clippy 严格检查
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
-
-# 一键编译 Release 并打包 dist/LivePhoto-Studio-arm64.dmg
-bash packaging/build-dmg.sh
+bash packaging/build-dmg.sh --locked
 ```
 
-打包完成后，安装包位于：`dist/LivePhoto-Studio-arm64.dmg`（拖入 `Applications` 即可使用）。
+### Windows（`.exe` / `.msi`，已内置 FFmpeg）
+- 环境要求：Windows 10/11 x64、Rust toolchain、`cargo install tauri-cli --version "^2" --locked`
+- 打包脚本会自动下载经 SHA-256 校验的 FFmpeg 9.1（GPLv3）并打包进安装包，终端用户安装后开箱即用，无需手动安装 FFmpeg：
+```powershell
+./packaging/build-windows.ps1
+```

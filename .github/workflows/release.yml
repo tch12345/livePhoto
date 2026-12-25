@@ -60,7 +60,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
           NOTES: |
             **Mac:** open the `.dmg` (Apple Silicon, macOS 13 or later).
-            **Windows:** run the `-setup.exe` or the `.msi`. FFmpeg must be installed too: `winget install Gyan.FFmpeg`
+            **Windows:** run the `-setup.exe` or the `.msi`. FFmpeg 9.1 (GPLv3, source at https://ffmpeg.org/) is bundled inside — no extra setup needed.
             The apps are not signed by Apple or Microsoft yet, so the first launch shows a warning.
         run: |
           gh run download "$GITHUB_RUN_ID" --name LivePhoto-Studio-dmg --dir files
