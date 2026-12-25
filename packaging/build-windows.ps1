@@ -81,7 +81,7 @@ New-Item -ItemType Directory -Force -Path $DistDir | Out-Null
 if (Get-Command cargo-tauri -ErrorAction SilentlyContinue) {
     Write-Host "==> Building the app and its installers (with bundled FFmpeg)..."
     Remove-Item -Recurse -Force "target\release\bundle" -ErrorAction SilentlyContinue
-    Invoke-Checked cargo @("tauri", "build", "--config", "src-tauri/tauri.windows.conf.json", "--bundles", "nsis,msi", "--", "--locked")
+    Invoke-Checked cargo @("tauri", "build", "--config", "packaging/tauri.windows.bundle.json", "--bundles", "nsis,msi", "--", "--locked")
     foreach ($Installer in @(
         @{ Pattern = "target\release\bundle\nsis\*-setup.exe"; Name = "LivePhoto-Studio-windows-x64-setup.exe" },
         @{ Pattern = "target\release\bundle\msi\*.msi"; Name = "LivePhoto-Studio-windows-x64.msi" }

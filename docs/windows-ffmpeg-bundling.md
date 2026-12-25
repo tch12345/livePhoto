@@ -32,7 +32,7 @@ In `packaging/build-windows.ps1`, download a pinned FFmpeg Windows x64 essential
 - Expected installer size increase: ~35–55 MB compressed (NSIS/MSI).
 
 ### 3. Add a Windows-only Tauri config overlay
-Create `src-tauri/tauri.windows.conf.json` so macOS builds never look for Windows `.exe` files:
+Create `packaging/tauri.windows.bundle.json` (kept outside `src-tauri/tauri.windows.conf.json` so normal `cargo test` / `cargo clippy` runs do not auto-merge it before `build-windows.ps1` fetches FFmpeg):
 
 ```json
 {
@@ -45,10 +45,10 @@ Create `src-tauri/tauri.windows.conf.json` so macOS builds never look for Window
 }
 ```
 
-Pass `--config src-tauri/tauri.windows.conf.json` in `packaging/build-windows.ps1`:
+Pass `--config packaging/tauri.windows.bundle.json` in `packaging/build-windows.ps1`:
 
 ```powershell
-Invoke-Checked cargo @("tauri", "build", "--config", "src-tauri/tauri.windows.conf.json", "--bundles", "nsis,msi", "--", "--locked")
+Invoke-Checked cargo @("tauri", "build", "--config", "packaging/tauri.windows.bundle.json", "--bundles", "nsis,msi", "--", "--locked")
 ```
 
 When installed via NSIS or MSI, Tauri places those files at `<install_dir>\binaries\ffmpeg.exe` and `<install_dir>\binaries\ffprobe.exe`, which `find_tool()` finds automatically before checking `PATH`.
@@ -70,7 +70,7 @@ Because `libx265` is GPL-licensed, any FFmpeg build that includes it is distribu
 ## Implementation status
 
 - [x] Added `src-tauri/binaries/*.exe` and `src-tauri/binaries/FFMPEG-LICENSE.txt` to `.gitignore`.
-- [x] Added `src-tauri/tauri.windows.conf.json` with `bundle.resources` for `ffmpeg.exe`, `ffprobe.exe`, and `FFMPEG-LICENSE.txt`.
-- [x] Updated `packaging/build-windows.ps1` to download pinned FFmpeg 9.1 essentials (`b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd`), verify SHA-256, extract `ffmpeg.exe` + `ffprobe.exe` + `LICENSE`, and pass `--config src-tauri/tauri.windows.conf.json`.
+- [x] Added `packaging/tauri.windows.bundle.json` with `bundle.resources` for `ffmpeg.exe`, `ffprobe.exe`, and `FFMPEG-LICENSE.txt`.
+- [x] Updated `packaging/build-windows.ps1` to download pinned FFmpeg 9.1 essentials (`b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd`), verify SHA-256, extract `ffmpeg.exe` + `ffprobe.exe` + `LICENSE`, and pass `--config packaging/tauri.windows.bundle.json`.
 - [x] Updated `.github/workflows/release.yml` and `README.md` to reflect that FFmpeg is bundled inside Windows installers.
 - [ ] Verify installed `.exe` / `.msi` on a clean Windows machine without FFmpeg on `PATH`.
