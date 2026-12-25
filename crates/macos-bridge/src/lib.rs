@@ -65,6 +65,20 @@ extern "C" {
         canvas_width: u32,
         canvas_height: u32,
     ) -> *mut c_char;
+    fn lp_write_high_res_cover(
+        video_path: *const c_char,
+        time_sec: f64,
+        asset_id: *const c_char,
+        has_edit: bool,
+        zoom: f64,
+        offset_x: f64,
+        offset_y: f64,
+        blurred_background: bool,
+        canvas_width: u32,
+        canvas_height: u32,
+        output_image_path: *const c_char,
+        pvt_path: *const c_char,
+    ) -> *mut c_char;
     fn lp_import_to_macos_photos(image_path: *const c_char, video_path: *const c_char) -> *mut c_char;
     fn lp_airdrop_live_photo(
         image_path: *const c_char,
@@ -188,6 +202,47 @@ pub fn render_wallpaper_edit(
             height,
         ))
     }
+}
+
+pub fn write_high_res_cover(
+    source_video_path: &str,
+    time_sec: f64,
+    asset_id: &str,
+    edit: Option<&ClipEdit>,
+    output_image_path: &str,
+    pvt_path: &str,
+) -> Result<(), BridgeError> {
+    let source = probe_video(source_video_path)?;
+    let c_video = CString::new(source_video_path).map_err(|_| BridgeError::InvalidString)?;
+    let c_asset = CString::new(asset_id).map_err(|_| BridgeError::InvalidString)?;
+    let c_image = CString::new(output_image_path).map_err(|_| BridgeError::InvalidString)?;
+    let c_pvt = CString::new(pvt_path).map_err(|_| BridgeError::InvalidString)?;
+    let (has_edit, sanitized, (cw, ch)) = match edit {
+        Some(e) => (
+            true,
+            e.sanitized(),
+            livephoto_core::high_res_cover_canvas(source.width, source.height),
+        ),
+        None => (false, ClipEdit::UNCHANGED, (source.width, source.height)),
+    };
+    // SAFETY: all C strings remain alive during the synchronous Swift call.
+    let _: serde_json::Value = unsafe {
+        consume_c_json(lp_write_high_res_cover(
+            c_video.as_ptr(),
+            time_sec,
+            c_asset.as_ptr(),
+            has_edit,
+            sanitized.zoom,
+            sanitized.offset_x,
+            sanitized.offset_y,
+            sanitized.blurred_background,
+            cw,
+            ch,
+            c_image.as_ptr(),
+            c_pvt.as_ptr(),
+        ))?
+    };
+    Ok(())
 }
 
 pub fn import_to_macos_photos(

@@ -2,6 +2,8 @@ import AVFoundation
 import CoreImage
 import CoreImage.CIFilterBuiltins
 import Foundation
+import ImageIO
+import UniformTypeIdentifiers
 
 // Renders the user's framing and settling choices into a phone-shaped movie. The normal Live Photo
 // conversion then runs on that movie without encoding it again.
@@ -370,5 +372,101 @@ public func lp_render_wallpaper_edit(
         ))
     } catch {
         return jsonError(error, fallback: "write_failed")
+    }
+}
+
+private func writeHighResCoverHeic(
+    asset: AVURLAsset,
+    timeSec: Double,
+    assetIdentifier: String,
+    edit: WallpaperEdit?,
+    outputURL: URL,
+    pvtURL: URL
+) throws {
+    if let edit {
+        let generator = AVAssetImageGenerator(asset: asset)
+        generator.appliesPreferredTrackTransform = true
+        generator.requestedTimeToleranceBefore = .zero
+        generator.requestedTimeToleranceAfter = .zero
+        let targetTime = CMTime(seconds: max(0.0, timeSec), preferredTimescale: 600)
+        var actualTime = CMTime.zero
+        let srcCG = try generator.copyCGImage(at: targetTime, actualTime: &actualTime)
+        let composer = FrameComposer(edit: edit)
+        let composed = composer.compose(CIImage(cgImage: srcCG))
+        let context = CIContext(options: [.cacheIntermediates: false])
+        guard let finalCG = context.createCGImage(composed, from: CGRect(origin: .zero, size: edit.canvas)) else {
+            throw BridgeFailure(code: "frame_failed", detail: "Could not render high-resolution cover frame")
+        }
+        let targetType = UTType.heic.identifier as CFString
+        guard let dest = CGImageDestinationCreateWithURL(outputURL as CFURL, targetType, 1, nil) else {
+            throw BridgeFailure(code: "write_failed", detail: "Could not create the HEIC file")
+        }
+        let properties: [CFString: Any] = [
+            kCGImageDestinationLossyCompressionQuality: 1.0,
+            kCGImagePropertyMakerAppleDictionary: ["17": assetIdentifier]
+        ]
+        CGImageDestinationAddImage(dest, finalCG, properties as CFDictionary)
+        guard CGImageDestinationFinalize(dest) else {
+            throw BridgeFailure(code: "write_failed", detail: "Could not write the HEIC file")
+        }
+    } else {
+        try writeHeicKeyFrame(
+            asset: asset,
+            keyframeSec: timeSec,
+            assetIdentifier: assetIdentifier,
+            outputURL: outputURL
+        )
+    }
+
+    let fm = FileManager.default
+    var isDir: ObjCBool = false
+    if fm.fileExists(atPath: pvtURL.path, isDirectory: &isDir), isDir.boolValue {
+        let pvtImage = pvtURL.appendingPathComponent(outputURL.lastPathComponent)
+        if fm.fileExists(atPath: pvtImage.path) {
+            try fm.removeItem(at: pvtImage)
+        }
+        try fm.copyItem(at: outputURL, to: pvtImage)
+    }
+}
+
+@_cdecl("lp_write_high_res_cover")
+public func lp_write_high_res_cover(
+    _ videoPathPtr: UnsafePointer<CChar>?,
+    _ timeSec: Double,
+    _ assetIdPtr: UnsafePointer<CChar>?,
+    _ hasEdit: Bool,
+    _ zoom: Double,
+    _ offsetX: Double,
+    _ offsetY: Double,
+    _ blurredBackground: Bool,
+    _ canvasWidth: UInt32,
+    _ canvasHeight: UInt32,
+    _ outputImagePathPtr: UnsafePointer<CChar>?,
+    _ pvtPathPtr: UnsafePointer<CChar>?
+) -> UnsafeMutablePointer<CChar> {
+    guard let videoPathPtr, let assetIdPtr, let outputImagePathPtr, let pvtPathPtr else {
+        return jsonError("internal", "Null argument")
+    }
+    let asset = AVURLAsset(url: URL(fileURLWithPath: String(cString: videoPathPtr)))
+    let edit: WallpaperEdit? = hasEdit ? WallpaperEdit(
+        zoom: zoom,
+        offsetX: offsetX,
+        offsetY: offsetY,
+        blurredBackground: blurredBackground,
+        settle: 0,
+        canvas: CGSize(width: Int(canvasWidth), height: Int(canvasHeight))
+    ) : nil
+    do {
+        try writeHighResCoverHeic(
+            asset: asset,
+            timeSec: timeSec,
+            assetIdentifier: String(cString: assetIdPtr),
+            edit: edit,
+            outputURL: URL(fileURLWithPath: String(cString: outputImagePathPtr)),
+            pvtURL: URL(fileURLWithPath: String(cString: pvtPathPtr))
+        )
+        return jsonSuccess(["ok": true])
+    } catch {
+        return jsonError(error, fallback: "frame_failed")
     }
 }

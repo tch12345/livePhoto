@@ -10,5 +10,5 @@ pub use motion_photo::{
 pub use storage::{AppPaths, HistoryStore, SettingsStore, StorageError};
 pub use wallpaper::{
     evaluate_edited_readiness, evaluate_unedited_readiness, evaluate_wallpaper_readiness,
-    lock_screen_fps, lock_screen_size,
+    high_res_cover_canvas, lock_screen_fps, lock_screen_size,
 };

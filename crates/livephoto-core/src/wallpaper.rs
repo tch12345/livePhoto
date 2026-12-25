@@ -21,6 +21,16 @@ pub fn lock_screen_fps(fps: f64) -> Option<f64> {
     }
 }
 
+/// High-resolution portrait cover canvas matching `ClipEdit::CANVAS` (884:1920), scaled up to
+/// match the source video's resolution (up to 2x = 1768x3840 for 4K clips) so the still cover
+/// keeps 4K sharpness while the paired `.mov` stays at the Lock-Screen-safe 884x1920 size.
+pub fn high_res_cover_canvas(source_width: u32, source_height: u32) -> (u32, u32) {
+    let source_long = f64::from(source_width.max(source_height));
+    let scale = (source_long / f64::from(ClipEdit::CANVAS.1)).clamp(1.0, 2.0);
+    let even = |side: u32| ((f64::from(side) * scale / 2.0).round() as u32 * 2).max(2);
+    (even(ClipEdit::CANVAS.0), even(ClipEdit::CANVAS.1))
+}
+
 /// The size a video must shrink to before the Lock Screen can play it, or `None` when it already fits.
 /// The whole picture is kept, in the same shape.
 pub fn lock_screen_size(width: u32, height: u32) -> Option<(u32, u32)> {
@@ -243,6 +253,10 @@ mod tests {
         assert_eq!(lock_screen_size(1440, 1920), None);
         assert_eq!(lock_screen_size(3024, 4032), Some((1440, 1920)));
         assert_eq!(lock_screen_size(2160, 2160), Some((1440, 1440)));
+        assert_eq!(high_res_cover_canvas(1080, 1920), (884, 1920));
+        assert_eq!(high_res_cover_canvas(3840, 2160), (1768, 3840));
+        assert_eq!(high_res_cover_canvas(2160, 3840), (1768, 3840));
+        assert_eq!(high_res_cover_canvas(1440, 2560), (1178, 2560));
 
         let meta = VideoMetadata {
             path: "/tmp/big.mp4".into(),

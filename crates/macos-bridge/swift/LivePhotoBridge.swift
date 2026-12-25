@@ -337,7 +337,7 @@ private struct ConversionPayload: Encodable {
     let dropped_frames: UInt32
 }
 
-private func writeHeicKeyFrame(
+func writeHeicKeyFrame(
     asset: AVURLAsset,
     keyframeSec: Double,
     assetIdentifier: String,

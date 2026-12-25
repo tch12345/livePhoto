@@ -567,6 +567,78 @@ pub fn render_wallpaper_edit(
     })
 }
 
+/// Extracts a full-resolution still cover (native 4K when uncropped, or up to 1768x3840 portrait
+/// when framed) from the original source video at `time_sec`, injects the shared Apple `asset_id`,
+/// and updates both the standalone image and the copy inside the `.pvt` bundle.
+pub fn write_high_res_cover(
+    source_video_path: &str,
+    time_sec: f64,
+    asset_id: &str,
+    edit: Option<&ClipEdit>,
+    output_image_path: &str,
+    pvt_path: &str,
+) -> Result<(), BridgeError> {
+    let source = probe_video(source_video_path)?;
+    let seek = format!("{:.4}", time_sec.max(0.0));
+    let out_img = Path::new(output_image_path);
+
+    if let Some(clip_edit) = edit {
+        let canvas = livephoto_core::high_res_cover_canvas(source.width, source.height);
+        let static_edit = ClipEdit { settle: 0.0, ..clip_edit.sanitized() };
+        let filter = edit_filter((source.width, source.height), canvas, 30.0, 1.0, 0.5, &static_edit);
+        run_command_checked(
+            "ffmpeg",
+            &[
+                "-y",
+                "-v",
+                "error",
+                "-ss",
+                &seek,
+                "-i",
+                source_video_path,
+                "-filter_complex",
+                &filter,
+                "-map",
+                "[out]",
+                "-frames:v",
+                "1",
+                "-q:v",
+                "1",
+                output_image_path,
+            ],
+            "frame_failed",
+        )?;
+    } else {
+        run_command_checked(
+            "ffmpeg",
+            &[
+                "-y",
+                "-v",
+                "error",
+                "-ss",
+                &seek,
+                "-i",
+                source_video_path,
+                "-frames:v",
+                "1",
+                "-q:v",
+                "1",
+                output_image_path,
+            ],
+            "frame_failed",
+        )?;
+    }
+
+    exif_apple::inject_apple_content_identifier(out_img, asset_id)?;
+    if let Some(name) = out_img.file_name() {
+        let pvt_img = Path::new(pvt_path).join(name);
+        if Path::new(pvt_path).is_dir() {
+            fs::copy(out_img, pvt_img).map_err(|e| BridgeError::native("storage_failed", e))?;
+        }
+    }
+    Ok(())
+}
+
 /// When each frame of a movie is shown, in order.
 struct FrameTimes {
     shown: Vec<f64>,

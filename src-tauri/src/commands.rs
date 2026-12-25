@@ -168,6 +168,21 @@ fn convert_into_staging(
         edited.keyframe_sec,
         true,
     )?;
+    // Upgrade the still cover to full source resolution (e.g. native 4K) while keeping the
+    // Lock-Screen-safe video resolution, matching how iPhone's own Camera pairs high-res stills
+    // with 1440x1920 videos.
+    let source = platform::probe_video(&request.video_path)?;
+    if source.width.max(source.height) > size.0.max(size.1) {
+        let cover_time = request.start_sec.max(0.0) + result.keyframe_offset_sec;
+        platform::write_high_res_cover(
+            &request.video_path,
+            cover_time,
+            &result.asset_id,
+            request.edit.as_ref(),
+            &result.image_path,
+            &result.pvt_path,
+        )?;
+    }
     // The second step copied the frames, but they are not the original ones any more.
     result.mode = "hevc".into();
     Ok(result)

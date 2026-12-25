@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+cd "$REPO_ROOT"
+
+DIST_DIR="$REPO_ROOT/dist"
+STAGING_DIR="$DIST_DIR/.ipa-staging"
+APP_BUNDLE="$STAGING_DIR/Payload/LivePhotoReceiver.app"
+IPA_PATH="$DIST_DIR/LivePhoto-Receiver-ios.ipa"
+
+echo "==> [1/4] Preparing iOS app bundle staging..."
+rm -rf "$STAGING_DIR" "$IPA_PATH"
+mkdir -p "$APP_BUNDLE"
+
+SDK_PATH="$(xcrun --sdk iphoneos --show-sdk-path)"
+echo "==> [2/4] Compiling LivePhotoReceiverApp.swift for arm64-apple-ios16.0..."
+xcrun --sdk iphoneos swiftc \
+  -O \
+  -parse-as-library \
+  -sdk "$SDK_PATH" \
+  -target arm64-apple-ios16.0 \
+  -framework SwiftUI \
+  -framework UIKit \
+  -framework AVFoundation \
+  -framework Photos \
+  "$REPO_ROOT/ios-companion/LivePhotoReceiverApp.swift" \
+  -o "$APP_BUNDLE/LivePhotoReceiver"
+chmod +x "$APP_BUNDLE/LivePhotoReceiver"
+
+echo "==> [3/4] Copying Info.plist and generating iOS app icons..."
+cp "$REPO_ROOT/ios-companion/Info.plist" "$APP_BUNDLE/Info.plist"
+plutil -lint "$APP_BUNDLE/Info.plist"
+printf 'APPL????' > "$APP_BUNDLE/PkgInfo"
+
+if [[ -f "$REPO_ROOT/src-tauri/icons/icon.png" ]]; then
+  sips -z 120 120 "$REPO_ROOT/src-tauri/icons/icon.png" --out "$APP_BUNDLE/AppIcon60x60@2x.png" >/dev/null
+  sips -z 180 180 "$REPO_ROOT/src-tauri/icons/icon.png" --out "$APP_BUNDLE/AppIcon60x60@3x.png" >/dev/null
+fi
+
+echo "==> [4/4] Packaging unsigned .ipa (for Sideloadly / AltStore / SideStore / Xcode)..."
+(cd "$STAGING_DIR" && zip -qr -y "$IPA_PATH" Payload)
+rm -rf "$STAGING_DIR"
+
+echo ""
+echo "Build complete:"
+echo "  iOS IPA : $IPA_PATH ($(du -h "$IPA_PATH" | awk '{print $1}'))"

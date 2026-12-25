@@ -26,6 +26,21 @@ jobs:
           path: dist/*.dmg
           if-no-files-found: error
 
+  ios-ipa:
+    name: Build iOS Receiver IPA (iPhone / iPad)
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: bash packaging/build-ios-ipa.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: LivePhoto-Receiver-ios
+          path: dist/*.ipa
+          if-no-files-found: error
+
   windows:
     name: Build Windows installers
     runs-on: windows-latest
@@ -66,7 +81,7 @@ jobs:
 
   publish-release:
     name: Publish release
-    needs: [dmg, windows]
+    needs: [dmg, ios-ipa, windows]
     if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -74,17 +89,19 @@ jobs:
       actions: read
       contents: write
     steps:
-      - name: Download both builds and publish release
+      - name: Download all builds and publish release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           NOTES: |
             **Mac:** open the `.dmg` (Apple Silicon, macOS 13 or later).
             **Windows:** run the `-setup.exe` or the `.msi`. FFmpeg 9.1 (GPLv3, source at https://ffmpeg.org/) is bundled inside — no extra setup needed.
+            **iPhone / iPad (for Windows → iPhone lossless Live Photos):** install `LivePhoto-Receiver-ios.ipa` via Sideloadly / AltStore / SideStore, then scan the QR code in LivePhoto Studio to save native 4K-cover Live Photos directly into Photos.
             The apps are not signed by Apple or Microsoft yet, so the first launch shows a warning.
         run: |
           gh run download "$GITHUB_RUN_ID" --name LivePhoto-Studio-dmg --dir files
+          gh run download "$GITHUB_RUN_ID" --name LivePhoto-Receiver-ios --dir files
           gh run download "$GITHUB_RUN_ID" --name LivePhoto-Studio-windows --dir files
           ls -l files
-          gh release create "$GITHUB_REF_NAME" files/*.dmg files/*.exe files/*.msi \
+          gh release create "$GITHUB_REF_NAME" files/*.dmg files/*.ipa files/*.exe files/*.msi \
             --verify-tag --generate-notes --notes "$NOTES"
