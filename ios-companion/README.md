@@ -1,63 +1,92 @@
-# iPhone LivePhoto Receiver (Direct Android ↔ iPhone & PC Bridge)
+# LivePhoto Studio for iPhone & iPad (v0.6.0)
 
-A modular, zero-dependency SwiftUI iOS 16+ companion app that turns your iPhone into a **computer-optional Live Photo bridge** with 4 transfer modes:
+A 100% standalone, computer-optional, zero-dependency SwiftUI iOS/iPadOS 16+ app combining an **on-device Video → Lock Screen Live Photo Studio** with a **4-mode Cross-Platform Live Photo Transfer Hub**.
 
-## 1. Direct iPhone ↔ Android Live Photo Bridge (No PC, No Android App)
+Built natively for both **iPhone** (`TabView`) and **iPad** (`NavigationSplitView`, two-column Studio workspace, full 4-orientation Split View / Slide Over / Stage Manager support via `horizontalSizeClass`).
 
-Works completely offline over the **same Wi-Fi** or your **iPhone Personal Hotspot** (`bridge100`):
+---
 
-### iPhone Live Photo → Android Motion Photo
-1. Open **LivePhoto Receiver** → **Direct Android (直连安卓)** → tap **Send Live Photo to Android (发实况照片给安卓)**.
-2. Pick any Live Photo from your iPhone Photos library.
-3. The iPhone extracts the unmodified full-resolution `.HEIC`/`.JPG` + `.MOV`, converts the cover to high-quality JPEG (preserving full resolution & EXIF orientation), losslessly remuxes the video to clean ISO `.MP4`, assembles a standard Google/Android Motion Photo (`MVIMG_*.jpg` with XMP v2 `Container:Directory` + legacy `MicroVideo` metadata), and starts an on-device HTTP server with a QR code.
-4. Scan the QR code on any Android phone (browser / camera / WeChat) and tap **Save Android Motion Photo (.jpg)** — no Android app required.
+## 1. Standalone Studio (Video → Lock Screen Live Photo, Zero PC Needed)
 
-### Android Motion Photo → iPhone Live Photo
-1. Open **LivePhoto Receiver** → **Direct Android (直连安卓)** → tap **Receive from Android (接收安卓动态照片)**.
-2. The iPhone starts an on-device HTTP upload server and displays a QR code.
-3. Scan the QR code on Android and pick an original Android Motion Photo `.jpg` (Pixel, Samsung `MotionPhoto_Data`, Xiaomi, OPPO, vivo, etc.) or short video in Android Chrome.
-4. The iPhone splits `[JPEG]` + `[MP4]`, writes a paired full-resolution `.heic` still (`MakerApple["17"]`) and losslessly remuxes the MP4 to a QuickTime `.mov` with `content.identifier`, `still-image-time`, `live-photo-still-image-transform`, and per-frame `live-photo-info` metadata, then saves it natively via `PHAssetCreationRequest` straight into iPhone Photos!
+1. Open **工作台 Studio** and pick any video from **Photos** (`PHPickerViewController`) or **Files / iCloud Drive / iPad USB-C Drives** (`UIDocumentPickerViewController`).
+2. Inspect the live stage in **Original (原画)** or **Lock Screen Preview (锁屏预览)** with authentic iOS/iPadOS clock & quick-action chrome.
+3. Scrub **Start (起点)**, **Duration (时长)** (with live `1.5–3.0s 黄金锁屏时长` guidance), and **Cover Frame (封面帧)**.
+4. Review the **Lock Screen Readiness Inspector** (exact parity with desktop `crates/livephoto-core/src/wallpaper.rs`):
+   - Duration sweet spot: `1.5s–3.0s` ideal (`pass`), `1.0s–3.5s` (`warn`), otherwise `fail`
+   - Frame rate: `24–60.5 fps` ideal; `<24 fps` normalizes to `30 fps`, `>60.5 fps` normalizes to `60 fps`
+   - Lock Screen size cap: `long <= 1920 && short <= 1440` (even-rounded aspect-preserving scale when larger, while the still cover stays at full original resolution)
+   - Keyframe alignment inside `[start, start + duration]`
+   - Portrait vs. Landscape framing guidance
+   - One-tap **Auto-Adjust for Lock Screen (一键自动适配锁屏)** with transparent before → after change list
+5. Tap **Create & Save Live Photo (生成并存入相册)**:
+   - Writes full-resolution HEIC/JPEG cover still with Apple `MakerApple["17"] = assetId`
+   - Losslessly passes through H.264/HEVC streams untouched when compatible, or performs a single-pass Rec. 709 high-bitrate HEVC encode when Lock Screen size/FPS adaptation is needed
+   - Injects **all 3 Apple Lock Screen metadata entries** (`com.apple.quicktime.content.identifier`, `still-image-time` + `live-photo-still-image-transform`, and per-frame `live-photo-info`)
+   - Reopens and verifies the finalized `.mov` (metadata presence + real frame count) before saving natively into Photos via `PHAssetCreationRequest`
+   - Caches the finished pair in `Application Support/LivePhotoStudio/RecentMedia/` so you can immediately tap **发给安卓 (QR) / Send to Android** without re-exporting from Photos!
 
-## 2. PC ↔ iPhone Two-Way Bridge (LivePhoto Studio)
+---
 
-Apple does not allow Windows USB transfers or iPhone Safari to pair a custom `.jpg`/`.heic` + `.mov` into a real Live Photo in Photos. The only official API that saves paired files **losslessly with all 3 Lock Screen metadata entries intact** is iOS PhotoKit (`PHAssetCreationRequest`).
+## 2. Direct iPhone/iPad ↔ Android Live Photo Bridge (No PC, No Android App)
 
-- **PC → iPhone**: In LivePhoto Studio on Windows/macOS, click **Send to Phone (Wi-Fi QR)**, then scan with **Receive from PC (扫码接收电脑实况)** (or open via `livephotostudio://import?manifest=...`).
-- **iPhone → PC**: In LivePhoto Studio, open the **Phone Upload QR**, then tap **Send Live Photo to PC (发实况原画到电脑)** to upload unmodified `.HEIC` + `.MOV` pairs wirelessly.
+Works completely offline over the **same Wi-Fi** or **Personal Hotspot** (`bridge100`):
+
+- **iPhone/iPad Live Photo → Android Motion Photo**: Extracts unmodified `.HEIC`/`.JPG` + `.MOV`, encodes a clean single-stream full-res JPEG (no trailing HDR Gain Map), remuxes to a clean ISO `.MP4`, assembles a dual-compatible Google XMP v2/v1 + Samsung SEFT (`MotionPhoto_Data` + `MotionPhoto_Version="mpv3"` + `SEFH`/`SEFT`) `MVIMG_*.jpg`, and serves a QR download page.
+- **Android Motion Photo → iPhone/iPad Live Photo**: Hosts an on-device HTTP upload server with QR code. Splits Pixel / Samsung / Xiaomi / OPPO / vivo Motion Photos (or short videos), writes paired HEIC + QuickTime `.mov` with all 3 Lock Screen metadata entries, and saves natively to Photos.
+
+## 3. PC ↔ iPhone/iPad Two-Way Bridge (LivePhoto Studio)
+
+- **PC → iPhone/iPad**: Scan LivePhoto Studio's Wi-Fi QR (or open `livephotostudio://import?manifest=...` deep link, which automatically opens the Transfer tab) to save paired `.heic` + `.mov` losslessly into Photos via PhotoKit.
+- **iPhone/iPad → PC**: Scan the PC Upload QR to transfer unmodified `.HEIC` + `.MOV` pairs wirelessly.
+
+## 4. Recent Library (最近)
+
+Atomically persists recent Studio creations and Android/PC imports in `Application Support/LivePhotoStudio/recent.json` (preserving damaged files as `recent.damaged-*.json` instead of overwriting them), with one-tap Android QR re-sharing and swipe-to-delete.
+
+---
 
 ## Architecture & Source Layout
 
-Structured in Clean/MVVM layers with protocol-oriented service boundaries and zero third-party packages:
+Zero third-party packages — pure Apple iOS/iPadOS 16+ frameworks (`SwiftUI`, `UIKit`, `AVFoundation`, `CoreGraphics`, `CoreImage`, `CoreMedia`, `CoreVideo`, `ImageIO`, `UniformTypeIdentifiers`, `Network`, `Photos`, `PhotosUI`, `Darwin`):
 
 ```text
 ios-companion/
-├── Info.plist
+├── Info.plist                             # v0.6.0, DisplayName "LivePhoto Studio", full iPad multitasking & orientations
 ├── README.md
 └── Sources/
     ├── App/
-    │   └── LivePhotoReceiverApp.swift     # @main entry point & deep-link (.onOpenURL) wiring
+    │   └── LivePhotoReceiverApp.swift     # @main entry point, ViewModels/Store wiring & deep-link (.onOpenURL)
     ├── Models/
-    │   └── BridgeModels.swift             # Domain models, manifest, transfer session & errors
+    │   ├── BridgeModels.swift             # Transfer models, manifest, active session & CompanionError
+    │   └── WallpaperReadiness.swift       # Pure-Foundation Lock Screen readiness rules & AutoAdjustPlan
+    ├── Storage/
+    │   └── RecentStore.swift              # Atomic recent.json persistence & cached Live Photo pairs
     ├── Codec/
-    │   └── MotionPhotoCodec.swift         # Pure-Swift XMP v2+v1 & Samsung MotionPhoto_Data codec
+    │   └── MotionPhotoCodec.swift         # Pure-Swift XMP v2+v1 & Samsung SEFT MotionPhoto_Data codec
     ├── Media/
-    │   ├── ImageEncoder.swift             # ImageIO cover JPEG, preview thumbnails & MakerApple["17"]
+    │   ├── ImageEncoder.swift             # Clean single-stream JPEG, thumbnails & MakerApple["17"]
     │   ├── LockScreenMetadata.swift       # QuickTime content ID, still-image-time & per-frame live-photo-info
-    │   ├── LivePhotoAssembler.swift       # AVAssetReader/Writer 3-metadata remuxer & PhotoKit save
-    │   └── LivePhotoExporter.swift        # PHAssetResourceManager export & AVMutableComposition MP4 passthrough
+    │   ├── VideoStudioEngine.swift        # On-device probe, preview, passthrough/HEVC Lock Screen creator & verifier
+    │   ├── LivePhotoAssembler.swift       # Android Motion Photo -> iOS Live Photo remuxer & PhotoKit save
+    │   └── LivePhotoExporter.swift        # PHAssetResourceManager export & clean ISO MP4 remuxer
     ├── Network/
     │   ├── NetworkInterfaces.swift        # Darwin getifaddrs Wi-Fi (en0) / Hotspot (bridge100) discovery
     │   ├── BridgeHTMLTemplates.swift      # Self-contained mobile HTML/CSS/JS download & upload pages
     │   ├── HTTPConnectionHandler.swift    # Streaming HTTP/1.1 download & upload connection handler
     │   ├── LocalHTTPServer.swift          # Network.framework NWListener server & connection lifecycle
-    │   └── PCBridgeClient.swift           # PC <-> iPhone manifest download & unmodified pair upload
+    │   └── PCBridgeClient.swift           # PC <-> iPhone/iPad manifest download & unmodified pair upload
     ├── ViewModels/
-    │   └── BridgeViewModel.swift          # @MainActor ObservableObject 4-mode state machine
+    │   ├── StudioViewModel.swift          # @MainActor ObservableObject Studio workspace state machine
+    │   └── BridgeViewModel.swift          # @MainActor ObservableObject 4-mode Transfer + local-pair handoff
     └── Views/
-        ├── ContentView.swift              # Root NavigationStack, mode switcher, status/busy banners
+        ├── RootShellView.swift            # Size-class adaptive NavigationSplitView (iPad) / TabView (iPhone)
+        ├── StudioView.swift               # Two-column (regular) / vertical (compact) Studio stage & trimmer
+        ├── StudioInspectorView.swift      # Lock Screen Readiness card, Auto-Adjust diff, Create CTA & sharing
+        ├── RecentView.swift               # Recent creations & imports with quick Android QR handoff
+        ├── ContentView.swift              # TransferView hosting all 4 cross-platform transfer modes
         ├── BridgeModeCardsView.swift      # Direct Android & PC Bridge action cards + manual link input
         ├── ActiveSessionView.swift        # Active QR share/receive card & Wi-Fi/Hotspot switcher
-        └── ScannerAndPickers.swift        # CoreImage QR generator, PHPicker & AVCapture QR scanner
+        └── ScannerAndPickers.swift        # CoreImage QR generator, PHPicker (Live Photo & Video), Files & QR scanner
 ```
 
 ## Build `.ipa` from CLI (macOS + Xcode)
@@ -66,17 +95,4 @@ ios-companion/
 bash packaging/build-ios-ipa.sh
 ```
 
-Compiles all Swift sources under `ios-companion/Sources/` directly with `xcrun --sdk iphoneos swiftc` (only built-in Apple iOS 16+ frameworks: `SwiftUI`, `UIKit`, `AVFoundation`, `CoreGraphics`, `CoreImage`, `CoreMedia`, `CoreVideo`, `ImageIO`, `UniformTypeIdentifiers`, `Network`, `Photos`, `PhotosUI`, `Darwin`) and packages `dist/LivePhoto-Receiver-ios.ipa` for Sideloadly / AltStore / SideStore / Xcode.
-
-## Quick setup in Xcode (Alternative)
-
-1. Open Xcode → **File → New → Project → iOS → App** (Interface: SwiftUI, Product Name: `LivePhotoReceiver`, Minimum Deployments: iOS 16.0).
-2. Remove the generated `*App.swift` and `ContentView.swift`, then drag the entire `ios-companion/Sources/` folder into the project target (Create groups).
-3. Copy the permission keys and URL scheme from `ios-companion/Info.plist`:
-   - `NSCameraUsageDescription`
-   - `NSPhotoLibraryUsageDescription`
-   - `NSPhotoLibraryAddUsageDescription`
-   - `NSLocalNetworkUsageDescription`
-   - `NSAppTransportSecurity` → `NSAllowsLocalNetworking` = `YES`
-   - **URL Types** → URL Schemes: `livephotostudio`
-4. Connect your iPhone and run with your Apple ID.
+Compiles all Swift sources under `ios-companion/Sources/` with `xcrun --sdk iphoneos swiftc -target arm64-apple-ios16.0`, generates both iPhone (`60@2x/3x`) and iPad (`76@2x`, `83.5@2x`) app icons, validates `Info.plist` with `plutil -lint`, and packages `dist/LivePhoto-Receiver-ios.ipa` for Sideloadly / AltStore / SideStore / Xcode.

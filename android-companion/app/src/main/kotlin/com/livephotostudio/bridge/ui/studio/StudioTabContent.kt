@@ -1,0 +1,884 @@
+package com.livephotostudio.bridge.ui.studio
+
+import android.graphics.Bitmap
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.MotionPhotosOn
+import androidx.compose.material.icons.rounded.MovieCreation
+import androidx.compose.material.icons.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.QrCode2
+import androidx.compose.material.icons.rounded.QrCodeScanner
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.VideoLibrary
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ElevatedCard
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.livephotostudio.bridge.R
+import com.livephotostudio.bridge.domain.MotionDurationGrade
+import com.livephotostudio.bridge.domain.StudioCreatedResult
+import com.livephotostudio.bridge.domain.StudioTrimDefaults
+import com.livephotostudio.bridge.domain.StudioTrimPlan
+import com.livephotostudio.bridge.domain.StudioVideoInfo
+import com.livephotostudio.bridge.domain.TransferProtocol
+import com.livephotostudio.bridge.domain.formatSecondsMs
+import com.livephotostudio.bridge.ui.BridgeUiEvent
+import com.livephotostudio.bridge.ui.BridgeUiState
+
+@Composable
+fun StudioTabContent(
+    state: BridgeUiState,
+    isExpanded: Boolean,
+    onPickVideo: () -> Unit,
+    onOpenInGallery: (String) -> Unit,
+    onEvent: (BridgeUiEvent) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val video = state.studioVideo
+    val plan = state.studioPlan
+
+    if (video == null || plan == null) {
+        StudioEmptyHero(
+            isBusy = state.isBusy,
+            onPickVideo = onPickVideo,
+            modifier = modifier.fillMaxWidth(),
+        )
+        return
+    }
+
+    if (isExpanded) {
+        // Two-pane layout for Android tablets, foldables, and landscape screens.
+        Row(
+            modifier = modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(18.dp),
+            verticalAlignment = Alignment.Top,
+        ) {
+            Column(
+                modifier = Modifier.weight(1.1f),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                StudioPreviewStage(
+                    video = video,
+                    plan = plan,
+                    coverBitmap = state.studioCoverPreview,
+                    isLoadingPreview = state.isLoadingPreview,
+                    stageHeightDp = 320,
+                )
+                StudioTimelineCard(
+                    video = video,
+                    plan = plan,
+                    enabled = !state.isBusy,
+                    onEvent = onEvent,
+                )
+            }
+
+            Column(
+                modifier = Modifier.weight(0.9f),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                StudioMetadataAndCreateCard(
+                    video = video,
+                    plan = plan,
+                    isBusy = state.isBusy,
+                    onPickVideo = onPickVideo,
+                    onEvent = onEvent,
+                )
+                state.studioCreatedResult?.let { result ->
+                    StudioResultCard(
+                        result = result,
+                        isBusy = state.isBusy,
+                        onOpenInGallery = onOpenInGallery,
+                        onEvent = onEvent,
+                    )
+                }
+            }
+        }
+    } else {
+        // Single-column layout for compact Android phones.
+        Column(
+            modifier = modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            StudioPreviewStage(
+                video = video,
+                plan = plan,
+                coverBitmap = state.studioCoverPreview,
+                isLoadingPreview = state.isLoadingPreview,
+                stageHeightDp = 248,
+            )
+            StudioTimelineCard(
+                video = video,
+                plan = plan,
+                enabled = !state.isBusy,
+                onEvent = onEvent,
+            )
+            StudioMetadataAndCreateCard(
+                video = video,
+                plan = plan,
+                isBusy = state.isBusy,
+                onPickVideo = onPickVideo,
+                onEvent = onEvent,
+            )
+            state.studioCreatedResult?.let { result ->
+                StudioResultCard(
+                    result = result,
+                    isBusy = state.isBusy,
+                    onOpenInGallery = onOpenInGallery,
+                    onEvent = onEvent,
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun StudioEmptyHero(
+    isBusy: Boolean,
+    onPickVideo: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    ElevatedCard(
+        shape = RoundedCornerShape(24.dp),
+        modifier = modifier,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 22.dp, vertical = 28.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Surface(
+                color = MaterialTheme.colorScheme.primaryContainer,
+                shape = CircleShape,
+                modifier = Modifier.size(68.dp),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Rounded.AutoAwesome,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.size(34.dp),
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(18.dp))
+            Text(
+                text = stringResource(R.string.studio_empty_title),
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.SemiBold,
+                textAlign = TextAlign.Center,
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+            Text(
+                text = stringResource(R.string.studio_empty_desc),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+            )
+
+            Spacer(modifier = Modifier.height(22.dp))
+            Button(
+                onClick = onPickVideo,
+                enabled = !isBusy,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(54.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.MovieCreation,
+                    contentDescription = null,
+                    modifier = Modifier.size(22.dp),
+                )
+                Spacer(modifier = Modifier.width(10.dp))
+                Text(
+                    text = stringResource(R.string.studio_action_pick_video),
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+
+            Spacer(modifier = Modifier.height(18.dp))
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                FormatBadgeChip(label = "MP4")
+                FormatBadgeChip(label = "MOV")
+                FormatBadgeChip(label = "H.264")
+                FormatBadgeChip(label = "HEVC")
+                FormatBadgeChip(
+                    label = stringResource(R.string.studio_chip_seft_xmp),
+                    highlighted = true,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun FormatBadgeChip(
+    label: String,
+    highlighted: Boolean = false,
+) {
+    Surface(
+        color = if (highlighted) {
+            MaterialTheme.colorScheme.secondaryContainer
+        } else {
+            MaterialTheme.colorScheme.surfaceVariant
+        },
+        shape = RoundedCornerShape(20.dp),
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = if (highlighted) FontWeight.SemiBold else FontWeight.Medium,
+            color = if (highlighted) {
+                MaterialTheme.colorScheme.onSecondaryContainer
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            },
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+        )
+    }
+}
+
+@Composable
+private fun StudioPreviewStage(
+    video: StudioVideoInfo,
+    plan: StudioTrimPlan,
+    coverBitmap: Bitmap?,
+    isLoadingPreview: Boolean,
+    stageHeightDp: Int,
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(stageHeightDp.dp)
+            .clip(RoundedCornerShape(22.dp))
+            .background(Color(0xFF0B0E14)),
+    ) {
+        if (coverBitmap != null) {
+            Image(
+                bitmap = coverBitmap.asImageBitmap(),
+                contentDescription = video.displayName,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else {
+            Box(
+                modifier = Modifier.fillMaxSize(),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.MovieCreation,
+                    contentDescription = null,
+                    tint = Color.White.copy(alpha = 0.25f),
+                    modifier = Modifier.size(54.dp),
+                )
+            }
+        }
+
+        if (isLoadingPreview) {
+            Surface(
+                color = Color.Black.copy(alpha = 0.45f),
+                shape = CircleShape,
+                modifier = Modifier.align(Alignment.Center),
+            ) {
+                CircularProgressIndicator(
+                    color = Color.White,
+                    strokeWidth = 2.5.dp,
+                    modifier = Modifier
+                        .padding(10.dp)
+                        .size(24.dp),
+                )
+            }
+        }
+
+        // Top-left LIVE Motion badge
+        Surface(
+            color = Color(0xD9F59E0B),
+            shape = RoundedCornerShape(16.dp),
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .padding(12.dp),
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.MotionPhotosOn,
+                    contentDescription = null,
+                    tint = Color(0xFF1A1200),
+                    modifier = Modifier.size(15.dp),
+                )
+                Spacer(modifier = Modifier.width(5.dp))
+                Text(
+                    text = stringResource(R.string.studio_badge_live),
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = Color(0xFF1A1200),
+                )
+            }
+        }
+
+        // Top-right cover frame timestamp pill
+        Surface(
+            color = Color.Black.copy(alpha = 0.65f),
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(12.dp),
+        ) {
+            Text(
+                text = formatSecondsMs(plan.keyframeMs),
+                style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace),
+                color = Color.White,
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+            )
+        }
+
+        // Bottom-left resolution & window badge
+        Surface(
+            color = Color.Black.copy(alpha = 0.65f),
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .padding(12.dp),
+        ) {
+            val resText = if (video.displayWidth > 0 && video.displayHeight > 0) {
+                "${video.displayWidth} × ${video.displayHeight}  ·  ${formatSecondsMs(plan.clipDurationMs)}"
+            } else {
+                formatSecondsMs(plan.clipDurationMs)
+            }
+            Text(
+                text = resText,
+                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                color = Color.White.copy(alpha = 0.92f),
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun StudioTimelineCard(
+    video: StudioVideoInfo,
+    plan: StudioTrimPlan,
+    enabled: Boolean,
+    onEvent: (BridgeUiEvent) -> Unit,
+) {
+    ElevatedCard(
+        shape = RoundedCornerShape(20.dp),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.padding(18.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Tune,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp),
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = stringResource(R.string.studio_timeline_title),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f),
+                )
+                AssistChip(
+                    onClick = { onEvent(BridgeUiEvent.StudioApplyRecommended) },
+                    enabled = enabled,
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.Bolt,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    },
+                    label = {
+                        Text(
+                            text = stringResource(R.string.studio_action_optimal),
+                            style = MaterialTheme.typography.labelMedium,
+                        )
+                    },
+                )
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            // 1. Start slider
+            val maxStartMs = (video.durationMs - plan.clipDurationMs).coerceAtLeast(0L)
+            SliderLabelRow(
+                label = stringResource(R.string.studio_slider_start),
+                valueText = formatSecondsMs(plan.startMs),
+            )
+            Slider(
+                value = if (maxStartMs > 0L) plan.startMs.toFloat() else 0f,
+                onValueChange = { value ->
+                    onEvent(BridgeUiEvent.StudioStartChanged(value.toLong()))
+                },
+                valueRange = if (maxStartMs > 0L) 0f..maxStartMs.toFloat() else 0f..1f,
+                enabled = enabled && maxStartMs > 0L,
+                modifier = Modifier.fillMaxWidth(),
+            )
+
+            Spacer(modifier = Modifier.height(6.dp))
+
+            // 2. Duration slider with golden pill
+            val minClipMs = minOf(video.durationMs, StudioTrimDefaults.MIN_CLIP_MS)
+            val maxClipMs = minOf(video.durationMs, StudioTrimDefaults.MAX_CLIP_MS)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = stringResource(R.string.studio_slider_duration),
+                    style = MaterialTheme.typography.labelLarge,
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Surface(
+                    color = if (plan.isGoldenRange) {
+                        MaterialTheme.colorScheme.secondaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.surfaceVariant
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                ) {
+                    Text(
+                        text = stringResource(R.string.studio_golden_pill),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (plan.isGoldenRange) {
+                            MaterialTheme.colorScheme.onSecondaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                    )
+                }
+                Spacer(modifier = Modifier.weight(1f))
+                Text(
+                    text = formatSecondsMs(plan.clipDurationMs),
+                    style = MaterialTheme.typography.labelLarge.copy(fontFamily = FontFamily.Monospace),
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+            Slider(
+                value = if (maxClipMs > minClipMs) plan.clipDurationMs.toFloat() else 0f,
+                onValueChange = { value ->
+                    onEvent(BridgeUiEvent.StudioDurationChanged(value.toLong()))
+                },
+                valueRange = if (maxClipMs > minClipMs) {
+                    minClipMs.toFloat()..maxClipMs.toFloat()
+                } else {
+                    0f..1f
+                },
+                enabled = enabled && maxClipMs > minClipMs,
+                modifier = Modifier.fillMaxWidth(),
+            )
+
+            Spacer(modifier = Modifier.height(6.dp))
+
+            // 3. Cover Frame slider
+            val coverMin = plan.startMs
+            val coverMax = plan.endMs
+            SliderLabelRow(
+                label = stringResource(R.string.studio_slider_cover),
+                valueText = "+${formatSecondsMs(plan.keyframeOffsetMs)} (${formatSecondsMs(plan.keyframeMs)})",
+            )
+            Slider(
+                value = if (coverMax > coverMin) plan.keyframeMs.toFloat() else 0f,
+                onValueChange = { value ->
+                    onEvent(BridgeUiEvent.StudioKeyframeChanged(value.toLong()))
+                },
+                valueRange = if (coverMax > coverMin) {
+                    coverMin.toFloat()..coverMax.toFloat()
+                } else {
+                    0f..1f
+                },
+                enabled = enabled && coverMax > coverMin,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+    }
+}
+
+@Composable
+private fun SliderLabelRow(
+    label: String,
+    valueText: String,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelLarge,
+            modifier = Modifier.weight(1f),
+        )
+        Text(
+            text = valueText,
+            style = MaterialTheme.typography.labelLarge.copy(fontFamily = FontFamily.Monospace),
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.primary,
+        )
+    }
+}
+
+@Composable
+private fun StudioMetadataAndCreateCard(
+    video: StudioVideoInfo,
+    plan: StudioTrimPlan,
+    isBusy: Boolean,
+    onPickVideo: () -> Unit,
+    onEvent: (BridgeUiEvent) -> Unit,
+) {
+    ElevatedCard(
+        shape = RoundedCornerShape(20.dp),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.padding(18.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = video.displayName,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = "${stringResource(R.string.studio_meta_source_duration, formatSecondsMs(video.durationMs))} · ${TransferProtocol.formatByteSize(video.fileSizeBytes)}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                IconButton(
+                    onClick = { onEvent(BridgeUiEvent.StudioClearVideo) },
+                    enabled = !isBusy,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = stringResource(R.string.studio_action_clear_video),
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                FormatBadgeChip(
+                    label = stringResource(R.string.studio_badge_lossless),
+                    highlighted = true,
+                )
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+            DurationGuidanceBanner(grade = plan.durationGrade)
+
+            Spacer(modifier = Modifier.height(16.dp))
+            Button(
+                onClick = { onEvent(BridgeUiEvent.StudioCreateMotionPhoto) },
+                enabled = !isBusy,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(52.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.AutoAwesome,
+                    contentDescription = null,
+                    modifier = Modifier.size(20.dp),
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = stringResource(R.string.studio_action_create),
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+            OutlinedButton(
+                onClick = onPickVideo,
+                enabled = !isBusy,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(46.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.VideoLibrary,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(text = stringResource(R.string.studio_action_change_video))
+            }
+        }
+    }
+}
+
+@Composable
+private fun DurationGuidanceBanner(grade: MotionDurationGrade) {
+    val (container, content, titleRes, descRes) = when (grade) {
+        MotionDurationGrade.GOLDEN -> Quadruple(
+            MaterialTheme.colorScheme.secondaryContainer,
+            MaterialTheme.colorScheme.onSecondaryContainer,
+            R.string.studio_grade_golden_title,
+            R.string.studio_grade_golden_desc,
+        )
+
+        MotionDurationGrade.SHORT -> Quadruple(
+            MaterialTheme.colorScheme.surfaceVariant,
+            MaterialTheme.colorScheme.onSurfaceVariant,
+            R.string.studio_grade_short_title,
+            R.string.studio_grade_short_desc,
+        )
+
+        MotionDurationGrade.TOO_SHORT -> Quadruple(
+            MaterialTheme.colorScheme.errorContainer,
+            MaterialTheme.colorScheme.onErrorContainer,
+            R.string.studio_grade_too_short_title,
+            R.string.studio_grade_too_short_desc,
+        )
+    }
+
+    Surface(
+        color = container,
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier.padding(12.dp),
+            verticalAlignment = Alignment.Top,
+        ) {
+            Icon(
+                imageVector = if (grade == MotionDurationGrade.GOLDEN) {
+                    Icons.Rounded.CheckCircle
+                } else {
+                    Icons.Rounded.Info
+                },
+                contentDescription = null,
+                tint = content,
+                modifier = Modifier
+                    .padding(top = 2.dp)
+                    .size(18.dp),
+            )
+            Spacer(modifier = Modifier.width(10.dp))
+            Column {
+                Text(
+                    text = stringResource(titleRes),
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = content,
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = stringResource(descRes),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = content.copy(alpha = 0.9f),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun StudioResultCard(
+    result: StudioCreatedResult,
+    isBusy: Boolean,
+    onOpenInGallery: (String) -> Unit,
+    onEvent: (BridgeUiEvent) -> Unit,
+) {
+    ElevatedCard(
+        shape = RoundedCornerShape(20.dp),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.padding(18.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = Icons.Rounded.CheckCircle,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.secondary,
+                    modifier = Modifier.size(22.dp),
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = stringResource(R.string.studio_result_title),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = "${result.relativePath}/${result.filename}",
+                style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = stringResource(
+                    R.string.studio_result_meta,
+                    TransferProtocol.formatByteSize(result.videoPayloadBytes.toLong()),
+                    TransferProtocol.formatByteSize(result.fileSizeBytes),
+                    formatSecondsMs(result.keyframeOffsetMs),
+                ),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            FormatBadgeChip(
+                label = stringResource(R.string.studio_chip_seft_xmp),
+                highlighted = true,
+            )
+
+            Spacer(modifier = Modifier.height(14.dp))
+            Button(
+                onClick = {
+                    onEvent(
+                        BridgeUiEvent.ScanSendExistingMotionPhoto(
+                            localCopyPath = result.localCopyPath,
+                            contentUri = result.contentUri,
+                        ),
+                    )
+                },
+                enabled = !isBusy,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.QrCodeScanner,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(text = stringResource(R.string.studio_action_send_iphone_scan))
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                FilledTonalButton(
+                    onClick = {
+                        onEvent(
+                            BridgeUiEvent.HostExistingMotionPhoto(
+                                localCopyPath = result.localCopyPath,
+                                contentUri = result.contentUri,
+                            ),
+                        )
+                    },
+                    enabled = !isBusy,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(46.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.QrCode2,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = stringResource(R.string.studio_action_host_qr),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = { onOpenInGallery(result.contentUri) },
+                    enabled = !isBusy,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(46.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.OpenInNew,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = stringResource(R.string.studio_action_open_gallery),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+    }
+}
+
+private data class Quadruple<A, B, C, D>(
+    val first: A,
+    val second: B,
+    val third: C,
+    val fourth: D,
+)

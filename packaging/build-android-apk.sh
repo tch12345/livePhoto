@@ -24,7 +24,7 @@ fi
 mkdir -p "$DIST_DIR"
 cd "$ANDROID_DIR"
 
-echo "==> [1/4] Running pure-Kotlin unit tests (MotionPhotoCodec, TransferProtocol, LocalHttpServer)..."
+echo "==> [1/4] Running pure-Kotlin unit tests (MotionPhotoCodec, TransferProtocol, StudioTrimPlan, LocalHttpServer)..."
 "$GRADLE_CMD" testDebugUnitTest --no-daemon
 
 # Ensure the release APK is always v1+v2 signed so any Android device can install it directly.

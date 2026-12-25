@@ -14,8 +14,8 @@ import com.livephotostudio.bridge.ui.BridgeViewModel
 import com.livephotostudio.bridge.ui.theme.LivePhotoBridgeTheme
 
 /**
- * Entry point handling both normal launcher startup and incoming Android Share Sheet
- * (`Intent.ACTION_SEND` for JPEG images and video files).
+ * Entry point handling both normal launcher startup and incoming Android Share Sheet intents
+ * (`Intent.ACTION_SEND` for videos into Studio and JPEG Motion Photos into Transfer).
  */
 class MainActivity : ComponentActivity() {
 
@@ -43,9 +43,9 @@ class MainActivity : ComponentActivity() {
         if (intent?.action != Intent.ACTION_SEND) return
         val streamUri = extractStreamUri(intent) ?: return
         viewModel.onEvent(
-            BridgeUiEvent.MediaPickedForSend(
+            BridgeUiEvent.IncomingSharedMedia(
                 uriString = streamUri.toString(),
-                fromShareSheet = true,
+                mimeTypeHint = intent.type,
             ),
         )
     }

@@ -1,10 +1,65 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">LivePhoto Bridge</string>
+    <string name="app_name">LivePhoto Studio</string>
 
-    <!-- Tabs -->
+    <!-- Main navigation (3 tabs) -->
+    <string name="nav_studio">Studio</string>
+    <string name="nav_transfer">Transfer</string>
+    <string name="nav_recent">Recent</string>
+
+    <!-- Transfer sub-tabs (Compact phone layout) -->
     <string name="tab_scan">Scan Transfer</string>
-    <string name="tab_host">Share / Receive</string>
+    <string name="tab_host">Host QR</string>
+
+    <!-- Studio tab -->
+    <string name="studio_empty_title">Create Motion Photos On-Device</string>
+    <string name="studio_empty_desc">Turn any video on your phone or tablet into a lossless Motion Photo compatible with Samsung Gallery, Google Photos, Xiaomi, OPPO, vivo, and iPhone Lock Screen transfer — zero PC required.</string>
+    <string name="studio_action_pick_video">Pick Video</string>
+    <string name="studio_action_change_video">Change Video</string>
+    <string name="studio_action_clear_video">Clear</string>
+    <string name="studio_chip_seft_xmp">Samsung SEFT + XMP</string>
+    <string name="studio_badge_live">LIVE</string>
+    <string name="studio_badge_lossless">Lossless Remux · Zero Re-encode</string>
+    <string name="studio_timeline_title">Trim &amp; Cover Frame</string>
+    <string name="studio_action_optimal">Optimal 2.5s</string>
+    <string name="studio_slider_start">Clip Start</string>
+    <string name="studio_slider_duration">Clip Duration</string>
+    <string name="studio_slider_cover">Cover Frame</string>
+    <string name="studio_golden_pill">1.5–3.0s Golden</string>
+    <string name="studio_grade_golden_title">Optimal Motion &amp; Wallpaper Range</string>
+    <string name="studio_grade_golden_desc">1.5–3.0s clips play smoothly in Samsung/Google Gallery and transfer cleanly to iPhone Lock Screen wallpapers.</string>
+    <string name="studio_grade_short_title">Short Clip (Under 1.5s)</string>
+    <string name="studio_grade_short_desc">Valid as a Motion Photo, though 1.5–3.0s gives smoother playback and better iPhone Lock Screen support.</string>
+    <string name="studio_grade_too_short_title">Very Short Video (Under 0.5s)</string>
+    <string name="studio_grade_too_short_desc">The source video is shorter than 0.5s. The full clip will be packaged losslessly.</string>
+    <string name="studio_meta_title">Clip Details</string>
+    <string name="studio_meta_source_duration">Source %1$s</string>
+    <string name="studio_action_create">Create &amp; Save Motion Photo</string>
+    <string name="studio_result_title">Motion Photo Saved to Gallery</string>
+    <string name="studio_result_meta">Video %1$s · Total %2$s · Cover +%3$s</string>
+    <string name="studio_action_send_iphone_scan">Send to iPhone (Scan)</string>
+    <string name="studio_action_host_qr">Host Share QR</string>
+    <string name="studio_action_open_gallery">Open in Gallery</string>
+    <string name="studio_status_probing">Reading video metadata…</string>
+    <string name="studio_status_creating">Remuxing clip &amp; packaging Motion Photo…</string>
+    <string name="studio_status_created_ok">Saved Motion Photo to %1$s (%2$s)</string>
+    <string name="studio_error_probe_failed">Could not open video: %1$s</string>
+    <string name="studio_error_create_failed">Motion Photo creation failed: %1$s</string>
+
+    <!-- Recent tab -->
+    <string name="recent_title">Recent Motion Photos</string>
+    <string name="recent_empty_title">No Recent Motion Photos Yet</string>
+    <string name="recent_empty_desc">Motion Photos you create in Studio or receive from iPhone/PC appear here for one-tap Gallery viewing and instant QR sharing.</string>
+    <string name="recent_action_go_studio">Open Studio</string>
+    <string name="recent_source_studio">Created in Studio</string>
+    <string name="recent_source_received">Received</string>
+    <string name="recent_badge_seft">Samsung SEFT + XMP</string>
+    <string name="recent_badge_xmp">Google XMP</string>
+    <string name="recent_action_gallery">Gallery</string>
+    <string name="recent_action_host_qr">Share QR</string>
+    <string name="recent_action_scan_send">Scan-Send</string>
+    <string name="recent_action_delete">Remove from history</string>
+    <string name="error_open_gallery">Unable to open this photo in Gallery.</string>
 
     <!-- Scan tab: Receive -->
     <string name="receive_card_title">Scan to Receive Motion Photo</string>
@@ -33,7 +88,7 @@
     <string name="host_send_desc">Pick a Motion Photo from Gallery to host a local Wi-Fi QR code. iPhone, PC, or any browser can scan and download it.</string>
     <string name="action_host_send">Pick &amp; Create QR</string>
     <string name="host_receive_title">Receive via Local QR</string>
-    <string name="host_receive_desc">Open a local upload QR code on this phone so iPhone, PC, or another device can send Motion Photos directly into DCIM/LivePhotoStudio.</string>
+    <string name="host_receive_desc">Open a local upload QR code on this device so iPhone, PC, or another phone can send Motion Photos directly into DCIM/LivePhotoStudio.</string>
     <string name="action_host_receive">Start Receive QR</string>
 
     <!-- Active host session -->

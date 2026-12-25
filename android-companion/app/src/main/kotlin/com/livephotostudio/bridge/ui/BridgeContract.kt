@@ -4,8 +4,13 @@ import android.graphics.Bitmap
 import com.livephotostudio.bridge.domain.BridgeTab
 import com.livephotostudio.bridge.domain.HostSessionInfo
 import com.livephotostudio.bridge.domain.PickedMedia
+import com.livephotostudio.bridge.domain.RecentHistoryItem
 import com.livephotostudio.bridge.domain.SavedMedia
 import com.livephotostudio.bridge.domain.ScanPurpose
+import com.livephotostudio.bridge.domain.StudioCreatedResult
+import com.livephotostudio.bridge.domain.StudioTrimPlan
+import com.livephotostudio.bridge.domain.StudioVideoInfo
+import com.livephotostudio.bridge.domain.TransferSubTab
 
 /**
  * Typed UI status/error banner model (rendered via localized Android string resources).
@@ -19,17 +24,28 @@ sealed class BridgeBanner {
  * Single immutable UDF state rendered by [BridgeScreen].
  */
 data class BridgeUiState(
-    val selectedTab: BridgeTab = BridgeTab.SCAN,
+    val selectedTab: BridgeTab = BridgeTab.STUDIO,
+    val transferSubTab: TransferSubTab = TransferSubTab.SCAN,
+    // Studio state
+    val studioVideo: StudioVideoInfo? = null,
+    val studioPlan: StudioTrimPlan? = null,
+    val studioCoverPreview: Bitmap? = null,
+    val isLoadingPreview: Boolean = false,
+    val studioCreatedResult: StudioCreatedResult? = null,
+    // Transfer state (Scan + Host QR)
     val activeScanPurpose: ScanPurpose? = null,
     val selectedMedia: PickedMedia? = null,
     val manualUrl: String = "",
+    val lastSavedMedia: SavedMedia? = null,
+    val hostSession: HostSessionInfo? = null,
+    val hostQrBitmap: Bitmap? = null,
+    // Recent history state
+    val recentItems: List<RecentHistoryItem> = emptyList(),
+    // Shared busy / banner state
     val isBusy: Boolean = false,
     val busyLabel: String? = null,
     val progress: Float? = null,
     val banner: BridgeBanner? = null,
-    val lastSavedMedia: SavedMedia? = null,
-    val hostSession: HostSessionInfo? = null,
-    val hostQrBitmap: Bitmap? = null,
 )
 
 /**
@@ -37,6 +53,24 @@ data class BridgeUiState(
  */
 sealed class BridgeUiEvent {
     data class SelectTab(val tab: BridgeTab) : BridgeUiEvent()
+    data class SelectTransferSubTab(val subTab: TransferSubTab) : BridgeUiEvent()
+
+    // Share Sheet intake
+    data class IncomingSharedMedia(
+        val uriString: String,
+        val mimeTypeHint: String? = null,
+    ) : BridgeUiEvent()
+
+    // Standalone Studio events
+    data class StudioVideoPicked(val uriString: String) : BridgeUiEvent()
+    data class StudioStartChanged(val startMs: Long) : BridgeUiEvent()
+    data class StudioDurationChanged(val clipDurationMs: Long) : BridgeUiEvent()
+    data class StudioKeyframeChanged(val keyframeMs: Long) : BridgeUiEvent()
+    data object StudioApplyRecommended : BridgeUiEvent()
+    data object StudioCreateMotionPhoto : BridgeUiEvent()
+    data object StudioClearVideo : BridgeUiEvent()
+
+    // Transfer events (Scan + Host)
     data class OpenScanner(val purpose: ScanPurpose) : BridgeUiEvent()
     data object CloseScanner : BridgeUiEvent()
     data class QrScanned(val rawContent: String) : BridgeUiEvent()
@@ -48,5 +82,18 @@ sealed class BridgeUiEvent {
     data object StartHostReceive : BridgeUiEvent()
     data class SelectHostEndpoint(val index: Int) : BridgeUiEvent()
     data object StopHostSession : BridgeUiEvent()
+
+    // Cross-tab actions (from Studio result or Recent history)
+    data class HostExistingMotionPhoto(
+        val localCopyPath: String?,
+        val contentUri: String,
+    ) : BridgeUiEvent()
+
+    data class ScanSendExistingMotionPhoto(
+        val localCopyPath: String?,
+        val contentUri: String,
+    ) : BridgeUiEvent()
+
+    data class DeleteRecentItem(val id: String) : BridgeUiEvent()
     data object DismissBanner : BridgeUiEvent()
 }

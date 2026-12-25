@@ -1,10 +1,65 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">LivePhoto Bridge</string>
+    <string name="app_name">LivePhoto Studio</string>
 
-    <!-- Tabs -->
+    <!-- Main navigation (3 tabs) -->
+    <string name="nav_studio">工作台</string>
+    <string name="nav_transfer">互传</string>
+    <string name="nav_recent">最近</string>
+
+    <!-- Transfer sub-tabs (Compact phone layout) -->
     <string name="tab_scan">扫码互传</string>
-    <string name="tab_host">分享动态照片</string>
+    <string name="tab_host">本机二维码</string>
+
+    <!-- Studio tab -->
+    <string name="studio_empty_title">本机直出安卓动态照片</string>
+    <string name="studio_empty_desc">无需电脑，直接在手机或平板上将任意视频无损封装为三星、谷歌、小米、OPPO、vivo 通用动态照片，并可一键发给 iPhone。</string>
+    <string name="studio_action_pick_video">选择视频制作动态照片</string>
+    <string name="studio_action_change_video">更换视频</string>
+    <string name="studio_action_clear_video">清除</string>
+    <string name="studio_chip_seft_xmp">三星 SEFT + XMP</string>
+    <string name="studio_badge_live">LIVE</string>
+    <string name="studio_badge_lossless">无损封装 · 零重编码</string>
+    <string name="studio_timeline_title">片段与封面帧</string>
+    <string name="studio_action_optimal">一键推荐 2.5s</string>
+    <string name="studio_slider_start">起始位置</string>
+    <string name="studio_slider_duration">片段时长</string>
+    <string name="studio_slider_cover">封面帧位置</string>
+    <string name="studio_golden_pill">1.5–3.0s 黄金时长</string>
+    <string name="studio_grade_golden_title">处于最佳动态与锁屏时长区间</string>
+    <string name="studio_grade_golden_desc">1.5–3.0 秒在三星/谷歌相册播放流畅，发送至 iPhone 后也最适合作为实况锁屏壁纸。</string>
+    <string name="studio_grade_short_title">片段较短（低于 1.5s）</string>
+    <string name="studio_grade_short_desc">可以正常生成动态照片，建议调至 1.5–3.0 秒以获得更流畅的播放与 iPhone 锁屏体验。</string>
+    <string name="studio_grade_too_short_title">原视频过短（低于 0.5s）</string>
+    <string name="studio_grade_too_short_desc">当前视频不足 0.5 秒，将自动无损封装完整片段。</string>
+    <string name="studio_meta_title">视频信息</string>
+    <string name="studio_meta_source_duration">总长 %1$s</string>
+    <string name="studio_action_create">生成并保存到相册</string>
+    <string name="studio_result_title">动态照片已保存到系统相册</string>
+    <string name="studio_result_meta">内嵌视频 %1$s · 总计 %2$s · 封面 +%3$s</string>
+    <string name="studio_action_send_iphone_scan">发给 iPhone（扫码）</string>
+    <string name="studio_action_host_qr">本机分享二维码</string>
+    <string name="studio_action_open_gallery">打开相册</string>
+    <string name="studio_status_probing">正在读取视频信息…</string>
+    <string name="studio_status_creating">正在无损裁剪并封装动态照片…</string>
+    <string name="studio_status_created_ok">已保存动态照片到 %1$s（%2$s）</string>
+    <string name="studio_error_probe_failed">无法读取该视频：%1$s</string>
+    <string name="studio_error_create_failed">制作动态照片失败：%1$s</string>
+
+    <!-- Recent tab -->
+    <string name="recent_title">最近制作与接收</string>
+    <string name="recent_empty_title">暂无最近记录</string>
+    <string name="recent_empty_desc">在工作台制作或从 iPhone / 电脑接收的动态照片都会保留在这里，支持一键打开相册或二维码分享给 iPhone。</string>
+    <string name="recent_action_go_studio">前往工作台制作</string>
+    <string name="recent_source_studio">工作台制作</string>
+    <string name="recent_source_received">局域网接收</string>
+    <string name="recent_badge_seft">三星 SEFT + XMP</string>
+    <string name="recent_badge_xmp">Google XMP</string>
+    <string name="recent_action_gallery">打开相册</string>
+    <string name="recent_action_host_qr">分享二维码</string>
+    <string name="recent_action_scan_send">扫码发送</string>
+    <string name="recent_action_delete">删除记录</string>
+    <string name="error_open_gallery">无法在系统相册中打开该照片。</string>
 
     <!-- Scan tab: Receive -->
     <string name="receive_card_title">扫码接收动态照片</string>

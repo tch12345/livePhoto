@@ -1,81 +1,85 @@
 import SwiftUI
 import UIKit
 
-/// Root SwiftUI screen switching between Direct Android and PC Bridge workflows.
-struct ContentView: View {
+/// Cross-platform 4-mode Transfer view hosting Direct iPhone/iPad <-> Android and PC Two-Way Bridge.
+struct TransferView: View {
     @ObservedObject var viewModel: BridgeViewModel
 
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+
     var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(spacing: 16) {
-                    headerSection
+        ScrollView {
+            VStack(spacing: 16) {
+                headerSection
 
-                    Picker("Mode", selection: $viewModel.activeTab) {
-                        Text("直连安卓 / Android").tag(BridgeTab.directAndroid)
-                        Text("电脑互传 / PC").tag(BridgeTab.pcBridge)
-                    }
-                    .pickerStyle(.segmented)
+                Picker("Mode", selection: $viewModel.activeTab) {
+                    Text("直连安卓 / Android").tag(BridgeTab.directAndroid)
+                    Text("电脑互传 / PC").tag(BridgeTab.pcBridge)
+                }
+                .pickerStyle(.segmented)
 
-                    if let session = viewModel.activeSession {
-                        ActiveSessionView(
-                            session: session,
-                            previewImage: viewModel.previewImage,
-                            status: viewModel.status,
-                            isSuccess: viewModel.isSuccess,
-                            isError: viewModel.isError,
-                            copiedLinkToast: viewModel.copiedLinkToast,
-                            onSelectEndpoint: { viewModel.selectEndpoint(index: $0) },
-                            onCopyURL: { viewModel.copySessionURL() },
-                            onStop: { viewModel.stopDirectServerWithNotice() }
+                if let session = viewModel.activeSession {
+                    ActiveSessionView(
+                        session: session,
+                        previewImage: viewModel.previewImage,
+                        status: viewModel.status,
+                        isSuccess: viewModel.isSuccess,
+                        isError: viewModel.isError,
+                        copiedLinkToast: viewModel.copiedLinkToast,
+                        onSelectEndpoint: { viewModel.selectEndpoint(index: $0) },
+                        onCopyURL: { viewModel.copySessionURL() },
+                        onStop: { viewModel.stopDirectServerWithNotice() }
+                    )
+                } else if viewModel.isBusy {
+                    busyCard
+                } else {
+                    statusBanner
+                    switch viewModel.activeTab {
+                    case .directAndroid:
+                        DirectAndroidCardsView(
+                            onSendToAndroid: { Task { await viewModel.startSendToAndroidFlow() } },
+                            onReceiveFromAndroid: { Task { await viewModel.startReceiveFromAndroidServer() } }
                         )
-                    } else if viewModel.isBusy {
-                        busyCard
-                    } else {
-                        statusBanner
-                        switch viewModel.activeTab {
-                        case .directAndroid:
-                            DirectAndroidCardsView(
-                                onSendToAndroid: { Task { await viewModel.startSendToAndroidFlow() } },
-                                onReceiveFromAndroid: { Task { await viewModel.startReceiveFromAndroidServer() } }
-                            )
-                        case .pcBridge:
-                            PCBridgeCardsView(
-                                manualURL: $viewModel.manualURL,
-                                onScanReceive: { viewModel.startScan(for: .receiveFromPC) },
-                                onScanSend: { viewModel.startScan(for: .sendToPC) },
-                                onManualReceive: { Task { await viewModel.importFromScannedString(viewModel.manualURL) } }
-                            )
-                        }
+                    case .pcBridge:
+                        PCBridgeCardsView(
+                            manualURL: $viewModel.manualURL,
+                            onScanReceive: { viewModel.startScan(for: .receiveFromPC) },
+                            onScanSend: { viewModel.startScan(for: .sendToPC) },
+                            onManualReceive: { Task { await viewModel.importFromScannedString(viewModel.manualURL) } }
+                        )
                     }
+                }
 
-                    if viewModel.isSuccess {
-                        Button {
-                            viewModel.openPhotosApp()
-                        } label: {
-                            Label("打开系统相册 / Open Photos", systemImage: "photo.on.rectangle.angled")
-                                .frame(maxWidth: .infinity)
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.large)
+                if viewModel.isSuccess {
+                    Button {
+                        viewModel.openPhotosApp()
+                    } label: {
+                        Label("打开系统相册 / Open Photos", systemImage: "photo.on.rectangle.angled")
+                            .frame(maxWidth: .infinity)
+                            .frame(minHeight: 44)
                     }
-                }
-                .padding(.horizontal, 18)
-                .padding(.vertical, 14)
-            }
-            .background(Color(uiColor: .systemGroupedBackground))
-            .navigationBarTitleDisplayMode(.inline)
-            .sheet(isPresented: $viewModel.isScanning) {
-                QRScannerSheet { scanned in
-                    viewModel.isScanning = false
-                    viewModel.handleScannedCode(scanned)
+                    .buttonStyle(.bordered)
+                    .controlSize(.large)
                 }
             }
-            .sheet(isPresented: $viewModel.isPickingPhoto) {
-                LivePhotoPicker(allowVideos: viewModel.pickerPurpose == .sendToPC) { assetId in
-                    viewModel.isPickingPhoto = false
-                    viewModel.handlePickedAsset(assetId)
-                }
+            .frame(maxWidth: 720)
+            .padding(.horizontal, 18)
+            .padding(.vertical, 14)
+            .frame(maxWidth: .infinity)
+        }
+        .background(Color(uiColor: .systemGroupedBackground))
+        .navigationTitle("跨端互传 · Transfer")
+        .navigationBarTitleDisplayMode(horizontalSizeClass == .regular ? .inline : .large)
+        .sheet(isPresented: $viewModel.isScanning) {
+            QRScannerSheet { scanned in
+                viewModel.isScanning = false
+                viewModel.handleScannedCode(scanned)
+            }
+        }
+        .sheet(isPresented: $viewModel.isPickingPhoto) {
+            LivePhotoPicker(allowVideos: viewModel.pickerPurpose == .sendToPC) { assetId in
+                viewModel.isPickingPhoto = false
+                viewModel.handlePickedAsset(assetId)
             }
         }
     }
@@ -94,15 +98,16 @@ struct ContentView: View {
                         )
                     )
                     .frame(width: 48, height: 48)
-                Image(systemName: "livephoto")
+                Image(systemName: "arrow.left.arrow.right.circle.fill")
                     .font(.system(size: 24, weight: .semibold))
                     .foregroundStyle(.white)
             }
+            .accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: 2) {
-                Text("LivePhoto Bridge")
+                Text("跨端实况互传")
                     .font(.title3.bold())
-                Text("iPhone ↔ 安卓免电脑直传 · PC 双向桥接")
+                Text("iPhone/iPad ↔ 安卓免电脑直传 · PC 双向桥接")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

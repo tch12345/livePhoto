@@ -118,11 +118,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           NOTES: |
+            Four standalone, self-sufficient apps — no computer required for phone-to-phone creation or transfer:
             **Mac:** open the `.dmg` (Apple Silicon, macOS 13 or later).
             **Windows:** run the `-setup.exe` or the `.msi`. FFmpeg 9.1 (GPLv3, source at https://ffmpeg.org/) is bundled inside — no extra setup needed.
-            **iPhone / iPad:** install `LivePhoto-Receiver-ios.ipa` via Sideloadly / AltStore / SideStore for direct iPhone ↔ Android and PC ↔ iPhone lossless Live Photos.
-            **Android:** install `LivePhoto-Bridge-android.apk` directly on any Android 8+ phone (zero Google Play Services required; supports Gallery Share Sheet + QR transfer with iPhone & PC).
-            The apps are not signed by Apple or Microsoft yet, so the first launch shows a warning.
+            **iPhone / iPad:** install `LivePhoto-Receiver-ios.ipa` via Sideloadly / AltStore / SideStore. Full standalone on-device Video → Lock Screen Live Photo Studio (with iPadOS Split View / sidebar + 4-orientation support) + direct iPhone ↔ Android (Samsung SEFT + Google XMP) and PC ↔ iPhone transfers.
+            **Android (Phone & Tablet):** install `LivePhoto-Bridge-android.apk` directly on Android 8+ (zero Google Play Services required). Full standalone on-device Video → Samsung/Google/OEM Motion Photo Studio (with tablet NavigationRail two-pane layout) + Gallery Share Sheet + direct QR transfers.
+            The desktop/iOS apps are not signed by Apple or Microsoft yet, so the first launch shows a warning.
         run: |
           gh run download "$GITHUB_RUN_ID" --name LivePhoto-Studio-dmg --dir files
           gh run download "$GITHUB_RUN_ID" --name LivePhoto-Receiver-ios --dir files

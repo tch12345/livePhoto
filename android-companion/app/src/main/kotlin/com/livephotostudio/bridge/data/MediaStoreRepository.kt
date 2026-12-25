@@ -38,6 +38,29 @@ class MediaStoreRepository(
     override suspend fun inspectMedia(uriString: String, fromShareSheet: Boolean): PickedMedia =
         withContext(Dispatchers.IO) {
             val uri = Uri.parse(uriString)
+            if (uri.scheme.equals("file", ignoreCase = true) && !uri.path.isNullOrBlank()) {
+                val localFile = File(uri.path!!)
+                val displayName = TransferProtocol.sanitizeFilename(localFile.name, "media.jpg")
+                val sizeBytes = if (localFile.isFile) localFile.length() else 0L
+                val mimeType = guessMimeType(displayName)
+                val isVideo = mimeType.startsWith("video/", ignoreCase = true)
+                val isJpeg = mimeType.equals("image/jpeg", ignoreCase = true)
+                val motionInfo = if (isJpeg && localFile.isFile && sizeBytes in 1L..MAX_INSPECT_BYTES) {
+                    MotionPhotoCodec.inspectOrNull(localFile.readBytes())
+                } else {
+                    null
+                }
+                return@withContext PickedMedia(
+                    uriString = uriString,
+                    displayName = displayName,
+                    sizeBytes = sizeBytes,
+                    mimeType = mimeType,
+                    motionPhotoInfo = motionInfo,
+                    isVideo = isVideo,
+                    fromShareSheet = fromShareSheet,
+                )
+            }
+
             val resolver = context.contentResolver
             var displayName = "media_${System.currentTimeMillis()}"
             var sizeBytes = -1L
@@ -95,8 +118,12 @@ class MediaStoreRepository(
             val tempDir = File(context.cacheDir, "bridge-staging").apply { mkdirs() }
             val dest = File.createTempFile(prefix, ".tmp", tempDir)
             try {
-                val input = context.contentResolver.openInputStream(uri)
-                    ?: throw IOException("Unable to open selected file")
+                val input = if (uri.scheme.equals("file", ignoreCase = true) && !uri.path.isNullOrBlank()) {
+                    FileInputStream(File(uri.path!!))
+                } else {
+                    context.contentResolver.openInputStream(uri)
+                        ?: throw IOException("Unable to open selected file")
+                }
                 input.use { src ->
                     FileOutputStream(dest).use { out ->
                         val buffer = ByteArray(COPY_BUFFER_BYTES)

@@ -1,18 +1,28 @@
-# LivePhoto Bridge (Android Companion)
+# LivePhoto Studio for Android (Phone & Tablet, v0.6.0)
 
-Native Android companion app for **LivePhoto Studio**, written in Kotlin + Jetpack Compose (Material 3) with **zero Google Play Services dependencies** so it installs and runs cleanly on every global and China-market Android phone (Android 8.0 / API 26+).
+Standalone, computer-optional native Android app for **LivePhoto Studio** (Android 8.0–15 / API 26–35), written in Kotlin + Jetpack Compose (Material 3) with **zero Google Play Services** and **zero FFmpeg / native `.so` bloat**.
+
+Create **Samsung One UI / Google Photos / Xiaomi / OPPO / vivo-compatible Motion Photos** directly from any video on your phone or tablet, and transfer bidirectionally with **iPhone**, **iPad**, **Mac**, **Windows**, or another Android over Wi-Fi / Hotspot QR codes.
 
 ## Features
 
-- **Scan to Receive Motion Photo (扫码接收动态照片)**
-  - Scans LAN QR codes from **PC/Mac LivePhoto Studio**, **iPhone LivePhoto Receiver**, or another **Android LivePhoto Bridge**.
-  - Downloads `GET /{token}/android.jpg` (`MVIMG_*.jpg`) and saves directly into your system Gallery (`DCIM/LivePhotoStudio/`) via Android Scoped Storage (`MediaStore`), ready to play as a Motion Photo in Google Photos, Xiaomi, Samsung, OPPO, vivo, and Honor galleries.
-- **Send Motion Photo via QR (选动态照片扫码发送)**
-  - Picks raw unmodified `.jpg` Motion Photos (preserving embedded MP4 payloads) or videos, verifies embedded MP4 via `MotionPhotoCodec`, and uploads via `POST /{token}/upload` (`X-Filename`) + `POST /{token}/done` to iPhone or PC.
-  - Supports **Android Share Sheet** (`Intent.ACTION_SEND` for `image/jpeg` and `video/*`) so you can share directly from your Gallery into LivePhoto Bridge.
-- **Direct On-Device Host Mode (分享动态照片 / 本机扫码接收)**
-  - **Share via QR**: Verifies your Motion Photo, starts an on-device HTTP server (`GET /{token}/`, `/android.jpg`, `/manifest.json`), and displays a scannable QR code with Wi-Fi / Hotspot IP switcher.
-  - **Receive via QR**: Hosts a local upload endpoint (`POST /{token}/upload`) + browser upload page so iPhone, PC, or another device can send `MVIMG_*.jpg` directly into `DCIM/LivePhotoStudio/`.
+### 1. Standalone Studio (工作台 — On-Device Video → Motion Photo)
+- **Zero PC, Zero Re-encoding**: Uses Android's built-in `MediaMetadataRetriever`, `MediaExtractor`, and `MediaMuxer` (API 26+) to losslessly remux your chosen clip (`[start, end]`) starting on a clean keyframe while preserving original video/audio tracks and orientation metadata.
+- **Interactive Trim & Cover Selection**: Scrub Clip Start, Clip Duration (`0.5–3.0s` with `1.5–3.0s` golden range guidance), and Cover Frame with live preview extraction and one-tap **Optimal 2.5s** (75% cover keyframe).
+- **Dual Samsung SEFT + Google XMP Packaging**: Packages the full-resolution 95% JPEG cover and trimmed MP4 via `MotionPhotoCodec.build` with BOTH Samsung Gallery SEFT (`MotionPhoto_Data` + `MotionPhoto_Version="mpv3"` + `SEFH`/`SEFT`) AND Google XMP v2 `Container:Directory` + legacy MicroVideo v1, then re-verifies the bytes before saving to `DCIM/LivePhotoStudio/MVIMG_*.jpg`.
+- **Android Share Sheet Integration**: Sharing a video from Gallery opens directly in **Studio** (and also preloads it for Transfer); sharing a JPEG Motion Photo opens directly in **Transfer**.
+
+### 2. Bidirectional Transfer (互传 — Scan & Host QR)
+- **Scan to Receive**: Scans LAN QR codes from PC/Mac LivePhoto Studio, iPhone LivePhoto Receiver, or another Android, saves `MVIMG_*.jpg` to `DCIM/LivePhotoStudio/`, and records it in **Recent**.
+- **Scan to Send**: Picks raw unmodified `.jpg` Motion Photos (preserving appended MP4 payloads) or videos and uploads losslessly via `POST /{token}/upload` + `POST /{token}/done`.
+- **On-Device Host QR**: Starts a local HTTP server (`LocalHttpServer`) with Wi-Fi / Hotspot IP selector to share or receive Motion Photos directly from iPhone, PC, or any browser.
+
+### 3. Recent History (最近 — Instant Re-Share)
+- Atomic JSON history (`filesDir/recent_history.json`) with managed local copies so both Studio-created and LAN-received Motion Photos display thumbnails, duration/resolution/size metadata, and `Samsung SEFT + XMP` badges with one-tap **Open in Gallery**, **Host Share QR**, and **Scan-Send to iPhone**.
+
+### 4. Adaptive Phone & Tablet Layout (Material 3)
+- **Compact (`< 600dp` — Phone)**: Bottom `NavigationBar` (`Studio` / `Transfer` / `Recent`) with a segmented `Scan Transfer` / `Host QR` switch.
+- **Medium / Expanded (`>= 600dp` — Tablet, Foldable, Landscape)**: Left `NavigationRail` + two-pane Studio (preview & timeline left, metadata & actions right) + side-by-side Transfer & two-column Recent cards.
 
 ## Architecture (Clean Architecture + UDF)
 
@@ -27,39 +37,48 @@ android-companion/
         ├── main/
         │   ├── AndroidManifest.xml
         │   ├── kotlin/com/livephotostudio/bridge/
-        │   │   ├── MainActivity.kt              # Launcher + Share Sheet ACTION_SEND entry
+        │   │   ├── MainActivity.kt                  # Launcher + Share Sheet ACTION_SEND router
         │   │   ├── codec/
-        │   │   │   └── MotionPhotoCodec.kt      # Pure Kotlin XMP v2 + v1 + Samsung codec
+        │   │   │   └── MotionPhotoCodec.kt          # Pure Kotlin Samsung SEFT + Google XMP v2/v1 codec
         │   │   ├── domain/
-        │   │   │   ├── BridgeModels.kt          # Pure Kotlin domain models
-        │   │   │   ├── MediaRepository.kt       # Repository abstraction
-        │   │   │   └── TransferProtocol.kt      # Pure Kotlin LAN URL / filename / manifest protocol
+        │   │   │   ├── BridgeModels.kt              # Pure Kotlin navigation & transfer models
+        │   │   │   ├── StudioModels.kt              # Pure Kotlin trim/duration rules & history models
+        │   │   │   ├── MediaRepository.kt           # Repository abstraction
+        │   │   │   └── TransferProtocol.kt          # Pure Kotlin LAN URL / filename / manifest protocol
+        │   │   ├── media/
+        │   │   │   └── VideoMotionPhotoCreator.kt   # MediaExtractor + MediaMuxer lossless Motion Photo creator
         │   │   ├── data/
-        │   │   │   └── MediaStoreRepository.kt  # Scoped Storage (API 29+) + legacy DCIM (API 26-28)
+        │   │   │   ├── MediaStoreRepository.kt      # Scoped Storage (API 29+) + legacy DCIM (API 26-28)
+        │   │   │   └── RecentHistoryStore.kt        # Atomic JSON history + local re-share cache
         │   │   ├── network/
-        │   │   │   ├── NetworkUtils.kt          # Wi-Fi & Hotspot IPv4 discovery
-        │   │   │   ├── LocalHttpServer.kt       # ServerSocket HTTP/1.1 send/receive server
-        │   │   │   ├── TransferHtmlPages.kt     # Bilingual browser fallback HTML pages
-        │   │   │   └── TransferClient.kt        # Streaming HttpURLConnection client
+        │   │   │   ├── NetworkUtils.kt              # Wi-Fi & Hotspot IPv4 discovery
+        │   │   │   ├── LocalHttpServer.kt           # ServerSocket HTTP/1.1 send/receive server
+        │   │   │   ├── TransferHtmlPages.kt         # Bilingual browser fallback HTML pages
+        │   │   │   └── TransferClient.kt            # Streaming HttpURLConnection client
         │   │   ├── qr/
-        │   │   │   ├── QrCodeBitmap.kt          # ZXing QRCodeWriter bitmap encoder
-        │   │   │   └── QrScannerScreen.kt       # CameraX Preview + ImageAnalysis + ZXing decoder
+        │   │   │   ├── QrCodeBitmap.kt              # ZXing QRCodeWriter bitmap encoder
+        │   │   │   └── QrScannerScreen.kt           # CameraX Preview + ImageAnalysis + ZXing decoder
         │   │   └── ui/
-        │   │       ├── BridgeContract.kt        # UDF BridgeUiState & BridgeUiEvent
-        │   │       ├── BridgeViewModel.kt       # ViewModel + StateFlow coordinator
-        │   │       ├── BridgeScreen.kt          # Material 3 scaffold & navigation
+        │   │       ├── BridgeContract.kt            # UDF BridgeUiState & BridgeUiEvent
+        │   │       ├── BridgeViewModel.kt           # ViewModel + StateFlow coordinator
+        │   │       ├── BridgeScreen.kt              # Adaptive BoxWithConstraints NavigationBar / NavigationRail
+        │   │       ├── studio/
+        │   │       │   └── StudioTabContent.kt      # Standalone Video -> Motion Photo UI (1-pane / 2-pane)
+        │   │       ├── recent/
+        │   │       │   └── RecentTabContent.kt      # Recent history grid with thumbnails & one-tap share
         │   │       ├── components/
-        │   │       │   ├── ScanTabContent.kt    # Receive / Send / Manual URL UI
-        │   │       │   └── HostTabContent.kt    # On-device QR Share / Receive UI
-        │   │       └── theme/Theme.kt           # Material 3 Light/Dark + Dynamic Color
+        │   │       │   ├── ScanTabContent.kt        # Receive / Send / Manual URL UI
+        │   │       │   └── HostTabContent.kt        # On-device QR Share / Receive UI
+        │   │       └── theme/Theme.kt               # Material 3 Light/Dark + Dynamic Color
         │   └── res/
-        │       ├── values/strings.xml           # English strings
-        │       ├── values-zh-rCN/strings.xml    # Simplified Chinese strings
+        │       ├── values/strings.xml               # English strings
+        │       ├── values-zh-rCN/strings.xml        # Simplified Chinese strings
         │       ├── values/themes.xml
-        │       ├── drawable/ic_launcher_*.xml   # Adaptive vector icon
+        │       ├── drawable/ic_launcher_*.xml       # Adaptive vector icon
         │       └── mipmap-anydpi-v26/ic_launcher*.xml
         └── test/kotlin/com/livephotostudio/bridge/
             ├── codec/MotionPhotoCodecTest.kt
+            ├── domain/StudioTrimPlanTest.kt
             ├── domain/TransferProtocolTest.kt
             └── network/LocalHttpServerTest.kt
 ```
@@ -84,5 +103,5 @@ gradle assembleRelease
 ## Installing from GitHub Releases
 
 1. Download `LivePhoto-Bridge-android.apk` from the latest GitHub Release.
-2. Open the APK on your Android phone and allow installing from your browser/file manager.
-3. Connect both devices to the same Wi-Fi network (or Personal Hotspot) and scan!
+2. Open the APK on your Android phone or tablet and allow installing from your browser/file manager (`applicationId = "com.livephotostudio.bridge"` upgrades smoothly over v0.5.x).
+3. Create Motion Photos directly in **Studio**, or connect to the same Wi-Fi / Hotspot to transfer with iPhone or PC!

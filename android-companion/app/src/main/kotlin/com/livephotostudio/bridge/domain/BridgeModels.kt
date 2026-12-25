@@ -3,9 +3,15 @@ package com.livephotostudio.bridge.domain
 import com.livephotostudio.bridge.codec.MotionPhotoInfo
 
 /**
- * Pure Kotlin domain models for LivePhoto Bridge (zero Android framework dependencies).
+ * Pure Kotlin domain models for LivePhoto Studio Android (zero Android framework dependencies).
  */
 enum class BridgeTab {
+    STUDIO,
+    TRANSFER,
+    RECENT,
+}
+
+enum class TransferSubTab {
     SCAN,
     HOST,
 }

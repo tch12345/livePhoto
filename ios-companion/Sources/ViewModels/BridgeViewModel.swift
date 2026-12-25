@@ -26,6 +26,11 @@ final class BridgeViewModel: ObservableObject {
     @Published var activeSession: ActiveDirectSession?
     @Published var copiedLinkToast = false
 
+    // MARK: - Cross-Tab Callbacks
+
+    var onDeepLinkRequested: (() -> Void)?
+    var onImportedLivePhoto: ((String, RecentItemKind, Data?, Double) -> Void)?
+
     // MARK: - Dependencies & Session Handles
 
     private let exporter: any LivePhotoExporting
@@ -156,6 +161,98 @@ final class BridgeViewModel: ObservableObject {
         }
     }
 
+    /// Serves an already-created local Live Photo pair (from Studio or Recent) directly to Android
+    /// as a standard Samsung SEFT + Google XMP Motion Photo (`MVIMG_*.jpg`) over local Wi-Fi QR.
+    func serveLocalLivePhotoToAndroid(photoURL: URL, movURL: URL, title: String) async {
+        guard !isBusy else { return }
+        stopDirectServer()
+        activeTab = .directAndroid
+
+        let endpoints = networkDiscovery.availableIPv4Endpoints()
+        guard !endpoints.isEmpty else {
+            setError(CompanionError.noLocalNetwork.localizedDescription)
+            return
+        }
+
+        guard FileManager.default.fileExists(atPath: photoURL.path),
+              FileManager.default.fileExists(atPath: movURL.path) else {
+            setError("找不到本地实况文件缓存，请从系统相册重新选择发送。\nCached Live Photo files not found; pick from Photos instead.")
+            return
+        }
+
+        isBusy = true
+        isSuccess = false
+        isError = false
+        status = "正在将「\(title)」封装为安卓动态照片（MVIMG_.jpg）…\nPackaging \(title) for Android..."
+        defer { isBusy = false }
+
+        do {
+            let workDir = FileManager.default.temporaryDirectory
+                .appendingPathComponent("lp-android-studio-\(UUID().uuidString)", isDirectory: true)
+            try FileManager.default.createDirectory(at: workDir, withIntermediateDirectories: true)
+            var committedWorkDir = false
+            defer {
+                if !committedWorkDir {
+                    try? FileManager.default.removeItem(at: workDir)
+                }
+            }
+
+            let built = try await exporter.convertLivePhotoToAndroidMotionPhoto(
+                photoURL: photoURL,
+                movURL: movURL,
+                outputDir: workDir
+            )
+
+            let token = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+            let config = LocalServerConfig(
+                mode: .serveToAndroid,
+                token: token,
+                androidFileURL: built.outputURL,
+                androidFilename: built.filename,
+                previewJPEGData: built.previewJPEGData,
+                onAndroidDownload: { [weak self] in
+                    Task { @MainActor [weak self] in
+                        guard let self, var session = self.activeSession, session.kind == .serveToAndroid else { return }
+                        session.transferCount += 1
+                        session.lastEventText = "安卓已开始下载动态照片（第 \(session.transferCount) 次）！\nAndroid download started (#\(session.transferCount))."
+                        self.activeSession = session
+                        self.isSuccess = true
+                        self.isError = false
+                        self.status = session.lastEventText
+                    }
+                },
+                onAndroidUpload: { _, _ in (false, "Unsupported") }
+            )
+
+            let server = serverFactory(config)
+            let port = try await server.start()
+
+            self.httpServer = server
+            self.sessionTempDir = workDir
+            committedWorkDir = true
+            self.previewImage = UIImage(data: built.previewJPEGData)
+            UIApplication.shared.isIdleTimerDisabled = true
+
+            let sizeMB = String(format: "%.1f MB", Double(built.fileSizeBytes) / (1024.0 * 1024.0))
+            let readyMsg = "「\(title)」已封装为安卓动态照片（\(sizeMB)）！请用安卓扫码一键保存。\nReady for Android (\(sizeMB)). Scan QR to save."
+            self.activeSession = ActiveDirectSession(
+                kind: .serveToAndroid,
+                port: port,
+                token: token,
+                endpoints: endpoints,
+                selectedEndpointIndex: 0,
+                filename: built.filename,
+                transferCount: 0,
+                lastEventText: "等待安卓扫码下载… / Waiting for Android download..."
+            )
+            self.isSuccess = true
+            self.isError = false
+            self.status = readyMsg
+        } catch {
+            setError(error.localizedDescription)
+        }
+    }
+
     // MARK: - Mode 2: Direct Android Motion Photo -> iPhone Live Photo
 
     func startReceiveFromAndroidServer() async {
@@ -219,6 +316,7 @@ final class BridgeViewModel: ObservableObject {
                                 session.lastEventText = "已成功保存第 \(session.transferCount) 张实况照片！/ Saved #\(session.transferCount) Live Photo!"
                                 self.activeSession = session
                             }
+                            self.onImportedLivePhoto?(imported.title, .fromAndroid, imported.previewJPEGData, imported.durationSec)
                         }
                         return (true, "已保存为原生 iPhone 实况照片！/ Saved as real iPhone Live Photo!")
                     } catch {
@@ -297,6 +395,7 @@ final class BridgeViewModel: ObservableObject {
 
     func handleIncomingURL(_ url: URL) {
         activeTab = .pcBridge
+        onDeepLinkRequested?()
         if url.scheme == "livephotostudio",
            let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
            let manifest = components.queryItems?.first(where: { $0.name == "manifest" })?.value {
@@ -421,6 +520,7 @@ final class BridgeViewModel: ObservableObject {
             isSuccess = true
             isError = false
             status = "已成功存入相册：「\(result.title)」\n现在可以直接在相册或锁屏设为动态壁纸！\nSaved as a real Live Photo in Photos."
+            onImportedLivePhoto?(result.title, .fromPC, result.previewJPEGData, 0)
         } catch let error as CompanionError {
             setError(error.localizedDescription)
         } catch {

@@ -1,23 +1,28 @@
 import Foundation
 import SwiftUI
 
-/// Entry point for the iOS/iPadOS 16+ LivePhoto Receiver companion app.
+/// Entry point for LivePhoto Studio for iPhone & iPad (iOS/iPadOS 16+).
 ///
-/// Supports four zero-dependency transfer modes:
-/// 1. Direct iPhone Live Photo -> Android Motion Photo (no PC, no Android app)
-/// 2. Direct Android Motion Photo -> iPhone Live Photo (no PC, no Android app)
-/// 3. PC -> iPhone Live Photo (scan LivePhoto Studio QR or `livephotostudio://` deep link)
-/// 4. iPhone -> PC unmodified Live Photo pair (scan PC Upload QR)
+/// Combines:
+/// 1. Standalone on-device Video -> Lock Screen Live Photo Studio (zero PC needed)
+/// 2. 4-mode Cross-Platform Transfer Hub (Direct iPhone/iPad <-> Android & PC Two-Way Bridge)
+/// 3. Persistent Recent Creations & Imports Library with instant Send-to-Android handoff
 @main
 struct LivePhotoReceiverApp: App {
-    @StateObject private var viewModel = BridgeViewModel()
+    @StateObject private var studioViewModel = StudioViewModel()
+    @StateObject private var bridgeViewModel = BridgeViewModel()
+    @StateObject private var recentStore = RecentStore()
 
     var body: some Scene {
         WindowGroup {
-            ContentView(viewModel: viewModel)
-                .onOpenURL { url in
-                    viewModel.handleIncomingURL(url)
-                }
+            RootShellView(
+                studioViewModel: studioViewModel,
+                bridgeViewModel: bridgeViewModel,
+                recentStore: recentStore
+            )
+            .onOpenURL { url in
+                bridgeViewModel.handleIncomingURL(url)
+            }
         }
     }
 }
