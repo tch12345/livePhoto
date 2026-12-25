@@ -187,6 +187,8 @@
         return '/Users/demo/Movies/Kyoto_Evening_4K60_HDR.mov';
       case 'pick_live_photo_file':
         return '/Users/demo/Pictures/IMG_4821.HEIC';
+      case 'pick_android_motion_photo':
+        return '/Users/demo/Pictures/MVIMG_20260401_182000.jpg';
       case 'probe_video': {
         const path = args.path || '/Users/demo/Movies/Kyoto_Evening_4K60_HDR.mov';
         const fileName = path.split('/').pop() || 'Demo_Video.mov';
@@ -300,6 +302,7 @@
         return {
           active: true,
           url: 'http://192.168.1.24:54322/uploadtoken/',
+          done: false,
           files: [],
         };
       case 'copy_to_icloud_photos':
@@ -307,10 +310,57 @@
           dest_dir: state.platform?.icloud_photos_dir || 'C:\\Users\\demo\\Pictures\\iCloud Photos\\Photos',
         };
       case 'push_to_android':
+      case 'push_android_file':
         return { device_path: '/sdcard/DCIM/Camera/MVIMG_Demo.jpg', file_size_bytes: 1_850_000 };
+      case 'start_android_file_transfer':
+        return {
+          url: 'http://192.168.1.24:54321/demoandroid/',
+          manifest_url: 'http://192.168.1.24:54321/demoandroid/manifest.json',
+          host: '192.168.1.24',
+          port: 54321,
+          expires_in_sec: 600,
+        };
       case 'export_android_motion_photo':
       case 'convert_live_photo_to_android':
         return { output_path: '/Users/demo/Pictures/LivePhoto Studio/MVIMG_Demo.jpg', file_size_bytes: 1_850_000 };
+      case 'convert_android_motion_photo_to_ios': {
+        const assetId = crypto.randomUUID ? crypto.randomUUID().toUpperCase() : 'DEMO-AND2IOS-0001';
+        const result = {
+          asset_id: assetId,
+          image_path: `/tmp/LivePhoto_${assetId.slice(0, 8)}.heic`,
+          video_path: `/tmp/LivePhoto_${assetId.slice(0, 8)}.mov`,
+          pvt_path: `/tmp/LivePhoto_${assetId.slice(0, 8)}.pvt`,
+          mode: 'passthrough',
+          duration_sec: 2.2,
+          keyframe_offset_sec: 1.1,
+          width: 1080,
+          height: 1440,
+          fps: 30,
+          frame_count: 66,
+          dropped_frames: 0,
+        };
+        const record = {
+          id: `rec-${Date.now()}`,
+          asset_id: assetId,
+          created_at: new Date().toISOString().slice(0, 16).replace('T', ' '),
+          source_name: (args.inputPath || 'MVIMG_Demo.jpg').split(/[\\/]/).pop(),
+          source_path: result.video_path,
+          image_path: result.image_path,
+          video_path: result.video_path,
+          pvt_path: result.pvt_path,
+          mode: result.mode,
+          duration_sec: result.duration_sec,
+          width: result.width,
+          height: result.height,
+          fps: result.fps,
+          wallpaper_ready: true,
+          imported_to_photos: false,
+          files_missing: false,
+          source_missing: false,
+        };
+        mockStore.history.unshift(record);
+        return { result, history_record: record };
+      }
       case 'reveal_in_finder':
         return {
           success: true,
@@ -391,6 +441,7 @@
     autoAdjustSnapshot: null,
     autoAdjustChanges: [],
     transferMode: null,
+    transferAndroidPath: null,
     transferInfo: null,
     transferDownloads: 0,
     uploadFilesCount: 0,
@@ -431,6 +482,7 @@
     btnEmptyOpen: $('btn-empty-open'),
     btnEmptyUploadPhone: $('btn-empty-upload-phone'),
     btnEmptyIosToAndroid: $('btn-empty-ios-to-android'),
+    btnEmptyAndroidToIos: $('btn-empty-android-to-ios'),
     studioWorkspace: $('studio-workspace'),
 
     stageTimecode: $('stage-timecode'),
@@ -554,6 +606,9 @@
     transferUrl: $('transfer-url'),
     btnCopyTransferUrl: $('btn-copy-transfer-url'),
     transferStatus: $('transfer-status'),
+    transferAndroidActions: $('transfer-android-actions'),
+    btnTransferPushAndroid: $('btn-transfer-push-android'),
+    btnTransferReveal: $('btn-transfer-reveal'),
     transferTips: $('transfer-tips'),
     btnCloseShortcuts: $('btn-close-shortcuts'),
     toastContainer: $('toast-container'),
@@ -1620,14 +1675,18 @@
 
   function renderTransferModal() {
     const isUpload = state.transferMode === 'upload';
+    const isAndroid = state.transferMode === 'android';
     if (dom.transferTitle) {
-      dom.transferTitle.textContent = t(isUpload ? 'upload.title' : 'transfer.title');
+      dom.transferTitle.textContent = t(isUpload ? 'upload.title' : isAndroid ? 'transfer.androidTitle' : 'transfer.title');
     }
     if (dom.transferSubtitle) {
-      dom.transferSubtitle.textContent = t(isUpload ? 'upload.subtitle' : 'transfer.subtitle');
+      dom.transferSubtitle.textContent = t(isUpload ? 'upload.subtitle' : isAndroid ? 'transfer.androidSubtitle' : 'transfer.subtitle');
     }
     if (dom.transferTips) {
-      dom.transferTips.textContent = t(isUpload ? 'upload.tips' : 'transfer.tips');
+      dom.transferTips.textContent = t(isUpload ? 'upload.tips' : isAndroid ? 'transfer.androidTips' : 'transfer.tips');
+    }
+    if (dom.transferAndroidActions) {
+      dom.transferAndroidActions.hidden = !isAndroid;
     }
     renderTransferStatus();
   }
@@ -1639,15 +1698,46 @@
     }
     const prevMode = state.transferMode;
     state.transferMode = null;
+    state.transferAndroidPath = null;
     state.transferInfo = null;
     state.transferHandledUpload = false;
     try {
       if (prevMode === 'upload') {
         await invokeCommand('stop_phone_upload');
-      } else if (prevMode === 'send') {
+      } else if (prevMode === 'send' || prevMode === 'android') {
         await invokeCommand('stop_phone_transfer');
       }
     } catch (_) {}
+  }
+
+  async function openAndroidFileTransfer(motionJpgPath, title) {
+    try {
+      await stopActiveTransferServer();
+      const info = await invokeCommand('start_android_file_transfer', {
+        motionJpgPath,
+        title: title || null,
+      });
+      state.transferMode = 'android';
+      state.transferAndroidPath = motionJpgPath;
+      state.transferInfo = info;
+      state.transferDownloads = 0;
+      dom.transferUrl.textContent = info.url;
+      dom.transferQr.innerHTML = globalThis.QrCode ? globalThis.QrCode.toSvg(info.url) : '';
+      renderTransferModal();
+      dom.transferModal.hidden = false;
+      state.transferPollTimer = setInterval(async () => {
+        if (dom.transferModal.hidden || state.transferMode !== 'android') return;
+        try {
+          const status = await invokeCommand('get_phone_transfer_status');
+          if (status) {
+            state.transferDownloads = Number(status.downloads) || 0;
+            renderTransferStatus();
+          }
+        } catch (_) {}
+      }, 1500);
+    } catch (err) {
+      showToast(t('error.transfer', { error: describeError(err) }), 'error');
+    }
   }
 
   async function openPhoneTransfer(imagePath, videoPath, pvtPath, title, keyframeOffsetSec) {
@@ -1698,21 +1788,47 @@
         if (dom.transferModal.hidden || state.transferMode !== 'upload' || state.transferHandledUpload) return;
         try {
           const status = await invokeCommand('get_phone_upload_status');
-          if (!status || !Array.isArray(status.files)) return;
+          if (!status || !Array.isArray(status.files) || status.files.length === 0) return;
           state.uploadFilesCount = status.files.length;
           renderTransferStatus();
           const video = status.files.find((f) => f.kind === 'video');
-          if (!video || !video.path) return;
           const image = status.files.find((f) => f.kind === 'image');
+          if (!status.done && !(video && image)) return;
+          if (!video && image && image.path) {
+            // Single image uploaded (e.g. Android Motion Photo MVIMG_*.jpg) -> convert to iPhone Live Photo!
+            state.transferHandledUpload = true;
+            try {
+              const converted = await invokeCommand('convert_android_motion_photo_to_ios', { inputPath: image.path });
+              if (converted?.history_record) {
+                state.history = [converted.history_record, ...state.history.filter((x) => x.id !== converted.history_record.id)];
+                renderHistory();
+              }
+              showToast(t('upload.toastAndroidMotionConverted'), 'success');
+              const res = converted.result;
+              await openPhoneTransfer(res.image_path, res.video_path, res.pvt_path, image.name, res.keyframe_offset_sec);
+              return;
+            } catch (err) {
+              showToast(t('error.androidToIos', { error: describeError(err) }), 'error');
+              await closePhoneTransfer();
+              return;
+            }
+          }
+          if (!video || !video.path) return;
           state.transferHandledUpload = true;
+          if (image && image.path) {
+            try {
+              const converted = await invokeCommand('convert_live_photo_to_android', { inputPath: image.path });
+              showToast(t('upload.toastPairConverted'), 'success');
+              await openAndroidFileTransfer(converted.output_path, image.name || video.name);
+              return;
+            } catch (_) {
+              // Fall back to loading the video in Studio if pairing fails.
+            }
+          }
           await closePhoneTransfer();
           switchView('studio');
           await loadVideoPath(video.path);
-          if (image) {
-            showToast(t('upload.toastPairReceived', { name: video.name || '' }), 'success');
-          } else {
-            showToast(t('upload.toastVideoReceived', { name: video.name || '' }), 'success');
-          }
+          showToast(t('upload.toastVideoReceived', { name: video.name || '' }), 'success');
         } catch (_) {}
       }, 1200);
     } catch (err) {
@@ -1761,9 +1877,31 @@
       if (!selected) return;
       const res = await invokeCommand('convert_live_photo_to_android', { inputPath: selected });
       showToast(t('toast.androidExported', { path: res.output_path }), 'success');
-      await runRevealInFinder(res.output_path);
+      const fileName = res.output_path.split(/[\\/]/).pop() || 'Android Motion Photo';
+      await openAndroidFileTransfer(res.output_path, fileName);
     } catch (err) {
       showToast(t('error.exportAndroid', { error: describeError(err) }), 'error');
+    }
+  }
+
+  async function convertAndroidMotionPhotoToIosDialog() {
+    try {
+      const selected = await invokeCommand('pick_android_motion_photo', {
+        title: t('android.toIosPickerTitle'),
+        filterName: t('android.toIosPickerFilter'),
+      });
+      if (!selected) return;
+      const converted = await invokeCommand('convert_android_motion_photo_to_ios', { inputPath: selected });
+      if (converted?.history_record) {
+        state.history = [converted.history_record, ...state.history.filter((x) => x.id !== converted.history_record.id)];
+        renderHistory();
+      }
+      const res = converted.result;
+      const fileName = selected.split(/[\\/]/).pop() || 'LivePhoto';
+      showToast(t('toast.androidToIosDone', { name: fileName }), 'success');
+      await openPhoneTransfer(res.image_path, res.video_path, res.pvt_path, fileName, res.keyframe_offset_sec);
+    } catch (err) {
+      showToast(t('error.androidToIos', { error: describeError(err) }), 'error');
     }
   }
 
@@ -2330,6 +2468,10 @@
       e.stopPropagation();
       convertIosLivePhotoToAndroidDialog();
     });
+    dom.btnEmptyAndroidToIos.addEventListener('click', (e) => {
+      e.stopPropagation();
+      convertAndroidMotionPhotoToIosDialog();
+    });
     dom.studioDropzone.addEventListener('click', openVideoDialog);
     dom.studioDropzone.addEventListener('keydown', (e) => {
       if (e.key === 'Enter' || e.key === ' ') {
@@ -2402,6 +2544,18 @@
         await navigator.clipboard.writeText(state.transferInfo.url);
         showToast(t('transfer.copied'), 'success');
       } catch (_) {}
+    });
+    dom.btnTransferPushAndroid.addEventListener('click', async () => {
+      if (!state.transferAndroidPath) return;
+      try {
+        const res = await invokeCommand('push_android_file', { motionJpgPath: state.transferAndroidPath });
+        showToast(t('toast.androidPushed', { path: res.device_path }), 'success');
+      } catch (err) {
+        showToast(t('error.pushAndroid', { error: describeError(err) }), 'error');
+      }
+    });
+    dom.btnTransferReveal.addEventListener('click', () => {
+      if (state.transferAndroidPath) runRevealInFinder(state.transferAndroidPath);
     });
 
     dom.btnImportPhotos.addEventListener('click', () => {

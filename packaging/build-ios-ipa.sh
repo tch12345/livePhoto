@@ -24,7 +24,13 @@ xcrun --sdk iphoneos swiftc \
   -framework SwiftUI \
   -framework UIKit \
   -framework AVFoundation \
+  -framework CoreImage \
+  -framework CoreMedia \
+  -framework ImageIO \
+  -framework UniformTypeIdentifiers \
+  -framework Network \
   -framework Photos \
+  -framework PhotosUI \
   "$REPO_ROOT/ios-companion/LivePhotoReceiverApp.swift" \
   -o "$APP_BUNDLE/LivePhotoReceiver"
 chmod +x "$APP_BUNDLE/LivePhotoReceiver"

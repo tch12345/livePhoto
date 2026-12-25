@@ -2584,6 +2584,19 @@ button {
   width: 100%;
 }
 
+.transfer-android-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+}
+
+.transfer-android-actions .btn {
+  flex: 1 1 auto;
+  min-width: 140px;
+}
+
 /* Reduced motion */
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {

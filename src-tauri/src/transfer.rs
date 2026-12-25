@@ -69,6 +69,7 @@ pub struct UploadedFileItem {
 pub struct PhoneUploadStatus {
     pub active: bool,
     pub url: String,
+    pub done: bool,
     pub files: Vec<UploadedFileItem>,
 }
 
@@ -96,6 +97,8 @@ struct SharedPayload {
     pvt_path: PathBuf,
     keyframe_offset_sec: f64,
     base_url: String,
+    /// When set, serves this pre-built Android Motion Photo directly at `/android.jpg`.
+    android_only_path: Option<PathBuf>,
 }
 
 /// Active local-network HTTP server serving a single exported Live Photo to a phone.
@@ -124,6 +127,119 @@ impl Drop for TransferSession {
     fn drop(&mut self) {
         self.stop();
     }
+}
+
+/// Starts a temporary LAN HTTP server serving a pre-built Android Motion Photo (`MVIMG_*.jpg`).
+pub fn start_android_file_transfer(
+    motion_jpg_path: &str,
+    title: Option<String>,
+) -> Result<(TransferSession, PhoneTransferInfo), CommandError> {
+    let host = detect_lan_ipv4()
+        .ok_or_else(|| CommandError::new("transfer_no_network", "No local Wi-Fi/LAN IPv4 address"))?;
+    start_android_file_transfer_on_host(&host, motion_jpg_path, title)
+}
+
+fn start_android_file_transfer_on_host(
+    host: &str,
+    motion_jpg_path: &str,
+    title: Option<String>,
+) -> Result<(TransferSession, PhoneTransferInfo), CommandError> {
+    let file_path = PathBuf::from(motion_jpg_path);
+    if !file_path.is_file() {
+        return Err(CommandError::new("file_missing", motion_jpg_path));
+    }
+    let bind_addr = if host == "127.0.0.1" { "127.0.0.1:0" } else { "0.0.0.0:0" };
+    let listener = TcpListener::bind(bind_addr)
+        .map_err(|e| CommandError::new("transfer_failed", e.to_string()))?;
+    listener
+        .set_nonblocking(true)
+        .map_err(|e| CommandError::new("transfer_failed", e.to_string()))?;
+    let port = listener
+        .local_addr()
+        .map_err(|e| CommandError::new("transfer_failed", e.to_string()))?
+        .port();
+
+    let token = Uuid::new_v4().simple().to_string();
+    let filename = file_name_or(&file_path, "MVIMG_LivePhoto.jpg");
+    let stem = file_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("LivePhoto")
+        .to_string();
+    let display_title = title.filter(|t| !t.trim().is_empty()).unwrap_or_else(|| stem.clone());
+
+    let base_url = format!("http://{host}:{port}/{token}");
+    let url = format!("{base_url}/");
+    let manifest_url = format!("{base_url}/manifest.json");
+
+    let payload = Arc::new(SharedPayload {
+        token,
+        title: display_title,
+        stem,
+        photo_filename: filename.clone(),
+        video_filename: String::new(),
+        photo_mime: "image/jpeg",
+        photo_path: file_path.clone(),
+        video_path: PathBuf::new(),
+        pvt_path: PathBuf::new(),
+        keyframe_offset_sec: -1.0,
+        base_url,
+        android_only_path: Some(file_path),
+    });
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let active = Arc::new(AtomicBool::new(true));
+    let downloads = Arc::new(AtomicUsize::new(0));
+    let in_flight = Arc::new(AtomicUsize::new(0));
+
+    let stop_bg = Arc::clone(&stop);
+    let active_bg = Arc::clone(&active);
+    let downloads_bg = Arc::clone(&downloads);
+
+    thread::spawn(move || {
+        let started = Instant::now();
+        while !stop_bg.load(Ordering::Relaxed)
+            && started.elapsed() < Duration::from_secs(SESSION_TTL_SECS)
+        {
+            match listener.accept() {
+                Ok((stream, _)) => {
+                    if in_flight.load(Ordering::Relaxed) >= MAX_CONCURRENT_REQUESTS {
+                        drop(stream);
+                        continue;
+                    }
+                    let payload = Arc::clone(&payload);
+                    let downloads = Arc::clone(&downloads_bg);
+                    let in_flight = Arc::clone(&in_flight);
+                    in_flight.fetch_add(1, Ordering::Relaxed);
+                    thread::spawn(move || {
+                        let _ = handle_connection(stream, &payload, &downloads);
+                        in_flight.fetch_sub(1, Ordering::Relaxed);
+                    });
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(80));
+                }
+                Err(_) => break,
+            }
+        }
+        active_bg.store(false, Ordering::Relaxed);
+    });
+
+    let info = PhoneTransferInfo {
+        url: url.clone(),
+        manifest_url,
+        host: host.to_string(),
+        port,
+        expires_in_sec: SESSION_TTL_SECS,
+    };
+    let session = TransferSession {
+        stop,
+        active,
+        downloads,
+        url,
+    };
+    Ok((session, info))
 }
 
 /// Starts a temporary LAN HTTP server on a random port serving only the given Live Photo files.
@@ -201,6 +317,7 @@ fn start_transfer_on_host(
         pvt_path: bundle_path,
         keyframe_offset_sec,
         base_url,
+        android_only_path: None,
     });
 
     let stop = Arc::new(AtomicBool::new(false));
@@ -321,7 +438,11 @@ fn handle_connection(
             stream.flush()
         }
         "/" => {
-            let html = render_mobile_page(payload);
+            let html = if payload.android_only_path.is_some() {
+                render_android_mobile_page(payload)
+            } else {
+                render_mobile_page(payload)
+            };
             write_response(&mut stream, "200 OK", "text/html; charset=utf-8", None, html.as_bytes(), head_only)
         }
         "/manifest.json" => {
@@ -365,6 +486,16 @@ fn handle_connection(
         "/android.jpg" => {
             if !head_only {
                 downloads.fetch_add(1, Ordering::Relaxed);
+            }
+            if let Some(ref prebuilt) = payload.android_only_path {
+                let bytes = fs::read(prebuilt)?;
+                let name = if payload.photo_filename.starts_with("MVIMG_") {
+                    payload.photo_filename.clone()
+                } else {
+                    format!("MVIMG_{}.jpg", payload.stem)
+                };
+                let disposition = attachment_header(&name);
+                return write_response(&mut stream, "200 OK", "image/jpeg", Some(&disposition), &bytes, head_only);
             }
             match build_android_motion_photo_bytes(
                 &payload.photo_path,
@@ -641,10 +772,51 @@ fn render_mobile_page(payload: &SharedPayload) -> String {
     )
 }
 
+fn render_android_mobile_page(payload: &SharedPayload) -> String {
+    let title = escape_html(&payload.title);
+    format!(
+        r#"<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>{title} — Android Motion Photo</title>
+<style>
+  :root {{ color-scheme: light dark; --bg:#f3f5f9; --card:#fff; --text:#0f172a; --muted:#526071; --border:rgba(15,23,42,.08); --green:#28b446; }}
+  @media (prefers-color-scheme: dark) {{
+    :root {{ --bg:#0c0e12; --card:#171b22; --text:#f5f7fa; --muted:#98a2b3; --border:rgba(255,255,255,.08); --green:#30d158; }}
+  }}
+  * {{ box-sizing:border-box; }}
+  body {{ margin:0; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; background:var(--bg); color:var(--text); padding:20px 16px 36px; }}
+  .card {{ max-width:440px; margin:0 auto; background:var(--card); border:1px solid var(--border); border-radius:22px; padding:22px 20px; }}
+  h1 {{ margin:0 0 4px; font-size:18px; word-break:break-word; }}
+  .sub {{ margin:0 0 16px; font-size:13px; color:var(--muted); }}
+  .preview {{ width:100%; max-height:360px; object-fit:contain; border-radius:14px; background:#090b0f; display:block; margin-bottom:16px; }}
+  .btn {{ display:block; width:100%; text-align:center; text-decoration:none; padding:14px 16px; border-radius:14px; font-weight:600; font-size:15px; background:var(--green); color:#05210c; }}
+  .note {{ margin:14px 0 0; font-size:12.5px; line-height:1.55; color:var(--muted); }}
+</style>
+</head>
+<body>
+  <main class="card">
+    <h1>{title}</h1>
+    <p class="sub">Android Motion Photo (GCamera XMP + MP4) · 安卓动态照片</p>
+    <img class="preview" src="photo?preview=1" alt="{title}">
+    <a class="btn" href="android.jpg">Save Android Motion Photo (.jpg) / 保存安卓动态照片</a>
+    <p class="note">
+      Tap the green button to save the Motion Photo directly to your Android phone. Open it in Gallery or Google Photos to play the motion.<br><br>
+      点上方绿色按钮直接保存至安卓手机，在系统相册或 Google Photos 中打开即可播放动态效果（无需安装任何 App）。
+    </p>
+  </main>
+</body>
+</html>"#
+    )
+}
+
 struct SharedUpload {
     token: String,
     dest_dir: PathBuf,
     files: Arc<Mutex<Vec<UploadedFileItem>>>,
+    done: Arc<AtomicBool>,
 }
 
 /// Active local-network HTTP server receiving videos or Live Photo halves from a phone.
@@ -652,6 +824,7 @@ pub struct UploadSession {
     stop: Arc<AtomicBool>,
     active: Arc<AtomicBool>,
     files: Arc<Mutex<Vec<UploadedFileItem>>>,
+    done: Arc<AtomicBool>,
     url: String,
 }
 
@@ -669,6 +842,7 @@ impl UploadSession {
         PhoneUploadStatus {
             active: self.active.load(Ordering::Relaxed),
             url: self.url.clone(),
+            done: self.done.load(Ordering::Relaxed),
             files,
         }
     }
@@ -707,10 +881,12 @@ fn start_upload_on_host(
     let token = Uuid::new_v4().simple().to_string();
     let url = format!("http://{host}:{port}/{token}/");
     let files = Arc::new(Mutex::new(Vec::new()));
+    let done = Arc::new(AtomicBool::new(false));
     let payload = Arc::new(SharedUpload {
         token,
         dest_dir: dest_dir.clone(),
         files: Arc::clone(&files),
+        done: Arc::clone(&done),
     });
 
     let stop = Arc::new(AtomicBool::new(false));
@@ -759,6 +935,7 @@ fn start_upload_on_host(
         stop,
         active,
         files,
+        done,
         url,
     };
     Ok((session, info))
@@ -942,7 +1119,18 @@ fn handle_upload_connection(
                 false,
             )
         }
-        ("" | "/" | "/upload", _) => write_response(
+        ("/done", "POST") => {
+            payload.done.store(true, Ordering::Relaxed);
+            write_response(
+                &mut stream,
+                "200 OK",
+                "application/json; charset=utf-8",
+                None,
+                br#"{"ok":true}"#,
+                false,
+            )
+        }
+        ("" | "/" | "/upload" | "/done", _) => write_response(
             &mut stream,
             "405 Method Not Allowed",
             "text/plain",
@@ -1286,6 +1474,9 @@ fn render_upload_page() -> &'static str {
         barFill.style.width = Math.round(((i + 1) / files.length) * 100) + '%';
       }
 
+      if (done > 0) {
+        try { await fetch('done', { method: 'POST' }); } catch (_) {}
+      }
       statusText.textContent = failed === 0
         ? `Uploaded ${done} file(s) ✓ / 已成功上传 ${done} 个文件`
         : `Uploaded ${done}, failed ${failed} / 成功 ${done}，失败 ${failed}`;
@@ -1605,6 +1796,76 @@ pub fn push_to_android_adb(
     Ok(AndroidPushResult {
         device_path: remote_path,
         file_size_bytes: motion_bytes.len(),
+    })
+}
+
+/// Pushes an already-built Android Motion Photo (`MVIMG_*.jpg`) directly to a USB-connected
+/// Android device via `adb push` into `/sdcard/DCIM/Camera/` and refreshes MediaStore.
+pub fn push_android_file_adb(motion_jpg_path: &str) -> Result<AndroidPushResult, CommandError> {
+    let local = Path::new(motion_jpg_path);
+    if !local.is_file() {
+        return Err(CommandError::new("file_missing", motion_jpg_path));
+    }
+    let file_size_bytes = fs::metadata(local).map(|m| m.len() as usize).unwrap_or(0);
+    let adb = find_adb();
+    let devices_out = hidden_command(&adb).arg("devices").output().map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            CommandError::new("adb_missing", "adb not found on PATH or C:\\adb\\adb.exe")
+        } else {
+            CommandError::new("transfer_failed", e.to_string())
+        }
+    })?;
+    if !devices_out.status.success() {
+        return Err(CommandError::new(
+            "transfer_failed",
+            String::from_utf8_lossy(&devices_out.stderr).trim(),
+        ));
+    }
+    let listing = String::from_utf8_lossy(&devices_out.stdout);
+    let has_device = listing
+        .lines()
+        .skip(1)
+        .any(|line| line.split_whitespace().nth(1) == Some("device"));
+    if !has_device {
+        return Err(CommandError::new(
+            "android_not_connected",
+            "No authorized Android device detected by adb",
+        ));
+    }
+
+    let raw_name = file_name_or(local, "MVIMG_LivePhoto.jpg");
+    let safe_name: String = raw_name
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') { c } else { '_' })
+        .collect();
+    let remote_path = format!("/sdcard/DCIM/Camera/{safe_name}");
+    let push_out = hidden_command(&adb)
+        .arg("push")
+        .arg(local)
+        .arg(&remote_path)
+        .output()
+        .map_err(|e| CommandError::new("transfer_failed", e.to_string()))?;
+    if !push_out.status.success() {
+        return Err(CommandError::new(
+            "transfer_failed",
+            String::from_utf8_lossy(&push_out.stderr).trim(),
+        ));
+    }
+    let _ = hidden_command(&adb)
+        .args([
+            "shell",
+            "am",
+            "broadcast",
+            "-a",
+            "android.intent.action.MEDIA_SCANNER_SCAN_FILE",
+            "-d",
+            &format!("file://{remote_path}"),
+        ])
+        .output();
+
+    Ok(AndroidPushResult {
+        device_path: remote_path,
+        file_size_bytes,
     })
 }
 
@@ -2104,6 +2365,7 @@ mod tests {
         // Verify exact bytes on disk and status list
         let status = session.status();
         assert!(status.active);
+        assert!(!status.done);
         assert_eq!(status.files.len(), 3);
         assert_eq!(status.files[0].name, "IMG_0001.MOV");
         assert_eq!(status.files[0].kind, "video");
@@ -2119,8 +2381,46 @@ mod tests {
         assert_eq!(fs::read(&status.files[2].path).unwrap(), video_bytes_2);
         assert!(Path::new(&status.files[2].path).starts_with(&dest));
 
+        // POST /{token}/done marks the upload batch as finished
+        let (head, _) = http_post(info.port, &format!("/{token}/done"), "", b"");
+        assert!(head.starts_with("HTTP/1.1 200 OK"), "{head}");
+        assert!(session.status().done);
+
         session.stop();
         let _ = fs::remove_dir_all(&dest);
+    }
+
+    #[test]
+    fn android_file_transfer_serves_prebuilt_motion_photo() {
+        let dir = std::env::temp_dir().join(format!("lp-and-file-{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let jpg_bytes = b"\xFF\xD8\xFF\xE0\x00\x06JFIF\xFF\xD9";
+        let mp4_bytes = b"\x00\x00\x00\x14ftypisom\x00\x00\x02\x00isom";
+        let motion = build_android_motion_photo(jpg_bytes, mp4_bytes, 1.25).unwrap();
+        let motion_path = dir.join("MVIMG_test.jpg");
+        fs::write(&motion_path, &motion).unwrap();
+
+        let (session, info) = start_android_file_transfer_on_host(
+            "127.0.0.1",
+            motion_path.to_str().unwrap(),
+            Some("My Live Photo".into()),
+        )
+        .unwrap();
+        let token = info.url.trim_end_matches('/').rsplit('/').next().unwrap();
+
+        let (head, body) = http_get(info.port, &format!("/{token}/"));
+        assert!(head.starts_with("HTTP/1.1 200 OK"), "{head}");
+        let html = String::from_utf8(body).unwrap();
+        assert!(html.contains("href=\"android.jpg\""));
+        assert!(html.contains("My Live Photo"));
+
+        let (head, body) = http_get(info.port, &format!("/{token}/android.jpg"));
+        assert!(head.starts_with("HTTP/1.1 200 OK"), "{head}");
+        assert_eq!(body, motion);
+        assert_eq!(session.status().downloads, 1);
+
+        session.stop();
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

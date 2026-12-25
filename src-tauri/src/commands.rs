@@ -3,9 +3,9 @@ use std::path::{Path, PathBuf};
 
 use livephoto_core::{
     evaluate_edited_readiness, evaluate_unedited_readiness, evaluate_wallpaper_readiness,
-    lock_screen_fps, lock_screen_size, AppPaths, AppSettings, CacheSummary, ConnectedDevice,
-    ClipEdit, ConversionRequest, ConversionResult, DeviceVideoItem, HistoryRecord, ImportOutcome,
-    PermissionStatus, PulledVideo, VideoMetadata, WallpaperReadiness,
+    extract_android_motion_photo, lock_screen_fps, lock_screen_size, AppPaths, AppSettings,
+    CacheSummary, ConnectedDevice, ClipEdit, ConversionRequest, ConversionResult, DeviceVideoItem,
+    HistoryRecord, ImportOutcome, PermissionStatus, PulledVideo, VideoMetadata, WallpaperReadiness,
 };
 use serde::Serialize;
 use tauri::{AppHandle, Manager, State};
@@ -55,6 +55,21 @@ pub async fn pick_live_photo_file(title: String, filter_name: String) -> Result<
     let handle = rfd::AsyncFileDialog::new()
         .set_title(title)
         .add_filter(filter_name, &["heic", "heif", "jpg", "jpeg", "mov", "pvt"])
+        .pick_file()
+        .await;
+
+    Ok(handle.map(|f| f.path().to_string_lossy().into_owned()))
+}
+
+/// Opens a native file picker for an Android Motion Photo (`MVIMG_*.jpg`, `PXL_*.MP.jpg`, etc.).
+#[tauri::command]
+pub async fn pick_android_motion_photo(
+    title: String,
+    filter_name: String,
+) -> Result<Option<String>, CommandError> {
+    let handle = rfd::AsyncFileDialog::new()
+        .set_title(title)
+        .add_filter(filter_name, &["jpg", "jpeg"])
         .pick_file()
         .await;
 
@@ -458,6 +473,35 @@ pub async fn push_to_android(
     .map_err(CommandError::internal)?
 }
 
+/// Starts a temporary LAN HTTP server serving a single already-built Android Motion Photo (.jpg).
+#[tauri::command]
+pub async fn start_android_file_transfer(
+    motion_jpg_path: String,
+    title: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<PhoneTransferInfo, CommandError> {
+    let transfer_slot = state.transfer.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let (session, info) = transfer::start_android_file_transfer(&motion_jpg_path, title)?;
+        let mut guard = transfer_slot.lock().map_err(CommandError::internal)?;
+        if let Some(prev) = guard.take() {
+            prev.stop();
+        }
+        *guard = Some(session);
+        Ok(info)
+    })
+    .await
+    .map_err(CommandError::internal)?
+}
+
+/// Pushes an already-built Android Motion Photo (.jpg) directly to a USB-connected Android device via adb.
+#[tauri::command]
+pub async fn push_android_file(motion_jpg_path: String) -> Result<AndroidPushResult, CommandError> {
+    tauri::async_runtime::spawn_blocking(move || transfer::push_android_file_adb(&motion_jpg_path))
+        .await
+        .map_err(CommandError::internal)?
+}
+
 /// Exports an Android Motion Photo (`MVIMG_*.jpg`) atomically into the user's export folder.
 #[tauri::command]
 pub async fn export_android_motion_photo(
@@ -522,6 +566,164 @@ pub async fn convert_live_photo_to_android(
         let res = transfer::export_android_motion_photo(&image_path, &video_path, -1.0, &export_dir, &staging);
         let _ = fs::remove_dir_all(&staging);
         res
+    })
+    .await
+    .map_err(CommandError::internal)?
+}
+
+/// Converts an Android Motion Photo (`.jpg` with embedded MP4) into a complete Apple Live Photo
+/// (`.heic`/`.jpg` + `.mov` + `.pvt` with full iOS Lock Screen metadata).
+#[tauri::command]
+pub async fn convert_android_motion_photo_to_ios(
+    input_path: String,
+    state: State<'_, AppState>,
+) -> Result<ConvertResponse, CommandError> {
+    let paths = state.paths.clone();
+    let history = state.history.clone();
+    let settings = state.settings.clone();
+    let cache_use = state.cache_use.clone();
+
+    tauri::async_runtime::spawn_blocking(move || {
+        let _using_cache = cache_use.read().map_err(CommandError::internal)?;
+        let output_dir = settings.lock().map_err(CommandError::internal)?.load()?.export_dir;
+        if let Some(dir) = output_dir.as_deref().filter(|dir| !Path::new(dir).is_dir()) {
+            return Err(CommandError::new("export_dir_missing", dir));
+        }
+
+        let src_path = Path::new(&input_path);
+        let raw_bytes = fs::read(src_path).map_err(|err| {
+            CommandError::new("android_motion_photo_invalid", format!("read failed: {err}"))
+        })?;
+        let extracted = extract_android_motion_photo(&raw_bytes)
+            .map_err(|err| CommandError::new("android_motion_photo_invalid", err.to_string()))?;
+
+        let source_name = src_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("MotionPhoto.jpg")
+            .to_string();
+        let stem = src_path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("MotionPhoto");
+
+        let staging_dir = paths.create_staging_dir().map_err(CommandError::from)?;
+        let extracted_dir = staging_dir.join("extracted");
+        if let Err(err) = fs::create_dir_all(&extracted_dir) {
+            let _ = fs::remove_dir_all(&staging_dir);
+            return Err(CommandError::internal(err));
+        }
+
+        let extracted_mp4 = extracted_dir.join(format!("{stem}.mp4"));
+        if let Err(err) = fs::write(&extracted_mp4, &extracted.video_bytes) {
+            let _ = fs::remove_dir_all(&staging_dir);
+            return Err(CommandError::internal(err));
+        }
+
+        let mp4_str = extracted_mp4.to_string_lossy().into_owned();
+        let meta = match platform::probe_video(&mp4_str) {
+            Ok(meta) => meta,
+            Err(err) => {
+                let _ = fs::remove_dir_all(&staging_dir);
+                return Err(CommandError::from(err));
+            }
+        };
+
+        let duration_sec = if meta.duration_sec > 3.0 {
+            3.0
+        } else {
+            meta.duration_sec.max(0.1)
+        };
+        let keyframe_sec = if extracted.presentation_timestamp_us >= 0 {
+            let pts_sec = extracted.presentation_timestamp_us as f64 / 1_000_000.0;
+            pts_sec.clamp(0.0, duration_sec)
+        } else {
+            (duration_sec * 0.5).clamp(0.0, duration_sec)
+        };
+        let can_passthrough =
+            lock_screen_size(meta.width, meta.height).is_none() && lock_screen_fps(meta.fps).is_none();
+
+        let request = ConversionRequest {
+            video_path: mp4_str,
+            start_sec: 0.0,
+            duration_sec,
+            keyframe_sec,
+            lossless_passthrough: can_passthrough,
+            output_dir: output_dir.clone(),
+            edit: None,
+        };
+
+        let mut result = match convert_into_staging(&request, &staging_dir) {
+            Ok(res) => res,
+            Err(err) => {
+                let _ = fs::remove_dir_all(&staging_dir);
+                return Err(err);
+            }
+        };
+
+        let base_export_dir = output_dir.as_deref().map(Path::new);
+        let export_dir = match paths.next_export_folder(base_export_dir, stem) {
+            Ok(dir) => dir,
+            Err(err) => {
+                let _ = fs::remove_dir_all(&staging_dir);
+                return Err(err.into());
+            }
+        };
+
+        let publish_outcome = (|| -> Result<(), CommandError> {
+            result.image_path = move_staged_artifact(&result.image_path, &export_dir)?;
+            result.video_path = move_staged_artifact(&result.video_path, &export_dir)?;
+            result.pvt_path = move_staged_artifact(&result.pvt_path, &export_dir)?;
+            Ok(())
+        })();
+
+        let _ = fs::remove_dir_all(&staging_dir);
+        if let Err(err) = publish_outcome {
+            let _ = fs::remove_dir_all(&export_dir);
+            return Err(err);
+        }
+
+        let output_meta = platform::probe_video(&result.video_path).ok();
+        let wallpaper_ready = output_meta
+            .as_ref()
+            .map(|m| {
+                evaluate_wallpaper_readiness(m, 0.0, result.duration_sec, result.keyframe_offset_sec)
+                    .ready
+            })
+            .unwrap_or(false);
+
+        let history_record = HistoryRecord {
+            id: Uuid::new_v4().to_string(),
+            asset_id: result.asset_id.clone(),
+            created_at: chrono::Local::now().format("%Y-%m-%d %H:%M").to_string(),
+            source_name,
+            source_path: result.video_path.clone(),
+            image_path: result.image_path.clone(),
+            video_path: result.video_path.clone(),
+            pvt_path: result.pvt_path.clone(),
+            mode: result.mode.clone(),
+            duration_sec: result.duration_sec,
+            width: result.width,
+            height: result.height,
+            fps: result.fps,
+            wallpaper_ready,
+            imported_to_photos: false,
+            files_missing: false,
+            source_missing: false,
+        };
+
+        {
+            let store = history.lock().map_err(CommandError::internal)?;
+            store
+                .append(history_record.clone())
+                .map_err(CommandError::from)?;
+        }
+
+        Ok(ConvertResponse {
+            result,
+            history_record,
+        })
     })
     .await
     .map_err(CommandError::internal)?

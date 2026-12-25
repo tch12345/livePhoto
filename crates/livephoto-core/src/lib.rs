@@ -5,7 +5,8 @@ pub mod wallpaper;
 
 pub use models::*;
 pub use motion_photo::{
-    build_android_motion_photo, verify_android_motion_photo, MotionPhotoError, MotionPhotoInfo,
+    build_android_motion_photo, extract_android_motion_photo, verify_android_motion_photo,
+    ExtractedMotionPhoto, MotionPhotoError, MotionPhotoInfo,
 };
 pub use storage::{AppPaths, HistoryStore, SettingsStore, StorageError};
 pub use wallpaper::{
