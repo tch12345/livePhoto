@@ -15,7 +15,7 @@ import com.livephotostudio.bridge.ui.theme.LivePhotoBridgeTheme
 
 /**
  * Entry point handling both normal launcher startup and incoming Android Share Sheet
- * (`Intent.ACTION_SEND` for `image/jpeg` and `video/*`).
+ * (`Intent.ACTION_SEND` for JPEG images and video files).
  */
 class MainActivity : ComponentActivity() {
 
