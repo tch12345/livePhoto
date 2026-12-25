@@ -825,7 +825,10 @@ mod tests {
         for passthrough in [true, false] {
             let result =
                 convert_video_to_live_photo(&video, &out("plain"), 0.5, 2.5, 2.4, passthrough).unwrap();
-            assert!((result.duration_sec - 2.5).abs() < 0.1, "{}s", result.duration_sec);
+            // Stream copy cuts on DTS, so B-frame reordering can leave a P-frame a few frames past 2.5s
+            // (matching the 0.25s tolerance in macos-bridge's blackbox test).
+            let tolerance = if passthrough { 0.25 } else { 0.1 };
+            assert!((result.duration_sec - 2.5).abs() < tolerance, "{}s", result.duration_sec);
             assert!((result.keyframe_offset_sec - 1.9).abs() < 0.04, "{}", result.keyframe_offset_sec);
             assert!(image_thumbnail(&result.image_path, 148).unwrap().starts_with("data:image/jpeg;base64,/9j/"));
         }
