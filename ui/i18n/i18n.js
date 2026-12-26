@@ -152,12 +152,12 @@
     });
     let summary = 'readiness.notReady';
     if (readiness.ready) {
-      summary = checks.every((c) => c.status === 'pass') ? 'readiness.perfect' : 'readiness.ready';
+      summary = checks.every((c) => c.id === 'aspect' || c.status === 'pass') ? 'readiness.perfect' : 'readiness.ready';
       // An adjusted clip is encoded, so it must not promise the original quality.
       if (summary === 'readiness.perfect' && checks.some((c) => c.id === 'edit')) summary = 'readiness.edited';
       if (summary === 'readiness.perfect' && checks.some((c) => c.id === 'resize')) summary = 'readiness.resized';
       if (summary === 'readiness.perfect' && checks.some((c) => c.id === 'autofix')) summary = 'readiness.autofixed';
-    } else if (checks.some((c) => c.id === 'size')) {
+    } else if (checks.some((c) => c.id === 'size' && c.status === 'fail')) {
       summary = 'readiness.tooLarge';
     } else if (checks.some((c) => c.id === 'keyframe' && c.status === 'fail')) {
       summary = 'readiness.coverOutside';

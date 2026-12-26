@@ -231,7 +231,9 @@
                   <div class="stage-overlay-right">
                     <div class="segmented-control" role="tablist" data-i18n-aria-label="preview.mode">
                       <button class="seg-btn active" id="btn-mode-original" type="button" role="tab" aria-selected="true" data-i18n="preview.original"></button>
-                      <button class="seg-btn" id="btn-mode-lockscreen" type="button" role="tab" aria-selected="false" data-i18n="preview.lockScreen"></button>
+                      <button class="seg-btn" id="btn-mode-lockscreen" type="button" role="tab" aria-selected="false" data-i18n="preview.phone"></button>
+                      <button class="seg-btn" id="btn-mode-ipad" type="button" role="tab" aria-selected="false" data-i18n="preview.tablet"></button>
+                      <button class="seg-btn" id="btn-mode-foldable" type="button" role="tab" aria-selected="false" data-i18n="preview.foldable"></button>
                     </div>
                     <button class="stage-icon-btn" id="btn-fullscreen-inspect" type="button" data-i18n-title="fullscreen.open" data-i18n-aria-label="fullscreen.open">
                       <svg width="14" height="14" viewBox="0 0 20 20" fill="none" aria-hidden="true">
@@ -248,6 +250,7 @@
                     <img id="preview-backdrop" class="preview-backdrop" alt="" hidden />
                     <img id="preview-image" class="preview-image" data-i18n-alt="preview.alt" draggable="false" />
                     <video id="preview-video" class="preview-video" muted playsinline preload="auto" hidden></video>
+                    <div class="collage-stage" id="collage-stage" hidden></div>
                     <div class="preview-loading" id="preview-loading" hidden>
                       <span class="spinner"></span>
                       <span data-i18n="preview.loading"></span>
@@ -280,70 +283,211 @@
                 </div>
               </div>
 
-              <!-- Interactive Timeline Bar -->
-              <div class="timeline-panel">
-                <div class="timeline-header">
-                  <div class="timeline-readouts">
-                    <div class="readout-item">
-                      <span class="readout-label" data-i18n="timeline.start"></span>
-                      <span class="readout-value mono" id="val-start-sec">0.00s</span>
-                    </div>
-                    <div class="readout-item">
-                      <span class="readout-label" data-i18n="timeline.liveDuration"></span>
-                      <span class="readout-value mono" id="val-duration-sec">2.40s</span>
-                      <span class="sweet-spot-tag" id="val-duration-tag" data-i18n="timeline.idealLength"></span>
-                    </div>
-                    <div class="readout-item">
-                      <span class="readout-label" data-i18n="timeline.coverFrame"></span>
-                      <span class="readout-value mono accent-gold" id="val-keyframe-sec">1.20s</span>
-                    </div>
+              <!-- Pro Bottom Editing Dock (Timeline / Lock Screen Framing & 3-Video Collage / 2D Settling Curve) -->
+              <div class="timeline-panel studio-bottom-dock" id="studio-bottom-dock">
+                <div class="dock-tabs-bar" role="tablist" data-i18n-aria-label="dock.aria">
+                  <div class="dock-tabs-group">
+                    <button class="dock-tab active" id="btn-dock-timeline" data-dock-tab="timeline" type="button" role="tab" aria-selected="true" data-i18n="dock.timeline"></button>
+                    <button class="dock-tab" id="btn-dock-framing" data-dock-tab="framing" type="button" role="tab" aria-selected="false">
+                      <span data-i18n="dock.framing"></span>
+                      <span class="dock-badge" id="dock-collage-badge" hidden>3</span>
+                    </button>
+                    <button class="dock-tab" id="btn-dock-curve" data-dock-tab="curve" type="button" role="tab" aria-selected="false" data-i18n="dock.curve"></button>
                   </div>
-
-                  <button class="btn-ghost btn-sm" id="btn-apply-recommended" type="button" hidden data-i18n="timeline.applyRecommended"></button>
-                </div>
-
-                <!-- Interactive Scrubber Track -->
-                <div class="timeline-track-wrap">
-                  <div class="timeline-track" id="timeline-track">
-                    <!-- Sweet spot visual hint inside active clip -->
-                    <div class="timeline-clip" id="timeline-clip" data-i18n-title="timeline.dragClip">
-                      <div class="clip-sweet-band" id="clip-sweet-band"></div>
-                      <div class="clip-handle clip-handle-left" id="handle-start" data-i18n-title="timeline.dragStart"></div>
-                      <div class="clip-handle clip-handle-right" id="handle-end" data-i18n-title="timeline.dragEnd"></div>
-                    </div>
-
-                    <!-- Keyframe Pin -->
-                    <div class="keyframe-pin" id="handle-keyframe" data-i18n-title="timeline.dragCover">
-                      <div class="keyframe-diamond"></div>
-                      <div class="keyframe-stem"></div>
-                    </div>
-                  </div>
-                  <div class="timeline-ruler">
-                    <span class="mono">0.0s</span>
-                    <span class="ruler-hint" data-i18n="timeline.hint"></span>
-                    <span class="mono" id="val-total-duration">0.0s</span>
+                  <div class="dock-tabs-actions">
+                    <button class="btn-ghost btn-sm" id="btn-adjust-reset" type="button" data-i18n="adjust.reset" hidden></button>
                   </div>
                 </div>
 
-                <!-- Fine Numeric Sliders / Steppers for precision -->
-                <div class="timeline-controls-row">
-                  <label class="fine-control">
-                    <span data-i18n="timeline.start"></span>
-                    <input type="range" id="range-start" min="0" max="10" step="0.05" value="0" />
-                  </label>
-                  <label class="fine-control">
-                    <span data-i18n="timeline.duration"></span>
-                    <input type="range" id="range-duration" min="1.0" max="3.0" step="0.05" value="2.4" />
-                  </label>
-                  <label class="fine-control">
-                    <span data-i18n="timeline.coverFrame"></span>
-                    <input type="range" id="range-keyframe" min="0" max="10" step="0.05" value="1.2" />
-                  </label>
+                <!-- Dock Pane 1: Timeline Scrubber -->
+                <div class="dock-pane active" id="dock-pane-timeline" data-dock-pane="timeline">
+                  <div class="timeline-header">
+                    <div class="timeline-readouts">
+                      <div class="readout-item">
+                        <span class="readout-label" data-i18n="timeline.start"></span>
+                        <span class="readout-value mono" id="val-start-sec">0.00s</span>
+                      </div>
+                      <div class="readout-item">
+                        <span class="readout-label" data-i18n="timeline.liveDuration"></span>
+                        <span class="readout-value mono" id="val-duration-sec">2.40s</span>
+                        <span class="sweet-spot-tag" id="val-duration-tag" data-i18n="timeline.idealLength"></span>
+                      </div>
+                      <div class="readout-item">
+                        <span class="readout-label" data-i18n="timeline.coverFrame"></span>
+                        <span class="readout-value mono accent-gold" id="val-keyframe-sec">1.20s</span>
+                      </div>
+                    </div>
+
+                    <button class="btn-ghost btn-sm" id="btn-apply-recommended" type="button" hidden data-i18n="timeline.applyRecommended"></button>
+                  </div>
+
+                  <!-- Interactive Scrubber Track -->
+                  <div class="timeline-track-wrap">
+                    <div class="timeline-track" id="timeline-track">
+                      <div class="timeline-clip" id="timeline-clip" data-i18n-title="timeline.dragClip">
+                        <div class="clip-sweet-band" id="clip-sweet-band"></div>
+                        <div class="clip-handle clip-handle-left" id="handle-start" data-i18n-title="timeline.dragStart"></div>
+                        <div class="clip-handle clip-handle-right" id="handle-end" data-i18n-title="timeline.dragEnd"></div>
+                      </div>
+
+                      <div class="keyframe-pin" id="handle-keyframe" data-i18n-title="timeline.dragCover">
+                        <div class="keyframe-diamond"></div>
+                        <div class="keyframe-stem"></div>
+                      </div>
+                    </div>
+                    <div class="timeline-ruler">
+                      <span class="mono">0.0s</span>
+                      <span class="ruler-hint" data-i18n="timeline.hint"></span>
+                      <span class="mono" id="val-total-duration">0.0s</span>
+                    </div>
+                  </div>
+
+                  <!-- Fine Numeric Sliders -->
+                  <div class="timeline-controls-row">
+                    <label class="fine-control">
+                      <span data-i18n="timeline.start"></span>
+                      <input type="range" id="range-start" min="0" max="10" step="0.05" value="0" />
+                    </label>
+                    <label class="fine-control">
+                      <span data-i18n="timeline.duration"></span>
+                      <input type="range" id="range-duration" min="1.0" max="3.0" step="0.05" value="2.4" />
+                    </label>
+                    <label class="fine-control">
+                      <span data-i18n="timeline.coverFrame"></span>
+                      <input type="range" id="range-keyframe" min="0" max="10" step="0.05" value="1.2" />
+                    </label>
+                  </div>
+                </div>
+
+                <!-- Dock Pane 2: Lock Screen Framing Styles & 3-Video Collage -->
+                <div class="dock-pane" id="dock-pane-framing" data-dock-pane="framing" hidden>
+                  <div class="dock-framing-top">
+                    <div class="framing-presets-row" role="group" data-i18n-aria-label="framing.title">
+                      <button class="framing-preset-btn" id="btn-frame-fullbleed" data-frame-preset="fullbleed" type="button">
+                        <span class="fp-title" data-i18n="framing.fullBleed"></span>
+                        <span class="fp-sub" data-i18n="framing.fullBleedSub"></span>
+                      </button>
+                      <button class="framing-preset-btn" id="btn-frame-vellum" data-frame-preset="vellum" type="button">
+                        <span class="fp-title" data-i18n="framing.vellum"></span>
+                        <span class="fp-sub" data-i18n="framing.vellumSub"></span>
+                      </button>
+                      <button class="framing-preset-btn" id="btn-frame-clocksafe" data-frame-preset="clocksafe" type="button">
+                        <span class="fp-title" data-i18n="framing.clockSafe"></span>
+                        <span class="fp-sub" data-i18n="framing.clockSafeSub"></span>
+                      </button>
+                      <button class="framing-preset-btn" id="btn-frame-cinema" data-frame-preset="cinema" type="button">
+                        <span class="fp-title" data-i18n="framing.cinema"></span>
+                        <span class="fp-sub" data-i18n="framing.cinemaSub"></span>
+                      </button>
+                      <button class="framing-preset-btn" id="btn-frame-hero" data-frame-preset="hero" type="button">
+                        <span class="fp-title" data-i18n="framing.hero"></span>
+                        <span class="fp-sub" data-i18n="framing.heroSub"></span>
+                      </button>
+                    </div>
+
+                    <div class="dock-framing-controls">
+                      <label class="adjust-row dock-zoom-row">
+                        <span class="adjust-label" data-i18n="adjust.size"></span>
+                        <input type="range" id="range-zoom" min="0" max="100" step="0.5" value="50" />
+                        <span class="adjust-value mono" id="val-zoom">100%</span>
+                      </label>
+                      <div class="adjust-buttons dock-fit-buttons">
+                        <button class="btn-secondary btn-sm" id="btn-adjust-fill" type="button" data-i18n="adjust.fill"></button>
+                        <button class="btn-secondary btn-sm" id="btn-adjust-fit" type="button" data-i18n="adjust.fit"></button>
+                      </div>
+                      <div class="adjust-row dock-bg-row" id="adjust-background-row">
+                        <span class="adjust-label" data-i18n="adjust.background"></span>
+                        <div class="segmented-control" role="group" data-i18n-aria-label="adjust.background">
+                          <button class="seg-btn active" id="btn-background-blur" type="button" aria-pressed="true" data-i18n="adjust.blur"></button>
+                          <button class="seg-btn" id="btn-background-black" type="button" aria-pressed="false" data-i18n="adjust.black"></button>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  <!-- 3-Video Lock Screen Triptych Collage Strip -->
+                  <div class="collage-deck">
+                    <div class="collage-deck-head">
+                      <span class="collage-deck-title" data-i18n="collage.title"></span>
+                      <span class="collage-deck-hint" data-i18n="collage.hint"></span>
+                      <button class="btn-ghost btn-sm" id="btn-collage-clear" type="button" data-i18n="collage.clear" hidden></button>
+                    </div>
+                    <div class="collage-slots-row">
+                      <div class="collage-slot filled primary" id="collage-slot-0">
+                        <img class="collage-slot-thumb" id="collage-thumb-0" alt="" hidden />
+                        <div class="collage-slot-copy">
+                          <span class="collage-slot-tag" data-i18n="collage.slot1"></span>
+                          <span class="collage-slot-name" id="collage-name-0">—</span>
+                        </div>
+                      </div>
+
+                      <div class="collage-slot" id="collage-slot-1">
+                        <img class="collage-slot-thumb" id="collage-thumb-1" alt="" hidden />
+                        <div class="collage-slot-copy">
+                          <span class="collage-slot-tag" data-i18n="collage.slot2"></span>
+                          <span class="collage-slot-name" id="collage-name-1" data-i18n="collage.addSlot2"></span>
+                        </div>
+                        <button class="btn-secondary btn-sm" id="btn-collage-pick-1" type="button" data-i18n="collage.pick"></button>
+                        <button class="icon-close-btn" id="btn-collage-remove-1" type="button" data-i18n-aria-label="collage.remove" hidden>✕</button>
+                      </div>
+
+                      <div class="collage-slot" id="collage-slot-2">
+                        <img class="collage-slot-thumb" id="collage-thumb-2" alt="" hidden />
+                        <div class="collage-slot-copy">
+                          <span class="collage-slot-tag" data-i18n="collage.slot3"></span>
+                          <span class="collage-slot-name" id="collage-name-2" data-i18n="collage.addSlot3"></span>
+                        </div>
+                        <button class="btn-secondary btn-sm" id="btn-collage-pick-2" type="button" data-i18n="collage.pick"></button>
+                        <button class="icon-close-btn" id="btn-collage-remove-2" type="button" data-i18n-aria-label="collage.remove" hidden>✕</button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Dock Pane 3: Spacious Full-Width 2D Settling Curve Pad -->
+                <div class="dock-pane" id="dock-pane-curve" data-dock-pane="curve" hidden>
+                  <div class="dock-curve-layout">
+                    <div class="xypad-block dock-xypad-wide">
+                      <div class="xypad-head">
+                        <span class="xypad-title" data-i18n="xypad.title"></span>
+                        <span class="xypad-readout mono" id="xypad-readout">75% · 0%</span>
+                      </div>
+                      <div class="xypad-surface dock-xypad-surface" id="motion-xy-pad" role="slider" tabindex="0" data-i18n-aria-label="xypad.aria">
+                        <div class="xypad-grid" aria-hidden="true"></div>
+                        <div class="xypad-safe-zone" id="xypad-safe-zone" aria-hidden="true">
+                          <span class="xypad-safe-label" data-i18n="xypad.passZone"></span>
+                        </div>
+                        <svg class="xypad-curve-svg" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+                          <path id="xypad-curve-path" d="" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+                        </svg>
+                        <div class="xypad-cross-x" id="xypad-cross-x" aria-hidden="true"></div>
+                        <div class="xypad-cross-y" id="xypad-cross-y" aria-hidden="true"></div>
+                        <span class="xypad-axis xypad-axis-y" data-i18n="xypad.axisY"></span>
+                        <span class="xypad-axis xypad-axis-x" data-i18n="xypad.axisX"></span>
+                        <div class="xypad-puck" id="xypad-puck" aria-hidden="true"></div>
+                      </div>
+                    </div>
+
+                    <div class="dock-curve-side">
+                      <label class="adjust-row adjust-settle">
+                        <span class="adjust-label" data-i18n="adjust.settle"></span>
+                        <input type="range" id="range-settle" min="0" max="80" step="5" value="0" />
+                        <span class="adjust-value mono" id="val-settle"></span>
+                      </label>
+                      <div class="xypad-presets">
+                        <button class="btn-secondary btn-sm xypad-preset" id="btn-xypad-original" type="button" data-i18n="xypad.presetOriginal"></button>
+                        <button class="btn-secondary btn-sm xypad-preset" id="btn-xypad-smooth" type="button" data-i18n="xypad.presetSmooth"></button>
+                        <button class="btn-secondary btn-sm xypad-preset" id="btn-xypad-cinema" type="button" data-i18n="xypad.presetCinema"></button>
+                      </div>
+                      <p class="adjust-hint" data-i18n="adjust.settleHint"></p>
+                      <p class="adjust-hint adjust-note" id="adjust-note" hidden></p>
+                    </div>
+                  </div>
                 </div>
               </div>
             </div>
 
-            <!-- Right Inspector (Two-Tier Layered Panel) -->
+            <!-- Right Inspector (Clean Readiness & Export Panel) -->
             <aside class="inspector" data-i18n-aria-label="inspector.label">
               <!-- Compact Source Video Specs -->
               <section class="inspector-section inspector-specs-compact">
@@ -371,149 +515,69 @@
                 </div>
               </section>
 
-              <!-- Two-Tier Switcher -->
-              <div class="inspector-tier-bar" role="tablist" data-i18n-aria-label="inspector.tierAria">
-                <button class="tier-tab active" id="btn-tier-motion" data-tier="motion" type="button" role="tab" aria-selected="true">
-                  <span data-i18n="inspector.tierMotion"></span>
-                </button>
-                <button class="tier-tab" id="btn-tier-export" data-tier="export" type="button" role="tab" aria-selected="false">
-                  <span class="tier-status-dot" id="tier-export-dot" aria-hidden="true"></span>
-                  <span data-i18n="inspector.tierExport"></span>
-                </button>
-              </div>
+              <!-- iOS Lock Screen Live Wallpaper Readiness -->
+              <section class="inspector-section">
+                <div class="section-head">
+                  <h3 class="section-title" data-i18n="inspector.wallpaperCheck"></h3>
+                  <span class="score-pill" id="readiness-score">—</span>
+                </div>
+                <div class="pass-verdict-banner" id="pass-verdict-banner" role="status" hidden>
+                  <div class="verdict-top">
+                    <span class="verdict-icon" id="pass-verdict-icon" aria-hidden="true"></span>
+                    <div class="verdict-copy">
+                      <div class="verdict-title" id="pass-verdict-title"></div>
+                      <div class="verdict-hint" id="pass-verdict-hint"></div>
+                    </div>
+                  </div>
+                  <div class="verdict-platforms">
+                    <span class="platform-pill" id="verdict-ios-pill"></span>
+                    <span class="platform-pill" id="verdict-android-pill"></span>
+                  </div>
+                  <div class="ios-conditions-wrap" id="ios-conditions-wrap">
+                    <div class="ios-conditions-head" data-i18n="iosGate.title"></div>
+                    <ul class="ios-conditions-list" id="ios-conditions-list"></ul>
+                  </div>
+                </div>
+                <p class="readiness-summary" id="readiness-summary" data-i18n="inspector.analyzing"></p>
+                <div class="autofix-bar" id="autofix-bar" hidden>
+                  <button class="btn-secondary btn-block" id="btn-auto-wallpaper" type="button" data-i18n="autofix.button"></button>
+                </div>
+                <div class="autofix-summary" id="autofix-summary" hidden>
+                  <div class="autofix-summary-head">
+                    <span class="autofix-summary-title" data-i18n="autofix.summaryTitle"></span>
+                    <button class="btn-ghost btn-sm" id="btn-autofix-reset" type="button" data-i18n="autofix.reset" hidden></button>
+                  </div>
+                  <ul class="autofix-list" id="autofix-list"></ul>
+                </div>
+                <ul class="check-list" id="readiness-checks"></ul>
+              </section>
 
-              <!-- TIER 1: Framing & Motion -->
-              <div class="inspector-tier-pane active" id="inspector-tier-motion" data-tier-pane="motion">
-                <section class="inspector-section">
-                  <div class="section-head">
-                    <h3 class="section-title" data-i18n="framing.title"></h3>
-                    <button class="btn-ghost btn-sm" id="btn-adjust-reset" type="button" data-i18n="adjust.reset" hidden></button>
+              <!-- Dedicated Target Device Categories Section (Broad Coverage: Phones / Tablets / Foldables / Widescreen) -->
+              <section class="inspector-section screen-fit-section" id="screen-fit-section">
+                <div class="section-head">
+                  <h3 class="section-title" data-i18n="screenFit.title"></h3>
+                </div>
+                <p class="screen-fit-note" data-i18n="screenFit.note"></p>
+                <div class="screen-fit-cards" id="screen-fit-categories"></div>
+                <button class="btn-secondary btn-block screen-fit-reframe-btn" id="btn-fit-for-iphone" type="button" data-i18n="screenFit.reframeIphone"></button>
+              </section>
+
+              <!-- Export Settings -->
+              <section class="inspector-section">
+                <div class="toggle-row">
+                  <div class="toggle-copy">
+                    <div class="toggle-title" data-i18n="inspector.passthrough"></div>
+                    <div class="toggle-desc" data-i18n="inspector.passthroughHint"></div>
                   </div>
-                  <div class="framing-presets-grid" role="group" data-i18n-aria-label="framing.title">
-                    <button class="framing-preset-btn" id="btn-frame-fullbleed" data-frame-preset="fullbleed" type="button">
-                      <span class="fp-title" data-i18n="framing.fullBleed"></span>
-                      <span class="fp-sub" data-i18n="framing.fullBleedSub"></span>
-                    </button>
-                    <button class="framing-preset-btn" id="btn-frame-vellum" data-frame-preset="vellum" type="button">
-                      <span class="fp-title" data-i18n="framing.vellum"></span>
-                      <span class="fp-sub" data-i18n="framing.vellumSub"></span>
-                    </button>
-                    <button class="framing-preset-btn" id="btn-frame-clocksafe" data-frame-preset="clocksafe" type="button">
-                      <span class="fp-title" data-i18n="framing.clockSafe"></span>
-                      <span class="fp-sub" data-i18n="framing.clockSafeSub"></span>
-                    </button>
-                    <button class="framing-preset-btn" id="btn-frame-cinema" data-frame-preset="cinema" type="button">
-                      <span class="fp-title" data-i18n="framing.cinema"></span>
-                      <span class="fp-sub" data-i18n="framing.cinemaSub"></span>
-                    </button>
-                    <button class="framing-preset-btn framing-preset-wide" id="btn-frame-hero" data-frame-preset="hero" type="button">
-                      <span class="fp-title" data-i18n="framing.hero"></span>
-                      <span class="fp-sub" data-i18n="framing.heroSub"></span>
-                    </button>
-                  </div>
-                  <label class="adjust-row">
-                    <span class="adjust-label" data-i18n="adjust.size"></span>
-                    <input type="range" id="range-zoom" min="0" max="100" step="0.5" value="50" />
-                    <span class="adjust-value mono" id="val-zoom">100%</span>
+                  <label class="mac-switch">
+                    <input type="checkbox" id="toggle-passthrough" checked data-i18n-aria-label="inspector.passthrough" />
+                    <span class="mac-switch-track"></span>
                   </label>
-                  <div class="adjust-buttons">
-                    <button class="btn-secondary btn-sm" id="btn-adjust-fill" type="button" data-i18n="adjust.fill"></button>
-                    <button class="btn-secondary btn-sm" id="btn-adjust-fit" type="button" data-i18n="adjust.fit"></button>
-                  </div>
-                  <div class="adjust-row" id="adjust-background-row" hidden>
-                    <span class="adjust-label" data-i18n="adjust.background"></span>
-                    <div class="segmented-control" role="group" data-i18n-aria-label="adjust.background">
-                      <button class="seg-btn active" id="btn-background-blur" type="button" aria-pressed="true" data-i18n="adjust.blur"></button>
-                      <button class="seg-btn" id="btn-background-black" type="button" aria-pressed="false" data-i18n="adjust.black"></button>
-                    </div>
-                  </div>
-                  <p class="adjust-hint" data-i18n="adjust.dragHint"></p>
-                  <label class="adjust-row adjust-settle">
-                    <span class="adjust-label" data-i18n="adjust.settle"></span>
-                    <input type="range" id="range-settle" min="0" max="80" step="5" value="0" />
-                    <span class="adjust-value mono" id="val-settle"></span>
-                  </label>
-                  <div class="xypad-block">
-                    <div class="xypad-head">
-                      <span class="xypad-title" data-i18n="xypad.title"></span>
-                      <span class="xypad-readout mono" id="xypad-readout">75% · 0%</span>
-                    </div>
-                    <div class="xypad-surface" id="motion-xy-pad" role="slider" tabindex="0" data-i18n-aria-label="xypad.aria">
-                      <div class="xypad-grid" aria-hidden="true"></div>
-                      <div class="xypad-safe-zone" id="xypad-safe-zone" aria-hidden="true">
-                        <span class="xypad-safe-label" data-i18n="xypad.passZone"></span>
-                      </div>
-                      <svg class="xypad-curve-svg" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
-                        <path id="xypad-curve-path" d="" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
-                      </svg>
-                      <div class="xypad-cross-x" id="xypad-cross-x" aria-hidden="true"></div>
-                      <div class="xypad-cross-y" id="xypad-cross-y" aria-hidden="true"></div>
-                      <span class="xypad-axis xypad-axis-y" data-i18n="xypad.axisY"></span>
-                      <span class="xypad-axis xypad-axis-x" data-i18n="xypad.axisX"></span>
-                      <div class="xypad-puck" id="xypad-puck" aria-hidden="true"></div>
-                    </div>
-                    <div class="xypad-presets">
-                      <button class="btn-secondary btn-sm xypad-preset" id="btn-xypad-original" type="button" data-i18n="xypad.presetOriginal"></button>
-                      <button class="btn-secondary btn-sm xypad-preset" id="btn-xypad-smooth" type="button" data-i18n="xypad.presetSmooth"></button>
-                      <button class="btn-secondary btn-sm xypad-preset" id="btn-xypad-cinema" type="button" data-i18n="xypad.presetCinema"></button>
-                    </div>
-                  </div>
-                  <p class="adjust-hint" data-i18n="adjust.settleHint"></p>
-                  <p class="adjust-hint adjust-note" id="adjust-note" hidden></p>
-                </section>
-              </div>
+                </div>
+              </section>
 
-              <!-- TIER 2: Readiness, Export & Delivery -->
-              <div class="inspector-tier-pane" id="inspector-tier-export" data-tier-pane="export" hidden>
-                <!-- iOS Lock Screen Live Wallpaper Readiness -->
-                <section class="inspector-section">
-                  <div class="section-head">
-                    <h3 class="section-title" data-i18n="inspector.wallpaperCheck"></h3>
-                    <span class="score-pill" id="readiness-score">—</span>
-                  </div>
-                  <div class="pass-verdict-banner" id="pass-verdict-banner" role="status" hidden>
-                    <div class="verdict-top">
-                      <span class="verdict-icon" id="pass-verdict-icon" aria-hidden="true"></span>
-                      <div class="verdict-copy">
-                        <div class="verdict-title" id="pass-verdict-title"></div>
-                        <div class="verdict-hint" id="pass-verdict-hint"></div>
-                      </div>
-                    </div>
-                    <div class="verdict-platforms">
-                      <span class="platform-pill" id="verdict-ios-pill"></span>
-                      <span class="platform-pill" id="verdict-android-pill"></span>
-                    </div>
-                  </div>
-                  <p class="readiness-summary" id="readiness-summary" data-i18n="inspector.analyzing"></p>
-                  <div class="autofix-bar" id="autofix-bar" hidden>
-                    <button class="btn-secondary btn-block" id="btn-auto-wallpaper" type="button" data-i18n="autofix.button"></button>
-                  </div>
-                  <div class="autofix-summary" id="autofix-summary" hidden>
-                    <div class="autofix-summary-head">
-                      <span class="autofix-summary-title" data-i18n="autofix.summaryTitle"></span>
-                      <button class="btn-ghost btn-sm" id="btn-autofix-reset" type="button" data-i18n="autofix.reset" hidden></button>
-                    </div>
-                    <ul class="autofix-list" id="autofix-list"></ul>
-                  </div>
-                  <ul class="check-list" id="readiness-checks"></ul>
-                </section>
-
-                <!-- Export Settings -->
-                <section class="inspector-section">
-                  <div class="toggle-row">
-                    <div class="toggle-copy">
-                      <div class="toggle-title" data-i18n="inspector.passthrough"></div>
-                      <div class="toggle-desc" data-i18n="inspector.passthroughHint"></div>
-                    </div>
-                    <label class="mac-switch">
-                      <input type="checkbox" id="toggle-passthrough" checked data-i18n-aria-label="inspector.passthrough" />
-                      <span class="mac-switch-track"></span>
-                    </label>
-                  </div>
-                </section>
-
-                <!-- Post-Conversion Delivery Cards (Progressively Disclosed) -->
-                <section class="inspector-section delivery-section" id="delivery-section" hidden>
+              <!-- Post-Conversion Delivery Cards (Progressively Disclosed) -->
+              <section class="inspector-section delivery-section" id="delivery-section" hidden>
                   <div class="delivery-banner">
                     <div class="delivery-banner-icon" aria-hidden="true">
                       <svg width="16" height="16" viewBox="0 0 20 20" fill="none">
@@ -661,7 +725,6 @@
                     </button>
                   </div>
                 </section>
-              </div>
 
               <!-- Pinned Compact Footer CTA -->
               <section class="inspector-section inspector-cta-section">
@@ -1107,7 +1170,9 @@
       <div class="fullscreen-topbar-center">
         <div class="segmented-control" role="tablist" data-i18n-aria-label="preview.mode">
           <button class="seg-btn active" id="btn-fs-original" type="button" role="tab" aria-selected="true" data-i18n="preview.original"></button>
-          <button class="seg-btn" id="btn-fs-lockscreen" type="button" role="tab" aria-selected="false" data-i18n="preview.lockScreen"></button>
+          <button class="seg-btn" id="btn-fs-lockscreen" type="button" role="tab" aria-selected="false" data-i18n="preview.phone"></button>
+          <button class="seg-btn" id="btn-fs-ipad" type="button" role="tab" aria-selected="false" data-i18n="preview.tablet"></button>
+          <button class="seg-btn" id="btn-fs-foldable" type="button" role="tab" aria-selected="false" data-i18n="preview.foldable"></button>
         </div>
       </div>
       <div class="fullscreen-topbar-right">
@@ -1124,6 +1189,7 @@
         <img id="fs-backdrop" class="preview-backdrop" alt="" hidden />
         <img id="fs-image" class="preview-image" data-i18n-alt="preview.alt" draggable="false" />
         <video id="fs-video" class="preview-video" muted playsinline preload="auto" hidden></video>
+        <div class="collage-stage" id="fs-collage-stage" hidden></div>
 
         <div class="lockscreen-overlay" id="fs-lockscreen-overlay" hidden aria-hidden="true">
           <div class="ls-dynamic-island"></div>

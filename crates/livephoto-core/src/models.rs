@@ -78,12 +78,22 @@ pub struct ClipEdit {
     pub blurred_background: bool,
     /// 0 keeps the original speed; higher slows down more on the way into the cover frame.
     pub settle: f64,
+    /// Optional 1–2 extra video paths stacked with the main video into a 2- or 3-panel vertical
+    /// iPhone Lock Screen collage (`884×1920`). Empty means standard single-video framing.
+    #[serde(default)]
+    pub collage_videos: Vec<String>,
 }
 
 impl ClipEdit {
     /// The picture and speed as they are, for a clip that only has to become smaller.
-    pub const UNCHANGED: Self =
-        Self { zoom: 1.0, offset_x: 0.0, offset_y: 0.0, blurred_background: false, settle: 0.0 };
+    pub const UNCHANGED: Self = Self {
+        zoom: 1.0,
+        offset_x: 0.0,
+        offset_y: 0.0,
+        blurred_background: false,
+        settle: 0.0,
+        collage_videos: Vec::new(),
+    };
 
     /// iPhone screen shape, no longer than the 1920 pixels of the Camera app's own Live Photo videos.
     pub const CANVAS: (u32, u32) = (884, 1920);
@@ -92,12 +102,21 @@ impl ClipEdit {
         let within = |value: f64, min: f64, max: f64, fallback: f64| {
             if value.is_finite() { value.clamp(min, max) } else { fallback }
         };
+        let collage_videos = self
+            .collage_videos
+            .iter()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .take(2)
+            .map(ToString::to_string)
+            .collect();
         Self {
             zoom: within(self.zoom, 0.1, 4.0, 1.0),
             offset_x: within(self.offset_x, -4.0, 4.0, 0.0),
             offset_y: within(self.offset_y, -4.0, 4.0, 0.0),
             blurred_background: self.blurred_background,
             settle: within(self.settle, 0.0, 0.8, 0.0),
+            collage_videos,
         }
     }
 }

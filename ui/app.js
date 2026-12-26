@@ -165,9 +165,9 @@
       checks.push({ id: 'leadin', status: leadinStatus });
     }
     checks.push({ id: 'aspect', status: metadata.height >= metadata.width ? 'pass' : 'warn' });
-    if (tooLarge && keepOriginal) checks.push({ id: 'size', status: 'fail' });
+    checks.push({ id: 'size', status: (tooLarge && keepOriginal) ? 'fail' : 'pass' });
     const fpsPenalty = metadata.fps > 60.5 ? 10 : 25;
-    const penalty = { size: 50, duration: duration === 'warn' ? 15 : 40, codec: 10, fps: fpsPenalty, keyframe: 35, leadin: leadinPenalty, aspect: 10 };
+    const penalty = { size: 50, duration: duration === 'warn' ? 15 : 40, codec: 10, fps: fpsPenalty, keyframe: 35, leadin: leadinPenalty, aspect: 0 };
     const score = checks.reduce((sum, c) => (c.status === 'pass' ? sum : sum - penalty[c.id]), 100);
     const recommended = Math.min(2.5, Math.max(0.5, metadata.duration_sec));
     return {
@@ -467,9 +467,11 @@
     durationSec: 2.4,
     keyframeSec: 1.2,
     losslessPassthrough: true,
+    previewMode: 'original', // 'original' | 'iphone' | 'ipad'
     lockscreenMode: false,
-    inspectorTier: 'motion',
+    dockTab: 'timeline',
     activeFramingPreset: null,
+    collageSlots: [null, null], // Video 2 & Video 3: { path, name, thumbUrl }
     fullscreenOpen: false,
     fullscreenHudVisible: true,
     auditReport: null,
@@ -545,11 +547,14 @@
     stageTimecode: $('stage-timecode'),
     btnModeOriginal: $('btn-mode-original'),
     btnModeLockscreen: $('btn-mode-lockscreen'),
+    btnModeIpad: $('btn-mode-ipad'),
+    btnModeFoldable: $('btn-mode-foldable'),
     btnFullscreenInspect: $('btn-fullscreen-inspect'),
     previewMediaWrap: $('preview-media-wrap'),
     previewImage: $('preview-image'),
     previewBackdrop: $('preview-backdrop'),
     previewVideo: $('preview-video'),
+    collageStage: $('collage-stage'),
     btnPlayPreview: $('btn-play-preview'),
     previewLoading: $('preview-loading'),
     lockscreenOverlay: $('lockscreen-overlay'),
@@ -585,6 +590,9 @@
     passVerdictHint: $('pass-verdict-hint'),
     verdictIosPill: $('verdict-ios-pill'),
     verdictAndroidPill: $('verdict-android-pill'),
+    iosConditionsList: $('ios-conditions-list'),
+    screenFitCategories: $('screen-fit-categories'),
+    btnFitForIphone: $('btn-fit-for-iphone'),
     readinessSummary: $('readiness-summary'),
     readinessChecks: $('readiness-checks'),
     autofixBar: $('autofix-bar'),
@@ -594,11 +602,23 @@
     btnAutofixReset: $('btn-autofix-reset'),
 
     btnAdjustReset: $('btn-adjust-reset'),
-    btnTierMotion: $('btn-tier-motion'),
-    btnTierExport: $('btn-tier-export'),
-    tierExportDot: $('tier-export-dot'),
-    tierPaneMotion: $('inspector-tier-motion'),
-    tierPaneExport: $('inspector-tier-export'),
+    dockTabs: document.querySelectorAll('[data-dock-tab]'),
+    dockPanes: document.querySelectorAll('[data-dock-pane]'),
+    dockCollageBadge: $('dock-collage-badge'),
+    collageSlot0: $('collage-slot-0'),
+    collageThumb0: $('collage-thumb-0'),
+    collageName0: $('collage-name-0'),
+    collageSlot1: $('collage-slot-1'),
+    collageThumb1: $('collage-thumb-1'),
+    collageName1: $('collage-name-1'),
+    btnCollagePick1: $('btn-collage-pick-1'),
+    btnCollageRemove1: $('btn-collage-remove-1'),
+    collageSlot2: $('collage-slot-2'),
+    collageThumb2: $('collage-thumb-2'),
+    collageName2: $('collage-name-2'),
+    btnCollagePick2: $('btn-collage-pick-2'),
+    btnCollageRemove2: $('btn-collage-remove-2'),
+    btnCollageClear: $('btn-collage-clear'),
     framingPresetButtons: document.querySelectorAll('[data-frame-preset]'),
     btnCtaVerdict: $('btn-cta-verdict'),
     ctaVerdictDot: $('cta-verdict-dot'),
@@ -675,12 +695,15 @@
     fsVerdictPill: $('fs-verdict-pill'),
     btnFsOriginal: $('btn-fs-original'),
     btnFsLockscreen: $('btn-fs-lockscreen'),
+    btnFsIpad: $('btn-fs-ipad'),
+    btnFsFoldable: $('btn-fs-foldable'),
     btnFsToggleHud: $('btn-fs-toggle-hud'),
     btnFsClose: $('btn-fs-close'),
     fsMediaWrap: $('fs-media-wrap'),
     fsBackdrop: $('fs-backdrop'),
     fsImage: $('fs-image'),
     fsVideo: $('fs-video'),
+    fsCollageStage: $('fs-collage-stage'),
     fsLockscreenOverlay: $('fs-lockscreen-overlay'),
     fsLsDate: $('fs-ls-date'),
     fsLsTime: $('fs-ls-time'),
@@ -876,10 +899,15 @@
     state.autoAdjustSnapshot = null;
     state.autoAdjustChanges = [];
     state.activeFramingPreset = null;
+    state.collageSlots = [null, null];
     state.edit = { ...NO_EDIT };
     dom.previewImage.removeAttribute('src');
     dom.previewBackdrop.removeAttribute('src');
     dom.previewVideo.removeAttribute('src');
+    if (dom.collageStage) {
+      dom.collageStage.hidden = true;
+      dom.collageStage.innerHTML = '';
+    }
     dom.deliverySection.hidden = true;
     dom.studioWorkspace.hidden = true;
     dom.studioEmpty.hidden = false;
@@ -888,20 +916,147 @@
     showToast(t('toast.videoClosed'), 'info');
   }
 
-  function setInspectorTier(tier) {
-    const next = tier === 'export' ? 'export' : 'motion';
-    state.inspectorTier = next;
-    const isMotion = next === 'motion';
-    if (dom.btnTierMotion) {
-      dom.btnTierMotion.classList.toggle('active', isMotion);
-      dom.btnTierMotion.setAttribute('aria-selected', String(isMotion));
+  function setDockTab(tabName) {
+    const next = ['timeline', 'framing', 'curve'].includes(tabName) ? tabName : 'timeline';
+    state.dockTab = next;
+    dom.dockTabs?.forEach((btn) => {
+      const active = btn.dataset.dockTab === next;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-selected', String(active));
+    });
+    dom.dockPanes?.forEach((pane) => {
+      const active = pane.dataset.dockPane === next;
+      pane.hidden = !active;
+      pane.classList.toggle('active', active);
+    });
+    if (next === 'curve') {
+      renderMotionXYPad();
     }
-    if (dom.btnTierExport) {
-      dom.btnTierExport.classList.toggle('active', !isMotion);
-      dom.btnTierExport.setAttribute('aria-selected', String(!isMotion));
+  }
+
+  function activeCollagePaths() {
+    return state.collageSlots.filter(Boolean).map((s) => s.path);
+  }
+
+  function renderCollageStage(container, mainThumbUrl) {
+    if (!container) return;
+    const extras = state.collageSlots.filter(Boolean);
+    if (!state.metadata || extras.length === 0) {
+      container.hidden = true;
+      container.innerHTML = '';
+      return;
     }
-    if (dom.tierPaneMotion) dom.tierPaneMotion.hidden = !isMotion;
-    if (dom.tierPaneExport) dom.tierPaneExport.hidden = isMotion;
+    const panels = [
+      { path: state.metadata.path, thumbUrl: mainThumbUrl || dom.previewImage.src || '' },
+      ...extras,
+    ];
+    container.hidden = false;
+    container.innerHTML = panels.map((p, idx) => `
+      <div class="collage-panel" data-collage-idx="${idx}">
+        <img src="${escapeHtml(p.thumbUrl || '')}" alt="" draggable="false" />
+        <video muted playsinline loop preload="auto" hidden></video>
+      </div>
+    `).join('');
+  }
+
+  function renderCollageUI() {
+    const extras = activeCollagePaths();
+    const hasCollage = extras.length > 0;
+    if (dom.dockCollageBadge) {
+      dom.dockCollageBadge.hidden = !hasCollage;
+      dom.dockCollageBadge.textContent = String(1 + extras.length);
+    }
+    if (dom.btnCollageClear) dom.btnCollageClear.hidden = !hasCollage;
+    if (dom.collageName0) {
+      dom.collageName0.textContent = state.metadata?.file_name || '—';
+    }
+    if (dom.collageThumb0) {
+      const src = dom.previewImage.src;
+      dom.collageThumb0.hidden = !src;
+      if (src) dom.collageThumb0.src = src;
+    }
+
+    [0, 1].forEach((idx) => {
+      const slot = state.collageSlots[idx];
+      const slotEl = idx === 0 ? dom.collageSlot1 : dom.collageSlot2;
+      const thumbEl = idx === 0 ? dom.collageThumb1 : dom.collageThumb2;
+      const nameEl = idx === 0 ? dom.collageName1 : dom.collageName2;
+      const pickBtn = idx === 0 ? dom.btnCollagePick1 : dom.btnCollagePick2;
+      const removeBtn = idx === 0 ? dom.btnCollageRemove1 : dom.btnCollageRemove2;
+      if (!slotEl) return;
+      slotEl.classList.toggle('filled', Boolean(slot));
+      if (thumbEl) {
+        thumbEl.hidden = !slot?.thumbUrl;
+        if (slot?.thumbUrl) thumbEl.src = slot.thumbUrl;
+      }
+      if (nameEl) {
+        nameEl.textContent = slot ? slot.name : t(idx === 0 ? 'collage.addSlot2' : 'collage.addSlot3');
+      }
+      if (pickBtn) {
+        pickBtn.textContent = t(slot ? 'collage.replace' : 'collage.pick');
+      }
+      if (removeBtn) {
+        removeBtn.hidden = !slot;
+      }
+    });
+
+    renderCollageStage(dom.collageStage, dom.previewImage.src);
+    if (state.fullscreenOpen) {
+      renderCollageStage(dom.fsCollageStage, dom.previewImage.src);
+    }
+  }
+
+  async function pickCollageVideo(slotIdx) {
+    if (!state.metadata || state.isConverting) return;
+    try {
+      const selectedPath = await invokeCommand('pick_video_file', {
+        title: t('empty.pickerTitle'),
+        filterName: t('empty.pickerFilter'),
+      });
+      if (!selectedPath) return;
+      const name = selectedPath.split(/[\\/]/).pop() || 'Video';
+      let thumbUrl = '';
+      try {
+        const frame = await invokeCommand('extract_frame_preview', {
+          path: selectedPath,
+          timeSec: 0.5,
+          maxWidth: 900,
+        });
+        thumbUrl = frame?.data_url || '';
+      } catch (_) {}
+      state.collageSlots[slotIdx] = { path: selectedPath, name, thumbUrl };
+      state.activeFramingPreset = null;
+      stopPreviewPlayback();
+      discardLastResult();
+      if (!state.lockscreenMode) setLockscreenMode(true);
+      renderCollageUI();
+      renderAdjust();
+      debouncedEvaluateWallpaper();
+      showToast(t('toast.collageAdded', { name }), 'success');
+    } catch (err) {
+      showToast(t('error.openVideo', { error: describeError(err) }), 'error');
+    }
+  }
+
+  function removeCollageVideo(slotIdx) {
+    if (!state.collageSlots[slotIdx]) return;
+    state.collageSlots[slotIdx] = null;
+    stopPreviewPlayback();
+    discardLastResult();
+    renderCollageUI();
+    renderAdjust();
+    debouncedEvaluateWallpaper();
+  }
+
+  function clearCollage() {
+    if (activeCollagePaths().length === 0) return;
+    state.collageSlots = [null, null];
+    stopPreviewPlayback();
+    discardLastResult();
+    renderCollageUI();
+    renderAdjust();
+    debouncedEvaluateWallpaper();
+    showToast(t('toast.collageCleared'), 'info');
   }
 
   // =========================================================================
@@ -943,6 +1098,8 @@
       state.lastResultScore = null;
       state.autoAdjustSnapshot = null;
       state.autoAdjustChanges = [];
+      state.activeFramingPreset = null;
+      state.collageSlots = [null, null];
       // Too large or outside 24–60 fps: auto-adjusted unless the user asks to keep the original.
       state.losslessPassthrough = Boolean(metadata.is_passthrough_compatible)
         && !readiness.checks.some((check) => check.id === 'resize' || check.id === 'autofix');
@@ -994,6 +1151,7 @@
       dom.previewImage.src = res.data_url;
       dom.previewBackdrop.src = res.data_url;
       dom.stageTimecode.textContent = formatTimecode(res.actual_time_sec ?? timeSec);
+      renderCollageUI();
       if (state.fullscreenOpen) syncFullscreenPreview();
     } catch (err) {
       if (reqId === state.frameReqId) {
@@ -1009,17 +1167,58 @@
   function stopPreviewPlayback() {
     dom.previewVideo.pause();
     dom.previewVideo.hidden = true;
+    dom.collageStage?.querySelectorAll('video').forEach((v) => {
+      v.pause();
+      v.hidden = true;
+    });
     dom.btnPlayPreview.classList.remove('playing');
   }
 
   /** Plays the selected clip once and settles on the cover frame, like a Live Photo. */
   async function playPreview() {
     if (!state.metadata || !isTauri()) return;
-    const video = dom.previewVideo;
-    if (!video.hidden) {
+    if (dom.btnPlayPreview.classList.contains('playing')) {
       stopPreviewPlayback();
       return;
     }
+
+    const extras = state.collageSlots.filter(Boolean);
+    if (extras.length > 0 && dom.collageStage && !dom.collageStage.hidden) {
+      const paths = [state.metadata.path, ...extras.map((s) => s.path)];
+      const videos = Array.from(dom.collageStage.querySelectorAll('video'));
+      const end = state.startSec + state.durationSec;
+      try {
+        await Promise.all(videos.map(async (v, idx) => {
+          const src = window.__TAURI__.core.convertFileSrc(paths[idx]);
+          if (v.src !== src) v.src = src;
+          v.currentTime = idx === 0 ? state.startSec : 0;
+          v.playbackRate = settleRate(0);
+          await v.play();
+          v.hidden = false;
+        }));
+        dom.btnPlayPreview.classList.add('playing');
+      } catch (err) {
+        if (err.name === 'AbortError') return;
+        stopPreviewPlayback();
+        showToast(t('error.playPreview'), 'error');
+        return;
+      }
+      const primary = videos[0];
+      const watchCollage = () => {
+        if (!dom.btnPlayPreview.classList.contains('playing')) return;
+        if (!primary || primary.ended || primary.currentTime >= end) {
+          stopPreviewPlayback();
+          return;
+        }
+        const rate = settleRate(primary.currentTime - state.startSec);
+        videos.forEach((v) => { v.playbackRate = rate; });
+        requestAnimationFrame(watchCollage);
+      };
+      watchCollage();
+      return;
+    }
+
+    const video = dom.previewVideo;
     const src = window.__TAURI__.core.convertFileSrc(state.metadata.path);
     const end = state.startSec + state.durationSec;
     try {
@@ -1142,7 +1341,9 @@
     const motion = state.motion && state.motion.total_frames > 0 ? state.motion : null;
     const motionFailed = motion?.status === 'fail';
     const motionWarned = motion?.status === 'warn';
-    const hasWarn = (r.checks || []).some((c) => c.status === 'warn') || motionWarned;
+    // Orientation ('aspect') is handled in its own Target Screen Fit section (iPhone vs iPad)
+    // and never causes a false RISK warning for Lock Screen motion.
+    const hasWarn = (r.checks || []).some((c) => c.id !== 'aspect' && c.status === 'warn') || motionWarned;
     const iosVerdict = (!r.ready || motionFailed) ? 'fail' : (r.score < 85 || hasWarn) ? 'risk' : 'pass';
     const androidPass = state.durationSec >= 0.5 && state.keyframeSec >= state.startSec && state.keyframeSec <= state.startSec + state.durationSec;
 
@@ -1170,6 +1371,45 @@
       );
       dom.verdictAndroidPill.className = `platform-pill ${androidPass ? 'pass' : 'fail'}`;
       dom.verdictAndroidPill.textContent = t(androidPass ? 'verdict.androidPass' : 'verdict.androidFail');
+
+      if (dom.iosConditionsList) {
+        const statusOf = (id, fallback = 'pass') => {
+          const found = (r.checks || []).find((c) => c.id === id);
+          return found ? found.status : fallback;
+        };
+        const outW = r.output_width ?? state.metadata.width;
+        const outH = r.output_height ?? state.metadata.height;
+        const outFps = Number(r.output_fps ?? state.metadata.fps);
+        const offsetSec = Math.max(0, state.keyframeSec - state.startSec);
+        const preFrames = Math.max(0, Math.round(offsetSec * Math.max(1, outFps)));
+        const motionStatus = state.motionScanning
+          ? 'warn'
+          : (motion ? (motion.status === 'fail' ? 'fail' : motion.status === 'warn' ? 'warn' : 'pass') : 'pass');
+        const motionValue = state.motionScanning
+          ? t('iosGate.motionScanning')
+          : motion
+            ? (motion.status === 'pass'
+                ? t('iosGate.motionOk', { frames: motion.total_frames })
+                : t('iosGate.motionBad', { frozen: motion.frozen_frames, jumps: motion.jump_spikes }))
+            : t('iosGate.motionUnmeasured');
+        const iosRows = [
+          { label: t('iosGate.duration'), status: statusOf('duration'), value: `${state.durationSec.toFixed(2)}s` },
+          { label: t('iosGate.size'), status: statusOf('size'), value: `${outW}×${outH}` },
+          { label: t('iosGate.fps'), status: statusOf('fps'), value: `${outFps.toFixed(outFps % 1 === 0 ? 0 : 1)} fps` },
+          { label: t('iosGate.leadin'), status: statusOf('leadin', statusOf('keyframe')), value: `${preFrames}f` },
+          { label: t('iosGate.keyframe'), status: statusOf('keyframe'), value: `+${offsetSec.toFixed(2)}s` },
+          { label: t('iosGate.motion'), status: motionStatus, value: motionValue },
+          { label: t('iosGate.meta'), status: 'pass', value: t('iosGate.metaReady') },
+        ];
+        dom.iosConditionsList.innerHTML = iosRows.map((row) => `
+          <li class="ios-cond-row ${row.status}">
+            <span class="ios-cond-dot ${row.status}" aria-hidden="true">${checkIconSvg(row.status)}</span>
+            <span class="ios-cond-name">${escapeHtml(row.label)}</span>
+            <span class="ios-cond-val mono">${escapeHtml(row.value)}</span>
+          </li>
+        `).join('');
+      }
+      renderScreenFit(r);
     }
 
     if (dom.tierExportDot) {
@@ -1203,7 +1443,7 @@
     dom.autofixBar.hidden = !fix;
     renderAutofixSummary(r);
 
-    const renderedChecks = [...(r.checks || [])];
+    const renderedChecks = [...(r.checks || [])].filter((c) => c.id !== 'aspect');
     if (state.motionScanning) {
       renderedChecks.push({
         status: 'warn',
@@ -1247,6 +1487,61 @@
     updateRecommendedButtonVisibility();
   }
 
+  function renderScreenFit(r) {
+    if (!state.metadata || !dom.screenFitCategories) return;
+    const outW = r?.output_width ?? state.metadata.width;
+    const outH = r?.output_height ?? state.metadata.height;
+    const ratio = outW / Math.max(1, outH);
+
+    // Broad device categories covering phones, landscape tablets, foldables/vertical tablets, and widescreen displays.
+    const categories = [
+      {
+        id: 'iphone',
+        title: t('screenFit.catPhone'),
+        devices: t('screenFit.catPhoneDevices'),
+        targetRatio: 884 / 1920,
+      },
+      {
+        id: 'ipad',
+        title: t('screenFit.catTablet'),
+        devices: t('screenFit.catTabletDevices'),
+        targetRatio: 4 / 3,
+      },
+      {
+        id: 'foldable',
+        title: t('screenFit.catFoldable'),
+        devices: t('screenFit.catFoldableDevices'),
+        targetRatio: 3 / 4,
+      },
+      {
+        id: 'original',
+        title: t('screenFit.catWide'),
+        devices: t('screenFit.catWideDevices'),
+        targetRatio: 16 / 9,
+      },
+    ];
+
+    dom.screenFitCategories.innerHTML = categories.map((cat) => {
+      const mismatch = Math.max(ratio / cat.targetRatio, cat.targetRatio / ratio);
+      const isNative = mismatch <= 1.38;
+      const isClose = mismatch <= 1.85;
+      const badgeText = isNative
+        ? t('screenFit.fullFit')
+        : isClose ? t('screenFit.minimalCrop') : t('screenFit.cropSides');
+      const badgeClass = isNative ? '' : 'info';
+      const active = state.previewMode === cat.id;
+      return `
+        <button class="screen-fit-card ${active ? 'active' : ''}" type="button" data-preview-cat="${cat.id}">
+          <div class="screen-fit-top">
+            <span class="screen-fit-device">${escapeHtml(cat.title)}</span>
+            <span class="screen-fit-badge ${badgeClass}">${escapeHtml(badgeText)}</span>
+          </div>
+          <div class="screen-fit-detail">${escapeHtml(cat.devices)}</div>
+        </button>
+      `;
+    }).join('');
+  }
+
   /** Computes all adjustments needed to bring a clip to full Lock Screen wallpaper readiness. */
   function wallpaperFix() {
     const r = state.readiness;
@@ -1256,13 +1551,14 @@
     const needsResize = hasIssue('size');
     const needsFps = hasIssue('fps');
     const needsCodec = hasIssue('codec');
-    const needsAspect = hasIssue('aspect') && !isEdited();
+    // Never force landscape videos into portrait during Auto-adjust — landscape is native on iPad
+    // Lock Screen and plays on iPhone Lock Screen too. Users reframe for iPhone via Target Screen Fit.
     const needsDuration = hasIssue('duration') && m.duration_sec >= 1.5;
     const needsKeyframe = hasIssue('keyframe') || hasIssue('leadin');
 
     const fix = {
       disablePassthrough: (needsResize || needsFps || needsCodec) && state.losslessPassthrough,
-      framePortrait: needsAspect,
+      framePortrait: false,
       startSec: state.startSec,
       durationSec: state.durationSec,
       keyframeSec: state.keyframeSec,
@@ -1602,20 +1898,38 @@
   // Lock Screen Preview Mode Toggle
   // =========================================================================
 
-  function setLockscreenMode(enabled) {
-    state.lockscreenMode = enabled;
-    dom.btnModeOriginal.classList.toggle('active', !enabled);
-    dom.btnModeOriginal.setAttribute('aria-selected', String(!enabled));
-    dom.btnModeLockscreen.classList.toggle('active', enabled);
-    dom.btnModeLockscreen.setAttribute('aria-selected', String(enabled));
+  function setPreviewMode(mode) {
+    const next = ['original', 'iphone', 'ipad', 'foldable'].includes(mode) ? mode : 'original';
+    state.previewMode = next;
+    state.lockscreenMode = next === 'iphone';
+    const isOrig = next === 'original';
+    const isIphone = next === 'iphone';
+    const isIpad = next === 'ipad';
+    const isFoldable = next === 'foldable';
 
-    dom.previewMediaWrap.classList.toggle('lockscreen-mode', enabled);
-    dom.lockscreenOverlay.hidden = !enabled;
-    if (enabled) {
+    dom.btnModeOriginal.classList.toggle('active', isOrig);
+    dom.btnModeOriginal.setAttribute('aria-selected', String(isOrig));
+    dom.btnModeLockscreen.classList.toggle('active', isIphone);
+    dom.btnModeLockscreen.setAttribute('aria-selected', String(isIphone));
+    dom.btnModeIpad?.classList.toggle('active', isIpad);
+    dom.btnModeIpad?.setAttribute('aria-selected', String(isIpad));
+    dom.btnModeFoldable?.classList.toggle('active', isFoldable);
+    dom.btnModeFoldable?.setAttribute('aria-selected', String(isFoldable));
+
+    dom.previewMediaWrap.classList.toggle('lockscreen-mode', isIphone);
+    dom.previewMediaWrap.classList.toggle('ipad-lockscreen-mode', isIpad);
+    dom.previewMediaWrap.classList.toggle('foldable-lockscreen-mode', isFoldable);
+    dom.lockscreenOverlay.hidden = isOrig;
+    if (!isOrig) {
       updateLockScreenClock();
     }
     renderAdjust();
+    renderScreenFit(state.readiness);
     if (state.fullscreenOpen) syncFullscreenPreview();
+  }
+
+  function setLockscreenMode(enabled) {
+    setPreviewMode(enabled ? 'iphone' : 'original');
   }
 
   function applyFramingPreset(presetName) {
@@ -1686,20 +2000,31 @@
     dom.fsBackdrop.src = dom.previewBackdrop.src || '';
     dom.fsTimecode.textContent = dom.stageTimecode.textContent || formatTimecode(state.keyframeSec);
 
-    dom.fsMediaWrap.classList.toggle('lockscreen-mode', state.lockscreenMode);
-    dom.fsLockscreenOverlay.hidden = !state.lockscreenMode;
-    dom.btnFsOriginal.classList.toggle('active', !state.lockscreenMode);
-    dom.btnFsOriginal.setAttribute('aria-selected', String(!state.lockscreenMode));
-    dom.btnFsLockscreen.classList.toggle('active', state.lockscreenMode);
-    dom.btnFsLockscreen.setAttribute('aria-selected', String(state.lockscreenMode));
+    const isOrig = state.previewMode === 'original';
+    const isIphone = state.previewMode === 'iphone';
+    const isIpad = state.previewMode === 'ipad';
+    const isFoldable = state.previewMode === 'foldable';
+    dom.fsMediaWrap.classList.toggle('lockscreen-mode', isIphone);
+    dom.fsMediaWrap.classList.toggle('ipad-lockscreen-mode', isIpad);
+    dom.fsMediaWrap.classList.toggle('foldable-lockscreen-mode', isFoldable);
+    dom.fsLockscreenOverlay.hidden = isOrig;
+    dom.btnFsOriginal.classList.toggle('active', isOrig);
+    dom.btnFsOriginal.setAttribute('aria-selected', String(isOrig));
+    dom.btnFsLockscreen.classList.toggle('active', isIphone);
+    dom.btnFsLockscreen.setAttribute('aria-selected', String(isIphone));
+    dom.btnFsIpad?.classList.toggle('active', isIpad);
+    dom.btnFsIpad?.setAttribute('aria-selected', String(isIpad));
+    dom.btnFsFoldable?.classList.toggle('active', isFoldable);
+    dom.btnFsFoldable?.setAttribute('aria-selected', String(isFoldable));
 
     for (const el of [dom.fsImage, dom.fsVideo]) {
-      el.style.cssText = state.lockscreenMode
+      el.style.cssText = isIphone
         ? `width:${width * 100}%;height:${height * 100}%;`
           + `left:${(0.5 + offsetX - width / 2) * 100}%;top:${(0.5 + offsetY - height / 2) * 100}%`
         : '';
     }
-    dom.fsBackdrop.hidden = !state.lockscreenMode || covers || !blurredBackground;
+    dom.fsBackdrop.hidden = !isIphone || covers || !blurredBackground || activeCollagePaths().length > 0;
+    renderCollageStage(dom.fsCollageStage, dom.previewImage.src);
     updateLockScreenClock();
     const described = state.readiness ? I18n.describeReadiness(state.readiness, state.metadata, state) : null;
     const hasWarn = (described?.checks || []).some((c) => c.status === 'warn') || state.motion?.status === 'warn';
@@ -1712,16 +2037,55 @@
     if (!dom.fsVideo) return;
     dom.fsVideo.pause();
     dom.fsVideo.hidden = true;
+    dom.fsCollageStage?.querySelectorAll('video').forEach((v) => {
+      v.pause();
+      v.hidden = true;
+    });
     dom.btnFsPlay?.classList.remove('playing');
   }
 
   async function playFullscreenPreview() {
     if (!state.metadata || !isTauri() || !dom.fsVideo) return;
-    const video = dom.fsVideo;
-    if (!video.hidden) {
+    if (dom.btnFsPlay?.classList.contains('playing')) {
       stopFullscreenPlayback();
       return;
     }
+    const extras = state.collageSlots.filter(Boolean);
+    if (extras.length > 0 && dom.fsCollageStage && !dom.fsCollageStage.hidden) {
+      const paths = [state.metadata.path, ...extras.map((s) => s.path)];
+      const videos = Array.from(dom.fsCollageStage.querySelectorAll('video'));
+      const end = state.startSec + state.durationSec;
+      try {
+        await Promise.all(videos.map(async (v, idx) => {
+          const src = window.__TAURI__.core.convertFileSrc(paths[idx]);
+          if (v.src !== src) v.src = src;
+          v.currentTime = idx === 0 ? state.startSec : 0;
+          v.playbackRate = settleRate(0);
+          await v.play();
+          v.hidden = false;
+        }));
+        dom.btnFsPlay.classList.add('playing');
+      } catch (err) {
+        if (err.name === 'AbortError') return;
+        stopFullscreenPlayback();
+        showToast(t('error.playPreview'), 'error');
+        return;
+      }
+      const primary = videos[0];
+      const watchFsCollage = () => {
+        if (!dom.btnFsPlay.classList.contains('playing') || !state.fullscreenOpen) return;
+        if (!primary || primary.ended || primary.currentTime >= end) {
+          stopFullscreenPlayback();
+          return;
+        }
+        const rate = settleRate(primary.currentTime - state.startSec);
+        videos.forEach((v) => { v.playbackRate = rate; });
+        requestAnimationFrame(watchFsCollage);
+      };
+      watchFsCollage();
+      return;
+    }
+    const video = dom.fsVideo;
     const src = window.__TAURI__.core.convertFileSrc(state.metadata.path);
     const end = state.startSec + state.durationSec;
     try {
@@ -1770,7 +2134,7 @@
 
   function isEdited() {
     const { zoom, offsetX, offsetY, settle } = state.edit;
-    return zoom !== 1 || offsetX !== 0 || offsetY !== 0 || settle !== 0;
+    return zoom !== 1 || offsetX !== 0 || offsetY !== 0 || settle !== 0 || activeCollagePaths().length > 0;
   }
 
   /** Size of the video on the phone screen at 100%, where 1 is the full screen width or height. */
@@ -1847,7 +2211,9 @@
     const edited = isEdited();
     dom.rangeZoom.value = String(zoomToSlider(zoom));
     dom.valZoom.textContent = `${Math.round(zoom * 100)}%`;
-    dom.adjustBackgroundRow.hidden = covers;
+    // Keep background selector mounted so dragging Size never reflows/jumps the bottom dock width!
+    dom.adjustBackgroundRow.hidden = false;
+    dom.adjustBackgroundRow.classList.toggle('is-disabled', covers);
     dom.btnBackgroundBlur.classList.toggle('active', blurredBackground);
     dom.btnBackgroundBlur.setAttribute('aria-pressed', String(blurredBackground));
     dom.btnBackgroundBlack.classList.toggle('active', !blurredBackground);
@@ -1958,6 +2324,8 @@
     dom.btnAdjustFit.addEventListener('click', () => setEdit({ zoom: fitZoom(), offsetX: 0, offsetY: 0 }));
     dom.btnAdjustReset.addEventListener('click', () => {
       state.activeFramingPreset = null;
+      state.collageSlots = [null, null];
+      renderCollageUI();
       state.autoAdjustChanges = state.autoAdjustChanges.filter((c) => c.key !== 'autofix.changeAspect');
       setEdit({ ...NO_EDIT });
     });
@@ -2059,6 +2427,7 @@
           offset_y: state.edit.offsetY,
           blurred_background: state.edit.blurredBackground,
           settle: state.edit.settle,
+          collage_videos: activeCollagePaths(),
         } : null,
       };
 
@@ -2070,7 +2439,6 @@
 
       renderResult();
       dom.deliverySection.hidden = false;
-      setInspectorTier('export');
       dom.deliverySection.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 
       if (record.wallpaper_ready) showToast(t('toast.converted'), 'success');
@@ -3174,20 +3542,41 @@
     });
 
     dom.btnPlayPreview.addEventListener('click', playPreview);
-    dom.btnModeOriginal.addEventListener('click', () => setLockscreenMode(false));
-    dom.btnModeLockscreen.addEventListener('click', () => setLockscreenMode(true));
+    dom.btnModeOriginal.addEventListener('click', () => setPreviewMode('original'));
+    dom.btnModeLockscreen.addEventListener('click', () => setPreviewMode('iphone'));
+    dom.btnModeIpad?.addEventListener('click', () => setPreviewMode('ipad'));
+    dom.btnModeFoldable?.addEventListener('click', () => setPreviewMode('foldable'));
     dom.btnFullscreenInspect?.addEventListener('click', openFullscreenInspect);
+    dom.screenFitCategories?.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-preview-cat]');
+      if (!btn) return;
+      setPreviewMode(btn.dataset.previewCat);
+    });
+    dom.btnFitForIphone?.addEventListener('click', () => {
+      setPreviewMode('iphone');
+      setDockTab('framing');
+    });
 
-    dom.btnTierMotion?.addEventListener('click', () => setInspectorTier('motion'));
-    dom.btnTierExport?.addEventListener('click', () => setInspectorTier('export'));
-    dom.btnCtaVerdict?.addEventListener('click', () => setInspectorTier('export'));
+    dom.dockTabs?.forEach((btn) => {
+      btn.addEventListener('click', () => setDockTab(btn.dataset.dockTab));
+    });
+    dom.btnCtaVerdict?.addEventListener('click', () => {
+      dom.passVerdictBanner?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    });
+    dom.btnCollagePick1?.addEventListener('click', () => pickCollageVideo(0));
+    dom.btnCollagePick2?.addEventListener('click', () => pickCollageVideo(1));
+    dom.btnCollageRemove1?.addEventListener('click', () => removeCollageVideo(0));
+    dom.btnCollageRemove2?.addEventListener('click', () => removeCollageVideo(1));
+    dom.btnCollageClear?.addEventListener('click', clearCollage);
     dom.framingPresetButtons?.forEach((btn) => {
       btn.addEventListener('click', () => applyFramingPreset(btn.dataset.framePreset));
     });
 
     dom.btnFsPlay?.addEventListener('click', playFullscreenPreview);
-    dom.btnFsOriginal?.addEventListener('click', () => setLockscreenMode(false));
-    dom.btnFsLockscreen?.addEventListener('click', () => setLockscreenMode(true));
+    dom.btnFsOriginal?.addEventListener('click', () => setPreviewMode('original'));
+    dom.btnFsLockscreen?.addEventListener('click', () => setPreviewMode('iphone'));
+    dom.btnFsIpad?.addEventListener('click', () => setPreviewMode('ipad'));
+    dom.btnFsFoldable?.addEventListener('click', () => setPreviewMode('foldable'));
     dom.btnFsToggleHud?.addEventListener('click', () => {
       state.fullscreenHudVisible = !state.fullscreenHudVisible;
       if (dom.fsHud) dom.fsHud.hidden = !state.fullscreenHudVisible;
@@ -3454,6 +3843,7 @@
     renderSettings();
     renderTransferModal();
     renderAuditReport();
+    renderCollageUI();
     if (state.fullscreenOpen) syncFullscreenPreview();
   }
 

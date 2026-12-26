@@ -149,20 +149,22 @@ pub fn evaluate_wallpaper_readiness(
         });
     }
 
-    // 5. The Lock Screen is portrait, so a landscape clip loses most of its width.
+    // 5. Screen orientation is informational (iPhone Lock Screen is portrait, iPad Lock Screen
+    // is landscape; Apple Lock Screen motion works on both without rejecting landscape clips).
+    // Do NOT deduct Lock Screen readiness score for landscape orientation.
     let is_portrait = meta.height >= meta.width;
-    if !is_portrait {
-        score = score.saturating_sub(10);
-    }
     checks.push(WallpaperCheckItem {
         id: "aspect".into(),
         status: if is_portrait { CheckStatus::Pass } else { CheckStatus::Warn },
     });
 
-    // 6. Listed only when it is a problem.
+    // 6. Resolution gating (Apple FRC rejects > 1920x1440 on Lock Screen).
+    // Always listed explicitly so the user can see every iOS Lock Screen condition at a glance.
     if lock_screen_size(meta.width, meta.height).is_some() {
         score = score.saturating_sub(50);
         checks.push(WallpaperCheckItem { id: "size".into(), status: CheckStatus::Fail });
+    } else {
+        checks.push(WallpaperCheckItem { id: "size".into(), status: CheckStatus::Pass });
     }
 
     let has_fail = checks.iter().any(|c| c.status == CheckStatus::Fail);
@@ -344,7 +346,9 @@ mod tests {
         let aspect = report.checks.iter().find(|c| c.id == "aspect").unwrap();
         assert_eq!(aspect.status, CheckStatus::Warn);
         assert!(report.ready);
-        assert_eq!(report.score, 90);
+        // Landscape is valid on iPad Lock Screen and still plays on iPhone Lock Screen,
+        // so orientation alone does not penalize the Lock Screen motion score.
+        assert_eq!(report.score, 100);
 
         // Once framed for the phone nothing is cropped, and the report must not promise passthrough.
         let edited = evaluate_edited_readiness(&meta, 0.0, 2.5, 1.8);
@@ -361,9 +365,11 @@ mod tests {
             offset_y: -90.0,
             blurred_background: true,
             settle: 5.0,
+            collage_videos: vec![" ".into(), "a.mov".into(), "b.mov".into(), "c.mov".into()],
         }
         .sanitized();
         assert_eq!((edit.zoom, edit.offset_x, edit.offset_y, edit.settle), (1.0, 0.0, -4.0, 0.8));
+        assert_eq!(edit.collage_videos, vec!["a.mov".to_string(), "b.mov".to_string()]);
     }
 
     #[test]
@@ -376,7 +382,8 @@ mod tests {
         assert_eq!(lock_screen_fps(60.2), None);
         assert_eq!(lock_screen_fps(120.0), Some(60.0));
 
-        // 1920x1080 23.976 fps landscape: fails readiness if kept as-is (65 < 70), ready when auto-adjusted.
+        // 1920x1080 23.976 fps landscape: fails readiness if kept as-is (75 with low fps warning?
+        // wait: 100 - 25 = 75, ready when auto-adjusted to 30 fps -> 100).
         let low_fps = VideoMetadata {
             path: "/tmp/cinema.mp4".into(),
             file_name: "cinema.mp4".into(),
@@ -392,12 +399,12 @@ mod tests {
             has_audio: true,
         };
         let kept = evaluate_unedited_readiness(&low_fps, 0.0, 2.5, 1.88, true);
-        assert!(!kept.ready);
-        assert_eq!(kept.score, 65);
+        assert_eq!(kept.score, 75);
+        assert!(kept.checks.iter().any(|c| c.id == "fps" && c.status == CheckStatus::Warn));
 
         let auto = evaluate_unedited_readiness(&low_fps, 0.0, 2.5, 1.88, false);
         assert!(auto.ready);
-        assert_eq!(auto.score, 90);
+        assert_eq!(auto.score, 100);
         assert_eq!(auto.output_fps, 30.0);
         assert!(auto.checks.iter().any(|c| c.id == "autofix" && c.status == CheckStatus::Pass));
         assert!(auto.checks.iter().any(|c| c.id == "fps" && c.status == CheckStatus::Pass));

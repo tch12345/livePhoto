@@ -105,3 +105,28 @@ Inspired by pro wallpaper tools (**Vellum**, **intoLive**), all presets map clea
   - 1979 zero `mvhd` timestamp (`settlingEffectTimestampIntegrity = 1`)
 - End-to-end real Live Photo audit test on Windows using `LP_BLACKBOX_VIDEO` (generate a real Live Photo with `convert_video_to_live_photo`, then run `audit_live_photo` on the finished files and assert ALL official Apple flags = `0`!).
 - `node --test tests/i18n.test.mjs tests/qr.test.mjs`, `cargo clippy`, `cargo test`, hot-deploy Windows app, and verify all 4 platform builds on GitHub Actions.
+
+---
+
+## 7. v0.7.1 Update — Pro NLE Bottom Dock & 3-Video Lock Screen Collage
+
+1. **Pro NLE Bottom Editing Dock**:
+   - Moved **Lock Screen Framing Styles**, **3-Video Lock Screen Collage**, and the **2D (X/Y) Settling Curve Pad** out of the narrow 296 px right sidebar into a full-width, 3-tab bottom dock directly beneath the video preview stage (`Timeline` | `Lock Screen & 3-Video Collage` | `2D Settling Curve (X/Y)`).
+   - The right Inspector now focuses exclusively on Source Specs, iOS Lock Screen Pass/Risk/Fail Readiness + Auto-Adjust, Passthrough, and Delivery / Official Apple Audit.
+2. **3-Video Lock Screen Triptych Collage**:
+   - Added `ClipEdit.collage_videos: Vec<String>` (up to 2 extra video paths stacked with the main video into a 2- or 3-panel vertical `884×1920` iPhone Lock Screen collage with even `12px` black cinema divider bars).
+   - Live WYSIWYG 2/3-panel stacked preview in both Studio Stage and Full-Screen Inspect, with synchronized multi-`<video>` `LIVE` playback following the active settling curve.
+   - Windows FFmpeg composer (`collage_filter` in `crates/windows-bridge/src/lib.rs`) loops shorter secondary clips (`-stream_loop -1`) so no panel drops frames early, skips single-video high-res cover overwrite so the stacked triptych still cover stays intact, and passes all 9 official Apple `VCPSettlingEffectAnalyzer` flags (`canEnableSettling: YES`).
+3. **Typography, Spacing & Explicit 7-Condition iOS Lock Screen Checklist**:
+   - Added Windows-native font fallbacks (`Segoe UI Variable`, `Segoe UI`, `Microsoft YaHei UI`, `Cascadia Mono`, `Consolas`) and widened Inspector (`320px`) with `white-space: nowrap` + `min-height` on pill/tab controls so text never wraps onto 2 lines or clips borders.
+   - `wallpaper.rs` now always emits Resolution (`size`: `Pass` / `Fail`), and the Studio Verdict Card renders all **7 Apple iOS Lock Screen Gating Conditions** explicitly in one scannable matrix:
+     1. Clip Duration (`1.5–3.0s`)
+     2. Resolution (`≤ 1920×1440`)
+     3. Frame Rate (`24–60 fps`)
+     4. FRC Lead-in (`≥ 14 frames`)
+     5. Cover Frame Alignment (`still-image-time` / PTS)
+     6. Motion Smoothness (no frozen runs / hard cuts)
+     7. Lock Screen 3 Metadata Atoms (`content.identifier`, `still-image-time`, `live-photo-info`)
+   - **Separate Target Screen Fit Section (`iPhone Portrait` vs `iPad Landscape`)**: Landscape orientation no longer penalizes Lock Screen motion score (`100/100 PASS`), no longer triggers false `RISK`, and is never forcibly cropped by Auto-adjust; added a dedicated Target Screen Fit card in the Inspector plus an **iPad Lock Screen** landscape preview mode alongside `Original` and `iPhone Lock Screen`.
+   - **Zero Dock Layout Jumps**: Locked `.studio-stage-column` / `.studio-bottom-dock` with `min-width: 0; overflow: hidden;` and kept `#adjust-background-row` always mounted (`.is-disabled` when covered) so dragging Size never causes width jumps or clipping.
+   - Recorded all UI/UX traps permanently in `.agents/rules/3-traps.md` for future agents.

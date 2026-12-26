@@ -651,8 +651,56 @@ fn settle_filter(duration: f64, cover: f64, strength: f64) -> String {
     format!("setpts='if(lt(T,{cover:.6}),{before},{after})/TB'")
 }
 
+/// Builds an FFmpeg `filter_complex` string that stacks 2 or 3 videos vertically into an iPhone
+/// Lock Screen triptych/split collage (`cw × ch`, crisp black cinema dividers) with optional
+/// settling curve.
+fn collage_filter(
+    (cw, ch): (u32, u32),
+    panel_count: usize,
+    source_fps: f64,
+    duration: f64,
+    cover: f64,
+    edit: &ClipEdit,
+) -> String {
+    let n = panel_count.clamp(2, 3) as u32;
+    // Even cinema divider bar (12px at 1920h) so YUV420p dimensions stay strictly even.
+    let gap = (((f64::from(ch) * 0.00625).round() as u32) / 2 * 2).max(4);
+    let usable_h = ch.saturating_sub(gap * (n - 1));
+    let base_h = (usable_h / n) & !1;
+    let last_h = (usable_h.saturating_sub(base_h * (n - 1))) & !1;
+
+    let mut parts = Vec::new();
+    let mut stack_inputs = String::new();
+    for i in 0..n {
+        let ph = if i + 1 == n { last_h } else { base_h };
+        let pad_suffix = if i + 1 < n {
+            format!(",pad={cw}:{}:0:0:black", ph + gap)
+        } else {
+            String::new()
+        };
+        parts.push(format!(
+            "[{i}:v]format=yuv420p,scale={cw}:{ph}:force_original_aspect_ratio=increase,crop={cw}:{ph},setsar=1{pad_suffix}[p{i}]"
+        ));
+        stack_inputs.push_str(&format!("[p{i}]"));
+    }
+
+    let timing = if edit.settle > 0.001 {
+        format!(",{},fps=60", settle_filter(duration, cover, edit.settle))
+    } else if let Some(target_fps) = livephoto_core::lock_screen_fps(source_fps) {
+        format!(",fps={}", target_fps.round() as u32)
+    } else {
+        ",fps=30".to_string()
+    };
+
+    parts.push(format!(
+        "{stack_inputs}vstack=inputs={n}:shortest=1,scale={cw}:{ch},setsar=1{timing}[out]"
+    ));
+    parts.join(";")
+}
+
 /// Renders the framing and settling choices into a movie of the given size at `output_path` using FFmpeg,
-/// matching the macOS `render_wallpaper_edit` contract.
+/// matching the macOS `render_wallpaper_edit` contract. Supports 2- or 3-video vertical Lock Screen
+/// collages when `edit.collage_videos` is non-empty.
 pub fn render_wallpaper_edit(
     video_path: &str,
     output_path: &str,
@@ -669,51 +717,109 @@ pub fn render_wallpaper_edit(
     let dur_str = format!("{length:.3}");
     // Slow down into a real frame, not a moment between two.
     let cover = (((keyframe_sec - start).clamp(0.0, length) + 0.001) * source.fps).floor() / source.fps;
-    let filter = edit_filter(
-        (source.width, source.height),
-        (width, height),
-        source.fps,
-        length,
-        cover,
-        &edit.sanitized(),
-    );
+    let sanitized = edit.sanitized();
 
-    run_command_checked(
-        "ffmpeg",
-        &[
-            "-y",
-            "-v",
-            "error",
-            "-ss",
-            &start_str,
-            "-i",
-            video_path,
-            "-t",
-            &dur_str,
-            "-filter_complex",
-            &filter,
-            "-map",
-            "[out]",
-            "-map",
-            "0:a?",
-            "-c:v",
-            "libx265",
-            "-crf",
-            "16",
-            "-g",
-            "30",
-            "-tag:v",
-            "hvc1",
-            "-c:a",
-            "aac",
-            "-b:a",
-            "192k",
-            "-map_metadata",
-            "-1",
-            output_path,
-        ],
-        "write_failed",
-    )?;
+    if !sanitized.collage_videos.is_empty() {
+        for extra in &sanitized.collage_videos {
+            if !Path::new(extra).is_file() {
+                return Err(BridgeError::native("file_missing", extra));
+            }
+        }
+        let panel_count = 1 + sanitized.collage_videos.len();
+        let filter = collage_filter((width, height), panel_count, source.fps, length, cover, &sanitized);
+        let mut args: Vec<String> = vec![
+            "-y".into(),
+            "-v".into(),
+            "error".into(),
+            "-ss".into(),
+            start_str,
+            "-t".into(),
+            dur_str.clone(),
+            "-i".into(),
+            video_path.to_string(),
+        ];
+        for extra in &sanitized.collage_videos {
+            args.push("-stream_loop".into());
+            args.push("-1".into());
+            args.push("-t".into());
+            args.push(dur_str.clone());
+            args.push("-i".into());
+            args.push(extra.clone());
+        }
+        args.extend([
+            "-filter_complex".into(),
+            filter,
+            "-map".into(),
+            "[out]".into(),
+            "-map".into(),
+            "0:a?".into(),
+            "-t".into(),
+            dur_str,
+            "-c:v".into(),
+            "libx265".into(),
+            "-crf".into(),
+            "16".into(),
+            "-g".into(),
+            "30".into(),
+            "-tag:v".into(),
+            "hvc1".into(),
+            "-c:a".into(),
+            "aac".into(),
+            "-b:a".into(),
+            "192k".into(),
+            "-map_metadata".into(),
+            "-1".into(),
+            output_path.to_string(),
+        ]);
+        let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        run_command_checked("ffmpeg", &arg_refs, "write_failed")?;
+    } else {
+        let filter = edit_filter(
+            (source.width, source.height),
+            (width, height),
+            source.fps,
+            length,
+            cover,
+            &sanitized,
+        );
+
+        run_command_checked(
+            "ffmpeg",
+            &[
+                "-y",
+                "-v",
+                "error",
+                "-ss",
+                &start_str,
+                "-i",
+                video_path,
+                "-t",
+                &dur_str,
+                "-filter_complex",
+                &filter,
+                "-map",
+                "[out]",
+                "-map",
+                "0:a?",
+                "-c:v",
+                "libx265",
+                "-crf",
+                "16",
+                "-g",
+                "30",
+                "-tag:v",
+                "hvc1",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "192k",
+                "-map_metadata",
+                "-1",
+                output_path,
+            ],
+            "write_failed",
+        )?;
+    }
 
     let times = frame_times(output_path)?;
     ensure_complete(&times, length)?;
@@ -1081,7 +1187,20 @@ mod tests {
     }
 
     fn edit(zoom: f64, blurred_background: bool, settle: f64) -> ClipEdit {
-        ClipEdit { zoom, offset_x: 0.1, offset_y: -0.1, blurred_background, settle }
+        ClipEdit { zoom, offset_x: 0.1, offset_y: -0.1, blurred_background, settle, collage_videos: Vec::new() }
+    }
+
+    #[test]
+    fn collage_filter_builds_exact_even_triptych_panels() {
+        let f3 = collage_filter(ClipEdit::CANVAS, 3, 30.0, 2.4, 1.8, &ClipEdit::UNCHANGED);
+        assert!(f3.contains("scale=884:632:force_original_aspect_ratio=increase,crop=884:632"), "{f3}");
+        assert!(f3.contains("pad=884:644:0:0:black"), "{f3}");
+        assert!(f3.contains("[p0][p1][p2]vstack=inputs=3:shortest=1,scale=884:1920"), "{f3}");
+
+        let f2 = collage_filter(ClipEdit::CANVAS, 2, 30.0, 2.4, 1.8, &edit(1.0, true, 0.35));
+        assert!(f2.contains("scale=884:954:force_original_aspect_ratio=increase,crop=884:954"), "{f2}");
+        assert!(f2.contains("[p0][p1]vstack=inputs=2:shortest=1,scale=884:1920"), "{f2}");
+        assert!(f2.contains("setpts=") && f2.contains("fps=60"), "{f2}");
     }
 
     #[test]
@@ -1251,6 +1370,44 @@ mod tests {
             assert_eq!((result.width, result.height), ClipEdit::CANVAS);
             assert!((result.keyframe_offset_sec - clip.keyframe_sec).abs() < 0.002, "{name}");
         }
+
+        // 3-video vertical Lock Screen triptych collage -> must produce 884x1920 and pass Official Apple Audit!
+        let collage_edit = ClipEdit {
+            collage_videos: vec![video.clone(), video.clone()],
+            settle: 0.35,
+            ..ClipEdit::UNCHANGED
+        };
+        let collage_movie = out("collage3.mov");
+        let collage_clip = render_wallpaper_edit(&video, &collage_movie, 0.0, 2.4, 1.8, &collage_edit, ClipEdit::CANVAS).unwrap();
+        let collage_res = convert_video_to_live_photo(
+            &collage_movie,
+            &out("collage3"),
+            0.0,
+            collage_clip.duration_sec,
+            collage_clip.keyframe_sec,
+            true,
+        )
+        .unwrap();
+        assert_eq!((collage_res.width, collage_res.height), ClipEdit::CANVAS);
+        let c_mov_bytes = fs::read(&collage_res.video_path).unwrap();
+        let c_img_bytes = fs::read(&collage_res.image_path).unwrap();
+        let c_meta = probe_video(&collage_res.video_path).unwrap();
+        let (c_shown, c_all) = probe_frame_times(&collage_res.video_path).unwrap();
+        let c_audit = livephoto_core::evaluate_official_live_audit(livephoto_core::LiveAuditInput {
+            mov_path: collage_res.video_path.clone(),
+            still_path: Some(collage_res.image_path.clone()),
+            metadata: c_meta,
+            mov_atoms: livephoto_core::inspect_mov_atoms(&c_mov_bytes),
+            still_info: Some(livephoto_core::inspect_still_asset_id(&c_img_bytes)),
+            shown_frame_times: c_shown,
+            all_packet_count: c_all,
+            motion: None,
+        });
+        assert!(
+            c_audit.can_enable_settling,
+            "3-video collage failed official Apple Live Audit:\n{}",
+            c_audit.apple_status_dump
+        );
 
         // Its index is at the front, so a cut-off copy still opens and claims its full length.
         let whole = out("whole.mov");

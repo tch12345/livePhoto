@@ -308,9 +308,10 @@ fn convert_into_staging(
     )?;
     // Upgrade the still cover to full source resolution (e.g. native 4K) while keeping the
     // Lock-Screen-safe video resolution, matching how iPhone's own Camera pairs high-res stills
-    // with 1440x1920 videos.
+    // with 1440x1920 videos. Skip for multi-video collages so the stacked triptych cover stays intact.
+    let is_collage = !edit.collage_videos.is_empty();
     let source = platform::probe_video(&request.video_path)?;
-    if source.width.max(source.height) > size.0.max(size.1) {
+    if !is_collage && source.width.max(source.height) > size.0.max(size.1) {
         let cover_time = request.start_sec.max(0.0) + result.keyframe_offset_sec;
         platform::write_high_res_cover(
             &request.video_path,

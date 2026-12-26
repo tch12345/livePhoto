@@ -206,6 +206,12 @@ pub fn render_wallpaper_edit(
     let c_video = CString::new(video_path).map_err(|_| BridgeError::InvalidString)?;
     let c_out = CString::new(output_path).map_err(|_| BridgeError::InvalidString)?;
     let edit = edit.sanitized();
+    if !edit.collage_videos.is_empty() {
+        return Err(BridgeError::Native {
+            code: "collage_macos_pending".into(),
+            detail: "3-video Lock Screen collage export currently uses the Windows FFmpeg composer".into(),
+        });
+    }
     // SAFETY: both C strings remain alive during the synchronous Swift call.
     unsafe {
         consume_c_json(lp_render_wallpaper_edit(
