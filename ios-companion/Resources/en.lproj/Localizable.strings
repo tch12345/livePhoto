@@ -260,3 +260,10 @@
 "error.outputNoVideoTrack" = "Output movie has no video track.";
 "error.outputBadFrameCount" = "Output movie has an invalid frame count (%d frames).";
 "error.incompleteVideoRead" = "Video ended early (read %.2fs of expected %.2fs).";
+"studio.fullscreen.open" = "Full-Screen Inspect";
+"studio.fullscreen.close" = "Close Full Screen";
+"studio.inspector.tier" = "Inspector Layer";
+"studio.inspector.tierReadiness" = "Readiness";
+"studio.inspector.tierExport" = "Export & Audit";
+"studio.inspector.exportEmpty" = "Tap Create & Save Live Photo below to inspect official Apple settling flags and share to Android.";
+"studio.audit.disclosure" = "Official Apple Settling Flags";

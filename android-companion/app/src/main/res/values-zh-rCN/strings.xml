@@ -153,4 +153,6 @@
     <string name="error_not_motion_photo">所选 JPEG 不包含安卓动态照片内嵌视频，请从相册选择动态照片。</string>
     <string name="error_transfer_failed">传输失败：%1$s</string>
     <string name="error_server_failed">本地传输服务启动失败：%1$s</string>
+    <string name="studio_fullscreen_open">全屏检查</string>
+    <string name="studio_fullscreen_close">退出全屏</string>
 </resources>

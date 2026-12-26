@@ -141,6 +141,12 @@ pub fn extract_frame_preview(
     unsafe { consume_c_json(lp_extract_frame_data_url(c_path.as_ptr(), time_sec, max_width)) }
 }
 
+/// Frame-level packet PTS table is currently queried via FFprobe on Windows; on macOS we return
+/// an empty list so `live_audit` falls back cleanly to binary QuickTime `mvhd`/`elst` bounds.
+pub fn probe_frame_times(_movie_path: &str) -> Result<(Vec<f64>, u32), BridgeError> {
+    Ok((Vec::new(), 0))
+}
+
 /// Pixel-level motion scanning is currently implemented via FFmpeg on Windows; on macOS we return
 /// `total_frames: 0` to signal honestly that pixel smoothness was not measured.
 pub fn analyze_clip_motion(

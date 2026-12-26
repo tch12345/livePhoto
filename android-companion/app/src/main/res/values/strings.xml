@@ -153,4 +153,6 @@
     <string name="error_not_motion_photo">The selected JPEG does not contain an embedded Motion Photo video.</string>
     <string name="error_transfer_failed">Transfer failed: %1$s</string>
     <string name="error_server_failed">Could not start local server: %1$s</string>
+    <string name="studio_fullscreen_open">Full-Screen Inspect</string>
+    <string name="studio_fullscreen_close">Close Full Screen</string>
 </resources>

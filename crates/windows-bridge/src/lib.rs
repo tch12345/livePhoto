@@ -274,6 +274,12 @@ pub fn extract_frame_preview(
     })
 }
 
+/// Reads exact rational displayed frame presentation times (`pts * time_base`) and total packet count.
+pub fn probe_frame_times(movie_path: &str) -> Result<(Vec<f64>, u32), BridgeError> {
+    let times = frame_times(movie_path)?;
+    Ok((times.shown, times.all_packets))
+}
+
 /// Scans the selected clip window at low resolution (80x45 grayscale) to measure frozen frames
 /// and abrupt scene-cut spikes that cause iOS Lock Screen FRC settling to fail.
 pub fn analyze_clip_motion(
@@ -1209,6 +1215,29 @@ mod tests {
             assert!((result.duration_sec - 2.5).abs() < tolerance, "{}s", result.duration_sec);
             assert!((result.keyframe_offset_sec - 1.9).abs() < 0.04, "{}", result.keyframe_offset_sec);
             assert!(image_thumbnail(&result.image_path, 148).unwrap().starts_with("data:image/jpeg;base64,/9j/"));
+
+            // Reopen the real finished files and verify all official Apple Settling Effect flags = 0!
+            let mov_bytes = fs::read(&result.video_path).unwrap();
+            let img_bytes = fs::read(&result.image_path).unwrap();
+            let atoms = livephoto_core::inspect_mov_atoms(&mov_bytes);
+            let still = livephoto_core::inspect_still_asset_id(&img_bytes);
+            let out_meta = probe_video(&result.video_path).unwrap();
+            let (shown, all_pkts) = probe_frame_times(&result.video_path).unwrap();
+            let audit = livephoto_core::evaluate_official_live_audit(livephoto_core::LiveAuditInput {
+                mov_path: result.video_path.clone(),
+                still_path: Some(result.image_path.clone()),
+                metadata: out_meta,
+                mov_atoms: atoms,
+                still_info: Some(still),
+                shown_frame_times: shown,
+                all_packet_count: all_pkts,
+                motion: None,
+            });
+            assert!(
+                audit.can_enable_settling,
+                "passthrough={passthrough} failed official Apple Live Audit:\n{}",
+                audit.apple_status_dump
+            );
         }
         for (name, zoom, blurred, settle) in
             [("blur", 0.5, true, 0.0), ("black", 0.5, false, 0.0), ("settled", 1.2, true, 0.6)]

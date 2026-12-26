@@ -52,6 +52,16 @@
           <span class="nav-badge" id="nav-history-count" hidden>0</span>
         </button>
 
+        <button class="nav-item" data-view="audit" type="button">
+          <span class="nav-icon" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 20 20" fill="none">
+              <path d="M10 2.5L16.5 5.2V10.2C16.5 14 13.7 16.9 10 18C6.3 16.9 3.5 14 3.5 10.2V5.2L10 2.5Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" />
+              <path d="M7.2 10.2L9.2 12.2L13.2 8.2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+          </span>
+          <span class="nav-label" data-i18n="view.audit"></span>
+        </button>
+
         <button class="nav-item" data-view="devices" type="button">
           <span class="nav-icon" aria-hidden="true">
             <svg width="16" height="16" viewBox="0 0 20 20" fill="none">
@@ -126,6 +136,14 @@
           </button>
 
           <!-- Contextual primary toolbar action (Progressive Disclosure) -->
+          <button class="toolbar-btn" id="title-action-close" type="button" hidden data-i18n-title="title.closeVideo">
+            <svg width="14" height="14" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+              <path d="M5.5 5.5L14.5 14.5M14.5 5.5L5.5 14.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+            </svg>
+            <span data-i18n="title.closeVideo"></span>
+            <kbd class="kbd" data-kbd-mac="⌘W" data-kbd-win="Ctrl+W">⌘W</kbd>
+          </button>
+
           <button class="toolbar-btn" id="title-action-open" type="button" hidden>
             <svg width="14" height="14" viewBox="0 0 20 20" fill="none" aria-hidden="true">
               <path d="M3 6.5A2 2 0 015 4.5H8.2L9.8 6.3H15A2 2 0 0117 8.3V14A2 2 0 0115 16H5A2 2 0 013 14V6.5Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" />
@@ -210,9 +228,17 @@
                     <span class="mono" id="stage-timecode">00:00.00</span>
                   </button>
 
-                  <div class="segmented-control" role="tablist" data-i18n-aria-label="preview.mode">
-                    <button class="seg-btn active" id="btn-mode-original" type="button" role="tab" aria-selected="true" data-i18n="preview.original"></button>
-                    <button class="seg-btn" id="btn-mode-lockscreen" type="button" role="tab" aria-selected="false" data-i18n="preview.lockScreen"></button>
+                  <div class="stage-overlay-right">
+                    <div class="segmented-control" role="tablist" data-i18n-aria-label="preview.mode">
+                      <button class="seg-btn active" id="btn-mode-original" type="button" role="tab" aria-selected="true" data-i18n="preview.original"></button>
+                      <button class="seg-btn" id="btn-mode-lockscreen" type="button" role="tab" aria-selected="false" data-i18n="preview.lockScreen"></button>
+                    </div>
+                    <button class="stage-icon-btn" id="btn-fullscreen-inspect" type="button" data-i18n-title="fullscreen.open" data-i18n-aria-label="fullscreen.open">
+                      <svg width="14" height="14" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                        <path d="M3.5 7.5V3.5H7.5M12.5 3.5H16.5V7.5M16.5 12.5V16.5H12.5M7.5 16.5H3.5V12.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+                      </svg>
+                      <span data-i18n="fullscreen.btn"></span>
+                    </button>
                   </div>
                 </div>
 
@@ -317,10 +343,10 @@
               </div>
             </div>
 
-            <!-- Right Inspector (296px) -->
+            <!-- Right Inspector (Two-Tier Layered Panel) -->
             <aside class="inspector" data-i18n-aria-label="inspector.label">
-              <!-- Source Video Specs -->
-              <section class="inspector-section">
+              <!-- Compact Source Video Specs -->
+              <section class="inspector-section inspector-specs-compact">
                 <div class="section-head">
                   <h3 class="section-title" data-i18n="inspector.specs"></h3>
                   <div class="spec-badges" id="spec-badges"></div>
@@ -345,112 +371,305 @@
                 </div>
               </section>
 
-              <!-- Framing and settling -->
-              <section class="inspector-section">
-                <div class="section-head">
-                  <h3 class="section-title" data-i18n="adjust.title"></h3>
-                  <button class="btn-ghost btn-sm" id="btn-adjust-reset" type="button" data-i18n="adjust.reset" hidden></button>
-                </div>
-                <label class="adjust-row">
-                  <span class="adjust-label" data-i18n="adjust.size"></span>
-                  <input type="range" id="range-zoom" min="0" max="100" step="0.5" value="50" />
-                  <span class="adjust-value mono" id="val-zoom">100%</span>
-                </label>
-                <div class="adjust-buttons">
-                  <button class="btn-secondary btn-sm" id="btn-adjust-fill" type="button" data-i18n="adjust.fill"></button>
-                  <button class="btn-secondary btn-sm" id="btn-adjust-fit" type="button" data-i18n="adjust.fit"></button>
-                </div>
-                <div class="adjust-row" id="adjust-background-row" hidden>
-                  <span class="adjust-label" data-i18n="adjust.background"></span>
-                  <div class="segmented-control" role="group" data-i18n-aria-label="adjust.background">
-                    <button class="seg-btn active" id="btn-background-blur" type="button" aria-pressed="true" data-i18n="adjust.blur"></button>
-                    <button class="seg-btn" id="btn-background-black" type="button" aria-pressed="false" data-i18n="adjust.black"></button>
-                  </div>
-                </div>
-                <p class="adjust-hint" data-i18n="adjust.dragHint"></p>
-                <label class="adjust-row adjust-settle">
-                  <span class="adjust-label" data-i18n="adjust.settle"></span>
-                  <input type="range" id="range-settle" min="0" max="80" step="5" value="0" />
-                  <span class="adjust-value mono" id="val-settle"></span>
-                </label>
-                <div class="xypad-block">
-                  <div class="xypad-head">
-                    <span class="xypad-title" data-i18n="xypad.title"></span>
-                    <span class="xypad-readout mono" id="xypad-readout">75% · 0%</span>
-                  </div>
-                  <div class="xypad-surface" id="motion-xy-pad" role="slider" tabindex="0" data-i18n-aria-label="xypad.aria">
-                    <div class="xypad-grid" aria-hidden="true"></div>
-                    <div class="xypad-safe-zone" id="xypad-safe-zone" aria-hidden="true">
-                      <span class="xypad-safe-label" data-i18n="xypad.passZone"></span>
-                    </div>
-                    <svg class="xypad-curve-svg" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
-                      <path id="xypad-curve-path" d="" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
-                    </svg>
-                    <div class="xypad-cross-x" id="xypad-cross-x" aria-hidden="true"></div>
-                    <div class="xypad-cross-y" id="xypad-cross-y" aria-hidden="true"></div>
-                    <span class="xypad-axis xypad-axis-y" data-i18n="xypad.axisY"></span>
-                    <span class="xypad-axis xypad-axis-x" data-i18n="xypad.axisX"></span>
-                    <div class="xypad-puck" id="xypad-puck" aria-hidden="true"></div>
-                  </div>
-                  <div class="xypad-presets">
-                    <button class="btn-secondary btn-sm xypad-preset" id="btn-xypad-original" type="button" data-i18n="xypad.presetOriginal"></button>
-                    <button class="btn-secondary btn-sm xypad-preset" id="btn-xypad-smooth" type="button" data-i18n="xypad.presetSmooth"></button>
-                    <button class="btn-secondary btn-sm xypad-preset" id="btn-xypad-cinema" type="button" data-i18n="xypad.presetCinema"></button>
-                  </div>
-                </div>
-                <p class="adjust-hint" data-i18n="adjust.settleHint"></p>
-                <p class="adjust-hint adjust-note" id="adjust-note" hidden></p>
-              </section>
+              <!-- Two-Tier Switcher -->
+              <div class="inspector-tier-bar" role="tablist" data-i18n-aria-label="inspector.tierAria">
+                <button class="tier-tab active" id="btn-tier-motion" data-tier="motion" type="button" role="tab" aria-selected="true">
+                  <span data-i18n="inspector.tierMotion"></span>
+                </button>
+                <button class="tier-tab" id="btn-tier-export" data-tier="export" type="button" role="tab" aria-selected="false">
+                  <span class="tier-status-dot" id="tier-export-dot" aria-hidden="true"></span>
+                  <span data-i18n="inspector.tierExport"></span>
+                </button>
+              </div>
 
-              <!-- iOS Lock Screen Live Wallpaper Readiness -->
-              <section class="inspector-section">
-                <div class="section-head">
-                  <h3 class="section-title" data-i18n="inspector.wallpaperCheck"></h3>
-                  <span class="score-pill" id="readiness-score">—</span>
-                </div>
-                <div class="pass-verdict-banner" id="pass-verdict-banner" role="status" hidden>
-                  <div class="verdict-top">
-                    <span class="verdict-icon" id="pass-verdict-icon" aria-hidden="true"></span>
-                    <div class="verdict-copy">
-                      <div class="verdict-title" id="pass-verdict-title"></div>
-                      <div class="verdict-hint" id="pass-verdict-hint"></div>
-                    </div>
+              <!-- TIER 1: Framing & Motion -->
+              <div class="inspector-tier-pane active" id="inspector-tier-motion" data-tier-pane="motion">
+                <section class="inspector-section">
+                  <div class="section-head">
+                    <h3 class="section-title" data-i18n="framing.title"></h3>
+                    <button class="btn-ghost btn-sm" id="btn-adjust-reset" type="button" data-i18n="adjust.reset" hidden></button>
                   </div>
-                  <div class="verdict-platforms">
-                    <span class="platform-pill" id="verdict-ios-pill"></span>
-                    <span class="platform-pill" id="verdict-android-pill"></span>
+                  <div class="framing-presets-grid" role="group" data-i18n-aria-label="framing.title">
+                    <button class="framing-preset-btn" id="btn-frame-fullbleed" data-frame-preset="fullbleed" type="button">
+                      <span class="fp-title" data-i18n="framing.fullBleed"></span>
+                      <span class="fp-sub" data-i18n="framing.fullBleedSub"></span>
+                    </button>
+                    <button class="framing-preset-btn" id="btn-frame-vellum" data-frame-preset="vellum" type="button">
+                      <span class="fp-title" data-i18n="framing.vellum"></span>
+                      <span class="fp-sub" data-i18n="framing.vellumSub"></span>
+                    </button>
+                    <button class="framing-preset-btn" id="btn-frame-clocksafe" data-frame-preset="clocksafe" type="button">
+                      <span class="fp-title" data-i18n="framing.clockSafe"></span>
+                      <span class="fp-sub" data-i18n="framing.clockSafeSub"></span>
+                    </button>
+                    <button class="framing-preset-btn" id="btn-frame-cinema" data-frame-preset="cinema" type="button">
+                      <span class="fp-title" data-i18n="framing.cinema"></span>
+                      <span class="fp-sub" data-i18n="framing.cinemaSub"></span>
+                    </button>
+                    <button class="framing-preset-btn framing-preset-wide" id="btn-frame-hero" data-frame-preset="hero" type="button">
+                      <span class="fp-title" data-i18n="framing.hero"></span>
+                      <span class="fp-sub" data-i18n="framing.heroSub"></span>
+                    </button>
                   </div>
-                </div>
-                <p class="readiness-summary" id="readiness-summary" data-i18n="inspector.analyzing"></p>
-                <div class="autofix-bar" id="autofix-bar" hidden>
-                  <button class="btn-secondary btn-block" id="btn-auto-wallpaper" type="button" data-i18n="autofix.button"></button>
-                </div>
-                <div class="autofix-summary" id="autofix-summary" hidden>
-                  <div class="autofix-summary-head">
-                    <span class="autofix-summary-title" data-i18n="autofix.summaryTitle"></span>
-                    <button class="btn-ghost btn-sm" id="btn-autofix-reset" type="button" data-i18n="autofix.reset" hidden></button>
-                  </div>
-                  <ul class="autofix-list" id="autofix-list"></ul>
-                </div>
-                <ul class="check-list" id="readiness-checks"></ul>
-              </section>
-
-              <!-- Export Settings -->
-              <section class="inspector-section">
-                <div class="toggle-row">
-                  <div class="toggle-copy">
-                    <div class="toggle-title" data-i18n="inspector.passthrough"></div>
-                    <div class="toggle-desc" data-i18n="inspector.passthroughHint"></div>
-                  </div>
-                  <label class="mac-switch">
-                    <input type="checkbox" id="toggle-passthrough" checked data-i18n-aria-label="inspector.passthrough" />
-                    <span class="mac-switch-track"></span>
+                  <label class="adjust-row">
+                    <span class="adjust-label" data-i18n="adjust.size"></span>
+                    <input type="range" id="range-zoom" min="0" max="100" step="0.5" value="50" />
+                    <span class="adjust-value mono" id="val-zoom">100%</span>
                   </label>
-                </div>
-              </section>
+                  <div class="adjust-buttons">
+                    <button class="btn-secondary btn-sm" id="btn-adjust-fill" type="button" data-i18n="adjust.fill"></button>
+                    <button class="btn-secondary btn-sm" id="btn-adjust-fit" type="button" data-i18n="adjust.fit"></button>
+                  </div>
+                  <div class="adjust-row" id="adjust-background-row" hidden>
+                    <span class="adjust-label" data-i18n="adjust.background"></span>
+                    <div class="segmented-control" role="group" data-i18n-aria-label="adjust.background">
+                      <button class="seg-btn active" id="btn-background-blur" type="button" aria-pressed="true" data-i18n="adjust.blur"></button>
+                      <button class="seg-btn" id="btn-background-black" type="button" aria-pressed="false" data-i18n="adjust.black"></button>
+                    </div>
+                  </div>
+                  <p class="adjust-hint" data-i18n="adjust.dragHint"></p>
+                  <label class="adjust-row adjust-settle">
+                    <span class="adjust-label" data-i18n="adjust.settle"></span>
+                    <input type="range" id="range-settle" min="0" max="80" step="5" value="0" />
+                    <span class="adjust-value mono" id="val-settle"></span>
+                  </label>
+                  <div class="xypad-block">
+                    <div class="xypad-head">
+                      <span class="xypad-title" data-i18n="xypad.title"></span>
+                      <span class="xypad-readout mono" id="xypad-readout">75% · 0%</span>
+                    </div>
+                    <div class="xypad-surface" id="motion-xy-pad" role="slider" tabindex="0" data-i18n-aria-label="xypad.aria">
+                      <div class="xypad-grid" aria-hidden="true"></div>
+                      <div class="xypad-safe-zone" id="xypad-safe-zone" aria-hidden="true">
+                        <span class="xypad-safe-label" data-i18n="xypad.passZone"></span>
+                      </div>
+                      <svg class="xypad-curve-svg" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+                        <path id="xypad-curve-path" d="" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+                      </svg>
+                      <div class="xypad-cross-x" id="xypad-cross-x" aria-hidden="true"></div>
+                      <div class="xypad-cross-y" id="xypad-cross-y" aria-hidden="true"></div>
+                      <span class="xypad-axis xypad-axis-y" data-i18n="xypad.axisY"></span>
+                      <span class="xypad-axis xypad-axis-x" data-i18n="xypad.axisX"></span>
+                      <div class="xypad-puck" id="xypad-puck" aria-hidden="true"></div>
+                    </div>
+                    <div class="xypad-presets">
+                      <button class="btn-secondary btn-sm xypad-preset" id="btn-xypad-original" type="button" data-i18n="xypad.presetOriginal"></button>
+                      <button class="btn-secondary btn-sm xypad-preset" id="btn-xypad-smooth" type="button" data-i18n="xypad.presetSmooth"></button>
+                      <button class="btn-secondary btn-sm xypad-preset" id="btn-xypad-cinema" type="button" data-i18n="xypad.presetCinema"></button>
+                    </div>
+                  </div>
+                  <p class="adjust-hint" data-i18n="adjust.settleHint"></p>
+                  <p class="adjust-hint adjust-note" id="adjust-note" hidden></p>
+                </section>
+              </div>
 
-              <!-- Primary CTA -->
+              <!-- TIER 2: Readiness, Export & Delivery -->
+              <div class="inspector-tier-pane" id="inspector-tier-export" data-tier-pane="export" hidden>
+                <!-- iOS Lock Screen Live Wallpaper Readiness -->
+                <section class="inspector-section">
+                  <div class="section-head">
+                    <h3 class="section-title" data-i18n="inspector.wallpaperCheck"></h3>
+                    <span class="score-pill" id="readiness-score">—</span>
+                  </div>
+                  <div class="pass-verdict-banner" id="pass-verdict-banner" role="status" hidden>
+                    <div class="verdict-top">
+                      <span class="verdict-icon" id="pass-verdict-icon" aria-hidden="true"></span>
+                      <div class="verdict-copy">
+                        <div class="verdict-title" id="pass-verdict-title"></div>
+                        <div class="verdict-hint" id="pass-verdict-hint"></div>
+                      </div>
+                    </div>
+                    <div class="verdict-platforms">
+                      <span class="platform-pill" id="verdict-ios-pill"></span>
+                      <span class="platform-pill" id="verdict-android-pill"></span>
+                    </div>
+                  </div>
+                  <p class="readiness-summary" id="readiness-summary" data-i18n="inspector.analyzing"></p>
+                  <div class="autofix-bar" id="autofix-bar" hidden>
+                    <button class="btn-secondary btn-block" id="btn-auto-wallpaper" type="button" data-i18n="autofix.button"></button>
+                  </div>
+                  <div class="autofix-summary" id="autofix-summary" hidden>
+                    <div class="autofix-summary-head">
+                      <span class="autofix-summary-title" data-i18n="autofix.summaryTitle"></span>
+                      <button class="btn-ghost btn-sm" id="btn-autofix-reset" type="button" data-i18n="autofix.reset" hidden></button>
+                    </div>
+                    <ul class="autofix-list" id="autofix-list"></ul>
+                  </div>
+                  <ul class="check-list" id="readiness-checks"></ul>
+                </section>
+
+                <!-- Export Settings -->
+                <section class="inspector-section">
+                  <div class="toggle-row">
+                    <div class="toggle-copy">
+                      <div class="toggle-title" data-i18n="inspector.passthrough"></div>
+                      <div class="toggle-desc" data-i18n="inspector.passthroughHint"></div>
+                    </div>
+                    <label class="mac-switch">
+                      <input type="checkbox" id="toggle-passthrough" checked data-i18n-aria-label="inspector.passthrough" />
+                      <span class="mac-switch-track"></span>
+                    </label>
+                  </div>
+                </section>
+
+                <!-- Post-Conversion Delivery Cards (Progressively Disclosed) -->
+                <section class="inspector-section delivery-section" id="delivery-section" hidden>
+                  <div class="delivery-banner">
+                    <div class="delivery-banner-icon" aria-hidden="true">
+                      <svg width="16" height="16" viewBox="0 0 20 20" fill="none">
+                        <circle cx="10" cy="10" r="8" fill="currentColor" opacity="0.16" />
+                        <path d="M6.5 10.2L8.9 12.6L13.8 7.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+                      </svg>
+                    </div>
+                    <div class="delivery-banner-text">
+                      <div class="delivery-banner-title-row">
+                        <div class="delivery-banner-title" data-i18n="convert.done"></div>
+                        <span class="badge badge-green" id="result-verdict-pill" hidden></span>
+                      </div>
+                      <div class="delivery-banner-meta mono" id="result-meta">—</div>
+                    </div>
+                  </div>
+
+                  <div class="wallpaper-warning" id="result-warning" role="status" hidden>
+                    <svg width="16" height="16" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M10 3.2L17.4 16H2.6L10 3.2Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" /><path d="M10 8V11.5M10 13.8V14" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" /></svg>
+                    <div>
+                      <div class="wallpaper-warning-title" data-i18n="convert.notForWallpaper"></div>
+                      <div data-i18n="convert.notForWallpaperHint"></div>
+                    </div>
+                  </div>
+
+                  <div class="delivery-actions">
+                    <button class="delivery-card delivery-card-audit" id="btn-audit-result" type="button">
+                      <span class="delivery-icon icon-audit" aria-hidden="true">
+                        <svg width="16" height="16" viewBox="0 0 20 20" fill="none">
+                          <path d="M10 2.5L16.5 5.2V10.2C16.5 14 13.7 16.9 10 18C6.3 16.9 3.5 14 3.5 10.2V5.2L10 2.5Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" />
+                          <path d="M7.2 10.2L9.2 12.2L13.2 8.2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+                        </svg>
+                      </span>
+                      <span class="delivery-copy">
+                        <span class="delivery-title" data-i18n="delivery.officialAudit"></span>
+                        <span class="delivery-sub" data-i18n="delivery.officialAuditHint"></span>
+                      </span>
+                    </button>
+
+                    <button class="delivery-card delivery-card-photos" id="btn-import-photos" type="button" data-macos-only="true">
+                      <span class="delivery-icon icon-photos" aria-hidden="true">
+                        <svg width="16" height="16" viewBox="0 0 20 20" fill="none">
+                          <circle cx="10" cy="6.5" r="2.7" stroke="currentColor" stroke-width="1.5" />
+                          <circle cx="13.5" cy="10" r="2.7" stroke="currentColor" stroke-width="1.5" />
+                          <circle cx="10" cy="13.5" r="2.7" stroke="currentColor" stroke-width="1.5" />
+                          <circle cx="6.5" cy="10" r="2.7" stroke="currentColor" stroke-width="1.5" />
+                        </svg>
+                      </span>
+                      <span class="delivery-copy">
+                        <span class="delivery-title" data-i18n="delivery.photos"></span>
+                        <span class="delivery-sub" data-i18n="delivery.photosHint"></span>
+                      </span>
+                      <kbd class="kbd">⌘I</kbd>
+                    </button>
+
+                    <button class="delivery-card delivery-card-airdrop" id="btn-airdrop" type="button" data-macos-only="true">
+                      <span class="delivery-icon icon-airdrop" aria-hidden="true">
+                        <svg width="16" height="16" viewBox="0 0 20 20" fill="none">
+                          <path d="M4.5 14.5A7.5 7.5 0 1115.5 14.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+                          <path d="M7 12.2A4.3 4.3 0 1113 12.2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+                          <circle cx="10" cy="10.2" r="1.4" fill="currentColor" />
+                        </svg>
+                      </span>
+                      <span class="delivery-copy">
+                        <span class="delivery-title" data-i18n="delivery.airdrop"></span>
+                        <span class="delivery-sub" data-i18n="delivery.airdropHint"></span>
+                      </span>
+                      <kbd class="kbd">⌘⇧A</kbd>
+                    </button>
+
+                    <button class="delivery-card delivery-card-phone" id="btn-send-phone" type="button">
+                      <span class="delivery-icon icon-phone" aria-hidden="true">
+                        <svg width="16" height="16" viewBox="0 0 20 20" fill="none">
+                          <rect x="3" y="3" width="5" height="5" rx="1" stroke="currentColor" stroke-width="1.5" />
+                          <rect x="12" y="3" width="5" height="5" rx="1" stroke="currentColor" stroke-width="1.5" />
+                          <rect x="3" y="12" width="5" height="5" rx="1" stroke="currentColor" stroke-width="1.5" />
+                          <path d="M12 12h2v2h-2zM15 15h2v2h-2zM15 12h2M12 15v2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+                        </svg>
+                      </span>
+                      <span class="delivery-copy">
+                        <span class="delivery-title" data-i18n="delivery.sendPhone"></span>
+                        <span class="delivery-sub" data-i18n="delivery.sendPhoneHint"></span>
+                      </span>
+                    </button>
+
+                    <button class="delivery-card delivery-card-bluetooth" id="btn-send-bluetooth" type="button" data-windows-only="true" hidden>
+                      <span class="delivery-icon icon-bluetooth" aria-hidden="true">
+                        <svg width="16" height="16" viewBox="0 0 20 20" fill="none">
+                          <path d="M6.5 6.8L13.5 13.2L10 16.5V3.5L13.5 6.8L6.5 13.2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+                        </svg>
+                      </span>
+                      <span class="delivery-copy">
+                        <span class="delivery-title" data-i18n="delivery.bluetooth"></span>
+                        <span class="delivery-sub" data-i18n="delivery.bluetoothHint"></span>
+                      </span>
+                    </button>
+
+                    <button class="delivery-card delivery-card-icloud" id="btn-copy-icloud" type="button" hidden>
+                      <span class="delivery-icon icon-icloud" aria-hidden="true">
+                        <svg width="16" height="16" viewBox="0 0 20 20" fill="none">
+                          <path d="M6 15.5h8.5a3.2 3.2 0 00.5-6.36A4.5 4.5 0 006.3 7.4 3.5 3.5 0 006 15.5z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" />
+                        </svg>
+                      </span>
+                      <span class="delivery-copy">
+                        <span class="delivery-title" data-i18n="delivery.icloud"></span>
+                        <span class="delivery-sub" data-i18n="delivery.icloudHint"></span>
+                      </span>
+                    </button>
+
+                    <button class="delivery-card delivery-card-push" id="btn-push-android" type="button">
+                      <span class="delivery-icon icon-android" aria-hidden="true">
+                        <svg width="16" height="16" viewBox="0 0 20 20" fill="none">
+                          <rect x="5.5" y="2.5" width="9" height="15" rx="2" stroke="currentColor" stroke-width="1.5" />
+                          <path d="M10 6.5v5m0 0l-2-2m2 2l2-2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+                        </svg>
+                      </span>
+                      <span class="delivery-copy">
+                        <span class="delivery-title" data-i18n="delivery.pushAndroid"></span>
+                        <span class="delivery-sub" data-i18n="delivery.pushAndroidHint"></span>
+                      </span>
+                    </button>
+
+                    <button class="delivery-card delivery-card-export" id="btn-export-android" type="button">
+                      <span class="delivery-icon icon-android" aria-hidden="true">
+                        <svg width="16" height="16" viewBox="0 0 20 20" fill="none">
+                          <path d="M10 3.5v8.5m0 0l-3-3m3 3l3-3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+                          <path d="M4 13.5v2A1.5 1.5 0 005.5 17h9a1.5 1.5 0 001.5-1.5v-2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+                        </svg>
+                      </span>
+                      <span class="delivery-copy">
+                        <span class="delivery-title" data-i18n="delivery.exportAndroid"></span>
+                        <span class="delivery-sub" data-i18n="delivery.exportAndroidHint"></span>
+                      </span>
+                    </button>
+
+                    <button class="delivery-card delivery-card-finder" id="btn-reveal-finder" type="button">
+                      <span class="delivery-icon icon-finder" aria-hidden="true">
+                        <svg width="16" height="16" viewBox="0 0 20 20" fill="none">
+                          <path d="M3 6.5A2 2 0 015 4.5H8.2L9.8 6.3H15A2 2 0 0117 8.3V14A2 2 0 0115 16H5A2 2 0 013 14V6.5Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" />
+                        </svg>
+                      </span>
+                      <span class="delivery-copy">
+                        <span class="delivery-title" id="reveal-finder-title" data-i18n="delivery.finder"></span>
+                        <span class="delivery-sub" id="reveal-finder-sub" data-i18n="delivery.finderHint"></span>
+                      </span>
+                    </button>
+                  </div>
+                </section>
+              </div>
+
+              <!-- Pinned Compact Footer CTA -->
               <section class="inspector-section inspector-cta-section">
+                <button class="cta-verdict-bar" id="btn-cta-verdict" type="button" hidden>
+                  <span class="cta-verdict-dot" id="cta-verdict-dot" aria-hidden="true"></span>
+                  <span class="cta-verdict-text" id="cta-verdict-text"></span>
+                  <span class="cta-verdict-score mono" id="cta-verdict-score"></span>
+                </button>
                 <div class="wallpaper-warning" id="wallpaper-warning" role="status" hidden>
                   <svg width="16" height="16" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M10 3.2L17.4 16H2.6L10 3.2Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" /><path d="M10 8V11.5M10 13.8V14" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" /></svg>
                   <div>
@@ -463,131 +682,6 @@
                   <span id="btn-convert-label" data-i18n="convert.button"></span>
                   <kbd class="kbd kbd-on-accent" data-kbd-mac="⌘E" data-kbd-win="Ctrl+E">⌘E</kbd>
                 </button>
-              </section>
-
-              <!-- Post-Conversion Delivery Cards (Progressively Disclosed) -->
-              <section class="inspector-section delivery-section" id="delivery-section" hidden>
-                <div class="delivery-banner">
-                  <div class="delivery-banner-icon" aria-hidden="true">
-                    <svg width="16" height="16" viewBox="0 0 20 20" fill="none">
-                      <circle cx="10" cy="10" r="8" fill="currentColor" opacity="0.16" />
-                      <path d="M6.5 10.2L8.9 12.6L13.8 7.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
-                    </svg>
-                  </div>
-                  <div class="delivery-banner-text">
-                    <div class="delivery-banner-title-row">
-                      <div class="delivery-banner-title" data-i18n="convert.done"></div>
-                      <span class="badge badge-green" id="result-verdict-pill" hidden></span>
-                    </div>
-                    <div class="delivery-banner-meta mono" id="result-meta">—</div>
-                  </div>
-                </div>
-
-                <div class="wallpaper-warning" id="result-warning" role="status" hidden>
-                  <svg width="16" height="16" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M10 3.2L17.4 16H2.6L10 3.2Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" /><path d="M10 8V11.5M10 13.8V14" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" /></svg>
-                  <div>
-                    <div class="wallpaper-warning-title" data-i18n="convert.notForWallpaper"></div>
-                    <div data-i18n="convert.notForWallpaperHint"></div>
-                  </div>
-                </div>
-
-                <div class="delivery-actions">
-                  <button class="delivery-card delivery-card-photos" id="btn-import-photos" type="button" data-macos-only="true">
-                    <span class="delivery-icon icon-photos" aria-hidden="true">
-                      <svg width="16" height="16" viewBox="0 0 20 20" fill="none">
-                        <circle cx="10" cy="6.5" r="2.7" stroke="currentColor" stroke-width="1.5" />
-                        <circle cx="13.5" cy="10" r="2.7" stroke="currentColor" stroke-width="1.5" />
-                        <circle cx="10" cy="13.5" r="2.7" stroke="currentColor" stroke-width="1.5" />
-                        <circle cx="6.5" cy="10" r="2.7" stroke="currentColor" stroke-width="1.5" />
-                      </svg>
-                    </span>
-                    <span class="delivery-copy">
-                      <span class="delivery-title" data-i18n="delivery.photos"></span>
-                      <span class="delivery-sub" data-i18n="delivery.photosHint"></span>
-                    </span>
-                    <kbd class="kbd">⌘I</kbd>
-                  </button>
-
-                  <button class="delivery-card delivery-card-airdrop" id="btn-airdrop" type="button" data-macos-only="true">
-                    <span class="delivery-icon icon-airdrop" aria-hidden="true">
-                      <svg width="16" height="16" viewBox="0 0 20 20" fill="none">
-                        <path d="M4.5 14.5A7.5 7.5 0 1115.5 14.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
-                        <path d="M7 12.2A4.3 4.3 0 1113 12.2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
-                        <circle cx="10" cy="10.2" r="1.4" fill="currentColor" />
-                      </svg>
-                    </span>
-                    <span class="delivery-copy">
-                      <span class="delivery-title" data-i18n="delivery.airdrop"></span>
-                      <span class="delivery-sub" data-i18n="delivery.airdropHint"></span>
-                    </span>
-                    <kbd class="kbd">⌘⇧A</kbd>
-                  </button>
-
-                  <button class="delivery-card delivery-card-phone" id="btn-send-phone" type="button">
-                    <span class="delivery-icon icon-phone" aria-hidden="true">
-                      <svg width="16" height="16" viewBox="0 0 20 20" fill="none">
-                        <rect x="3" y="3" width="5" height="5" rx="1" stroke="currentColor" stroke-width="1.5" />
-                        <rect x="12" y="3" width="5" height="5" rx="1" stroke="currentColor" stroke-width="1.5" />
-                        <rect x="3" y="12" width="5" height="5" rx="1" stroke="currentColor" stroke-width="1.5" />
-                        <path d="M12 12h2v2h-2zM15 15h2v2h-2zM15 12h2M12 15v2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
-                      </svg>
-                    </span>
-                    <span class="delivery-copy">
-                      <span class="delivery-title" data-i18n="delivery.sendPhone"></span>
-                      <span class="delivery-sub" data-i18n="delivery.sendPhoneHint"></span>
-                    </span>
-                  </button>
-
-                  <button class="delivery-card delivery-card-icloud" id="btn-copy-icloud" type="button" hidden>
-                    <span class="delivery-icon icon-icloud" aria-hidden="true">
-                      <svg width="16" height="16" viewBox="0 0 20 20" fill="none">
-                        <path d="M6 15.5h8.5a3.2 3.2 0 00.5-6.36A4.5 4.5 0 006.3 7.4 3.5 3.5 0 006 15.5z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" />
-                      </svg>
-                    </span>
-                    <span class="delivery-copy">
-                      <span class="delivery-title" data-i18n="delivery.icloud"></span>
-                      <span class="delivery-sub" data-i18n="delivery.icloudHint"></span>
-                    </span>
-                  </button>
-
-                  <button class="delivery-card delivery-card-push" id="btn-push-android" type="button">
-                    <span class="delivery-icon icon-android" aria-hidden="true">
-                      <svg width="16" height="16" viewBox="0 0 20 20" fill="none">
-                        <rect x="5.5" y="2.5" width="9" height="15" rx="2" stroke="currentColor" stroke-width="1.5" />
-                        <path d="M10 6.5v5m0 0l-2-2m2 2l2-2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
-                      </svg>
-                    </span>
-                    <span class="delivery-copy">
-                      <span class="delivery-title" data-i18n="delivery.pushAndroid"></span>
-                      <span class="delivery-sub" data-i18n="delivery.pushAndroidHint"></span>
-                    </span>
-                  </button>
-
-                  <button class="delivery-card delivery-card-export" id="btn-export-android" type="button">
-                    <span class="delivery-icon icon-android" aria-hidden="true">
-                      <svg width="16" height="16" viewBox="0 0 20 20" fill="none">
-                        <path d="M10 3.5v8.5m0 0l-3-3m3 3l3-3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
-                        <path d="M4 13.5v2A1.5 1.5 0 005.5 17h9a1.5 1.5 0 001.5-1.5v-2" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
-                      </svg>
-                    </span>
-                    <span class="delivery-copy">
-                      <span class="delivery-title" data-i18n="delivery.exportAndroid"></span>
-                      <span class="delivery-sub" data-i18n="delivery.exportAndroidHint"></span>
-                    </span>
-                  </button>
-
-                  <button class="delivery-card delivery-card-finder" id="btn-reveal-finder" type="button">
-                    <span class="delivery-icon icon-finder" aria-hidden="true">
-                      <svg width="16" height="16" viewBox="0 0 20 20" fill="none">
-                        <path d="M3 6.5A2 2 0 015 4.5H8.2L9.8 6.3H15A2 2 0 0117 8.3V14A2 2 0 0115 16H5A2 2 0 013 14V6.5Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" />
-                      </svg>
-                    </span>
-                    <span class="delivery-copy">
-                      <span class="delivery-title" id="reveal-finder-title" data-i18n="delivery.finder"></span>
-                      <span class="delivery-sub" id="reveal-finder-sub" data-i18n="delivery.finderHint"></span>
-                    </span>
-                  </button>
-                </div>
               </section>
             </aside>
           </div>
@@ -613,7 +707,76 @@
           </div>
         </section>
 
-        <!-- ==================== VIEW 3: DEVICES ==================== -->
+        <!-- ==================== VIEW 3: OFFICIAL LIVE AUDIT ==================== -->
+        <section class="view" id="view-audit" data-i18n-aria-label="view.audit" hidden>
+          <div class="audit-container">
+            <div class="audit-toolbar">
+              <div class="audit-toolbar-copy">
+                <h2 class="block-title" data-i18n="audit.title"></h2>
+                <p class="block-subtitle" data-i18n="audit.subtitle"></p>
+              </div>
+              <div class="audit-toolbar-actions">
+                <button class="btn-primary" id="btn-audit-pick" type="button" data-i18n="audit.pickFile"></button>
+                <button class="btn-secondary" id="btn-audit-latest" type="button" data-i18n="audit.auditLatest" hidden></button>
+                <button class="btn-secondary" id="btn-audit-copy" type="button" data-i18n="audit.copyDump" hidden></button>
+              </div>
+            </div>
+
+            <div class="audit-empty" id="audit-empty">
+              <div class="empty-icon-sm" aria-hidden="true">
+                <svg width="36" height="36" viewBox="0 0 24 24" fill="none">
+                  <path d="M12 3L19.5 6.2V12.2C19.5 16.6 16.3 20.1 12 21.5C7.7 20.1 4.5 16.6 4.5 12.2V6.2L12 3Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" />
+                  <path d="M8.8 12.2L11.1 14.5L15.6 10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+              </div>
+              <h3 class="empty-title-sm" data-i18n="audit.emptyTitle"></h3>
+              <p class="empty-desc-sm" data-i18n="audit.emptyHint"></p>
+              <button class="btn-primary" id="btn-audit-empty-pick" type="button" data-i18n="audit.pickFile"></button>
+            </div>
+
+            <div class="audit-loading" id="audit-loading" hidden>
+              <span class="spinner"></span>
+              <span data-i18n="audit.running"></span>
+            </div>
+
+            <div class="audit-report" id="audit-report" hidden>
+              <div class="audit-verdict-card" id="audit-verdict-card">
+                <div class="audit-verdict-left">
+                  <span class="audit-verdict-badge mono" id="audit-settling-badge">canEnableSettling: YES</span>
+                  <div class="audit-file-name" id="audit-file-name"></div>
+                  <div class="audit-file-path mono" id="audit-file-path"></div>
+                </div>
+                <div class="audit-verdict-right">
+                  <span class="score-pill" id="audit-score-pill">100/100</span>
+                </div>
+              </div>
+
+              <div class="audit-metrics-grid" id="audit-metrics-grid"></div>
+
+              <section class="audit-flags-section">
+                <div class="block-header">
+                  <div>
+                    <h3 class="block-title" data-i18n="audit.flagsTitle"></h3>
+                    <p class="block-subtitle" data-i18n="audit.flagsHint"></p>
+                  </div>
+                </div>
+                <div class="audit-flags-list" id="audit-flags-list"></div>
+              </section>
+
+              <section class="audit-dump-section">
+                <div class="block-header">
+                  <div>
+                    <h3 class="block-title" data-i18n="audit.dumpTitle"></h3>
+                    <p class="block-subtitle" data-i18n="audit.dumpHint"></p>
+                  </div>
+                </div>
+                <pre class="audit-dump-pre mono" id="audit-dump-pre"></pre>
+              </section>
+            </div>
+          </div>
+        </section>
+
+        <!-- ==================== VIEW 4: DEVICES ==================== -->
         <section class="view" id="view-devices" data-i18n-aria-label="view.devices" hidden>
           <div class="devices-container">
             <section class="devices-block">
@@ -802,6 +965,14 @@
           <kbd class="kbd" data-kbd-mac="⌘O" data-kbd-win="Ctrl+O">⌘O</kbd>
         </div>
         <div class="shortcut-row">
+          <span data-i18n="shortcuts.closeVideo"></span>
+          <kbd class="kbd" data-kbd-mac="⌘W" data-kbd-win="Ctrl+W">⌘W</kbd>
+        </div>
+        <div class="shortcut-row">
+          <span data-i18n="shortcuts.fullscreen"></span>
+          <kbd class="kbd">F</kbd>
+        </div>
+        <div class="shortcut-row">
           <span data-i18n="shortcuts.playPreview"></span>
           <kbd class="kbd" data-i18n="shortcuts.space"></kbd>
         </div>
@@ -913,6 +1084,74 @@
         <button class="btn-primary btn-block" id="btn-perm-settings" type="button" data-i18n="perm.openSettingsBtn" hidden></button>
         <button class="btn-secondary btn-block" id="btn-perm-recheck" type="button" data-i18n="perm.recheckBtn" hidden></button>
         <button class="btn-link" id="btn-perm-skip" type="button" data-i18n="perm.skipBtn"></button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Full-Screen Inspection Overlay -->
+  <div class="fullscreen-backdrop" id="fullscreen-modal" hidden>
+    <div class="fullscreen-topbar">
+      <div class="fullscreen-topbar-left">
+        <button class="live-badge" id="btn-fs-play" type="button" data-i18n-title="preview.play">
+          <svg width="13" height="13" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+            <circle cx="10" cy="10" r="7.5" stroke="currentColor" stroke-width="1.6" stroke-dasharray="2 2" />
+            <circle cx="10" cy="10" r="4.2" stroke="currentColor" stroke-width="1.6" />
+            <circle cx="10" cy="10" r="1.5" fill="currentColor" />
+          </svg>
+          <span>LIVE</span>
+          <span class="live-badge-sep"></span>
+          <span class="mono" id="fs-timecode">00:00.00</span>
+        </button>
+        <span class="fs-verdict-pill" id="fs-verdict-pill"></span>
+      </div>
+      <div class="fullscreen-topbar-center">
+        <div class="segmented-control" role="tablist" data-i18n-aria-label="preview.mode">
+          <button class="seg-btn active" id="btn-fs-original" type="button" role="tab" aria-selected="true" data-i18n="preview.original"></button>
+          <button class="seg-btn" id="btn-fs-lockscreen" type="button" role="tab" aria-selected="false" data-i18n="preview.lockScreen"></button>
+        </div>
+      </div>
+      <div class="fullscreen-topbar-right">
+        <button class="btn-secondary btn-sm" id="btn-fs-toggle-hud" type="button" data-i18n="fullscreen.hudToggle"></button>
+        <button class="btn-secondary btn-sm" id="btn-fs-close" type="button">
+          <span data-i18n="fullscreen.close"></span>
+          <kbd class="kbd">Esc</kbd>
+        </button>
+      </div>
+    </div>
+
+    <div class="fullscreen-stage" id="fullscreen-stage">
+      <div class="preview-media-wrap fullscreen-media-wrap" id="fs-media-wrap">
+        <img id="fs-backdrop" class="preview-backdrop" alt="" hidden />
+        <img id="fs-image" class="preview-image" data-i18n-alt="preview.alt" draggable="false" />
+        <video id="fs-video" class="preview-video" muted playsinline preload="auto" hidden></video>
+
+        <div class="lockscreen-overlay" id="fs-lockscreen-overlay" hidden aria-hidden="true">
+          <div class="ls-dynamic-island"></div>
+          <div class="ls-header">
+            <div class="ls-date" id="fs-ls-date"></div>
+            <div class="ls-time" id="fs-ls-time">09:41</div>
+          </div>
+          <div class="ls-bottom">
+            <div class="ls-action-circle">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none">
+                <path d="M9 3h6l1 4-2 3v11h-4V10L8 7l1-4z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" />
+              </svg>
+            </div>
+            <div class="ls-home-indicator"></div>
+            <div class="ls-action-circle">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none">
+                <rect x="4" y="7" width="16" height="12" rx="2.5" stroke="currentColor" stroke-width="1.7" />
+                <circle cx="12" cy="13" r="3" stroke="currentColor" stroke-width="1.7" />
+                <path d="M9 7l1.2-2h3.6L15 7" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" />
+              </svg>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="fullscreen-hud" id="fs-hud">
+        <div class="fs-hud-row mono" id="fs-hud-specs">—</div>
+        <div class="fs-hud-row" id="fs-hud-summary">—</div>
       </div>
     </div>
   </div>

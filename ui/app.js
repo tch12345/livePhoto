@@ -8,7 +8,7 @@
 
   const { t } = I18n;
 
-  const VIEWS = ['studio', 'library', 'devices'];
+  const VIEWS = ['studio', 'library', 'audit', 'devices'];
 
   const DEVICE_POLL_MS = 4000;
 
@@ -413,6 +413,39 @@
       case 'clear_cache':
         mockStore.cache = { total_bytes: 0, imports_bytes: 0, staging_bytes: 0, file_count: 0 };
         return { ...mockStore.cache };
+      case 'audit_live_photo':
+        return {
+          can_enable_settling: true,
+          score: 100,
+          mov_path: args.inputPath || '/tmp/LivePhoto_DEMO.mov',
+          still_path: '/tmp/LivePhoto_DEMO.heic',
+          width: 1080,
+          height: 1920,
+          fps: 60,
+          duration_sec: 2.4,
+          mvhd_timescale: 600,
+          mov_asset_id: 'A7F2C91B-4E10-4D28-9B1A-84D2F019C812',
+          still_asset_id: 'A7F2C91B-4E10-4D28-9B1A-84D2F019C812',
+          still_time_sec: 1.8,
+          timing_delta_ns: 0,
+          pre_cover_frames: 108,
+          total_frames: 144,
+          hidden_preroll_frames: 0,
+          flags: [
+            { id: 'invalid_time_range', flag_name: 'settlingEffectInvalidTimeRange', value: 0, status: 'pass', measured: 'elst [1080..1081]/600 covers frame PTS 1.800000s (delta 0 ns)', expected: 'still-image-time elst strictly covers exact cover frame PTS' },
+            { id: 'keyframe_oob', flag_name: 'settlingEffectLivePhotoKeyFrameTimeOutOfBound', value: 0, status: 'pass', measured: '1.800s within [0.000s, 2.400s]', expected: 'Within movie duration' },
+            { id: 'frc_leadin', flag_name: 'settlingEffectFRCLeadInInsufficient', value: 0, status: 'pass', measured: '108 frames before cover', expected: '>= 14 frames before cover' },
+            { id: 'metadata_integrity', flag_name: 'settlingEffectMetadataIntegrityFailure', value: 0, status: 'pass', measured: 'All 3 Lock Screen atoms present · UUID matched', expected: 'All 3 QuickTime atoms + matching EXIF MakerApple[17]' },
+            { id: 'resolution_gating', flag_name: 'settlingEffectResolutionGatingFailure', value: 0, status: 'pass', measured: '1080x1920', expected: 'max <= 1920 and min <= 1440' },
+            { id: 'duration_gating', flag_name: 'settlingEffectDurationGatingFailure', value: 0, status: 'pass', measured: '2.40s', expected: '1.50s..3.00s' },
+            { id: 'fps_gating', flag_name: 'settlingEffectFPSGatingFailure', value: 0, status: 'pass', measured: '60.00 fps (0 hidden pre-roll)', expected: '24..60 fps' },
+            { id: 'video_quality_gating', flag_name: 'settlingEffectVideoQualityGatingFailure', value: 0, status: 'pass', measured: '0 frozen, 0 hard cuts / 144 frames', expected: 'Continuous smooth motion' },
+            { id: 'timestamp_integrity', flag_name: 'settlingEffectTimestampIntegrity', value: 0, status: 'pass', measured: 'mvhd=3881000000 · EXIF 2026:12:26 15:00:00', expected: 'Valid non-1979 creation timestamp' },
+          ],
+          apple_status_dump: 'attributes = {\n    settlingEffectStatus = {\n        settlingEffectInvalidTimeRange = 0;\n        settlingEffectLivePhotoKeyFrameTimeOutOfBound = 0;\n        settlingEffectFRCLeadInInsufficient = 0;\n        settlingEffectMetadataIntegrityFailure = 0;\n        settlingEffectResolutionGatingFailure = 0;\n        settlingEffectDurationGatingFailure = 0;\n        settlingEffectFPSGatingFailure = 0;\n        settlingEffectVideoQualityGatingFailure = 0;\n        settlingEffectTimestampIntegrity = 0;\n    };\n};\ncanEnableSettling = YES;\nscore = 100/100;',
+        };
+      case 'send_via_bluetooth':
+        return { success: true, channel: 'bluetooth_android' };
       default:
         throw new Error(`Unknown command: ${cmd}`);
     }
@@ -435,6 +468,12 @@
     keyframeSec: 1.2,
     losslessPassthrough: true,
     lockscreenMode: false,
+    inspectorTier: 'motion',
+    activeFramingPreset: null,
+    fullscreenOpen: false,
+    fullscreenHudVisible: true,
+    auditReport: null,
+    auditLoading: false,
     edit: { ...NO_EDIT },
     isConverting: false,
     lastResult: null,
@@ -484,12 +523,14 @@
     titleDevicePill: $('title-device-pill'),
     titleDeviceDot: $('title-device-dot'),
     titleDeviceText: $('title-device-text'),
+    titleActionClose: $('title-action-close'),
     titleActionOpen: $('title-action-open'),
     titleActionRefresh: $('title-action-refresh'),
 
     views: {
       studio: $('view-studio'),
       library: $('view-library'),
+      audit: $('view-audit'),
       devices: $('view-devices'),
     },
 
@@ -504,6 +545,7 @@
     stageTimecode: $('stage-timecode'),
     btnModeOriginal: $('btn-mode-original'),
     btnModeLockscreen: $('btn-mode-lockscreen'),
+    btnFullscreenInspect: $('btn-fullscreen-inspect'),
     previewMediaWrap: $('preview-media-wrap'),
     previewImage: $('preview-image'),
     previewBackdrop: $('preview-backdrop'),
@@ -552,6 +594,16 @@
     btnAutofixReset: $('btn-autofix-reset'),
 
     btnAdjustReset: $('btn-adjust-reset'),
+    btnTierMotion: $('btn-tier-motion'),
+    btnTierExport: $('btn-tier-export'),
+    tierExportDot: $('tier-export-dot'),
+    tierPaneMotion: $('inspector-tier-motion'),
+    tierPaneExport: $('inspector-tier-export'),
+    framingPresetButtons: document.querySelectorAll('[data-frame-preset]'),
+    btnCtaVerdict: $('btn-cta-verdict'),
+    ctaVerdictDot: $('cta-verdict-dot'),
+    ctaVerdictText: $('cta-verdict-text'),
+    ctaVerdictScore: $('cta-verdict-score'),
     btnAdjustFill: $('btn-adjust-fill'),
     btnAdjustFit: $('btn-adjust-fit'),
     rangeZoom: $('range-zoom'),
@@ -586,6 +638,8 @@
     wallpaperWarningText: $('wallpaper-warning-text'),
     btnFixWallpaper: $('btn-fix-wallpaper'),
     btnSendPhone: $('btn-send-phone'),
+    btnAuditResult: $('btn-audit-result'),
+    btnSendBluetooth: $('btn-send-bluetooth'),
     btnCopyIcloud: $('btn-copy-icloud'),
     btnPushAndroid: $('btn-push-android'),
     btnExportAndroid: $('btn-export-android'),
@@ -598,6 +652,41 @@
     libraryEmpty: $('library-empty'),
     libraryList: $('library-list'),
     btnLibraryGotoStudio: $('btn-library-goto-studio'),
+
+    btnAuditPick: $('btn-audit-pick'),
+    btnAuditEmptyPick: $('btn-audit-empty-pick'),
+    btnAuditLatest: $('btn-audit-latest'),
+    btnAuditCopy: $('btn-audit-copy'),
+    auditEmpty: $('audit-empty'),
+    auditLoading: $('audit-loading'),
+    auditReport: $('audit-report'),
+    auditVerdictCard: $('audit-verdict-card'),
+    auditSettlingBadge: $('audit-settling-badge'),
+    auditFileName: $('audit-file-name'),
+    auditFilePath: $('audit-file-path'),
+    auditScorePill: $('audit-score-pill'),
+    auditMetricsGrid: $('audit-metrics-grid'),
+    auditFlagsList: $('audit-flags-list'),
+    auditDumpPre: $('audit-dump-pre'),
+
+    fullscreenModal: $('fullscreen-modal'),
+    btnFsPlay: $('btn-fs-play'),
+    fsTimecode: $('fs-timecode'),
+    fsVerdictPill: $('fs-verdict-pill'),
+    btnFsOriginal: $('btn-fs-original'),
+    btnFsLockscreen: $('btn-fs-lockscreen'),
+    btnFsToggleHud: $('btn-fs-toggle-hud'),
+    btnFsClose: $('btn-fs-close'),
+    fsMediaWrap: $('fs-media-wrap'),
+    fsBackdrop: $('fs-backdrop'),
+    fsImage: $('fs-image'),
+    fsVideo: $('fs-video'),
+    fsLockscreenOverlay: $('fs-lockscreen-overlay'),
+    fsLsDate: $('fs-ls-date'),
+    fsLsTime: $('fs-ls-time'),
+    fsHud: $('fs-hud'),
+    fsHudSpecs: $('fs-hud-specs'),
+    fsHudSummary: $('fs-hud-summary'),
 
     deviceList: $('device-list'),
     btnDevicesUploadPhone: $('btn-devices-upload-phone'),
@@ -718,10 +807,14 @@
 
   function updateLockScreenClock() {
     const now = new Date();
-    dom.lsDate.textContent = I18n.formatDate(now, { weekday: 'long', month: 'long', day: 'numeric' });
+    const dateText = I18n.formatDate(now, { weekday: 'long', month: 'long', day: 'numeric' });
     const hh = String(now.getHours()).padStart(2, '0');
     const mm = String(now.getMinutes()).padStart(2, '0');
-    dom.lsTime.textContent = `${hh}:${mm}`;
+    const timeText = `${hh}:${mm}`;
+    dom.lsDate.textContent = dateText;
+    dom.lsTime.textContent = timeText;
+    if (dom.fsLsDate) dom.fsLsDate.textContent = dateText;
+    if (dom.fsLsTime) dom.fsLsTime.textContent = timeText;
   }
 
   // =========================================================================
@@ -747,6 +840,8 @@
 
     if (viewName === 'library') {
       loadHistory();
+    } else if (viewName === 'audit') {
+      updateAuditToolbar();
     } else if (viewName === 'devices') {
       refreshDevices(false);
     }
@@ -762,8 +857,51 @@
     }
 
     dom.librarySearchWrap.hidden = state.view !== 'library';
+    if (dom.titleActionClose) dom.titleActionClose.hidden = !(state.view === 'studio' && hasVideo);
     dom.titleActionOpen.hidden = !(state.view === 'studio' && hasVideo);
     dom.titleActionRefresh.hidden = state.view !== 'devices';
+  }
+
+  function closeCurrentVideo() {
+    if (!state.metadata) return;
+    closeFullscreenInspect();
+    stopPreviewPlayback();
+    state.metadata = null;
+    state.readiness = null;
+    state.motion = null;
+    state.motionScanning = false;
+    state.lastResult = null;
+    state.lastResultReady = false;
+    state.lastResultScore = null;
+    state.autoAdjustSnapshot = null;
+    state.autoAdjustChanges = [];
+    state.activeFramingPreset = null;
+    state.edit = { ...NO_EDIT };
+    dom.previewImage.removeAttribute('src');
+    dom.previewBackdrop.removeAttribute('src');
+    dom.previewVideo.removeAttribute('src');
+    dom.deliverySection.hidden = true;
+    dom.studioWorkspace.hidden = true;
+    dom.studioEmpty.hidden = false;
+    if (dom.btnCtaVerdict) dom.btnCtaVerdict.hidden = true;
+    updateTitleBarActions();
+    showToast(t('toast.videoClosed'), 'info');
+  }
+
+  function setInspectorTier(tier) {
+    const next = tier === 'export' ? 'export' : 'motion';
+    state.inspectorTier = next;
+    const isMotion = next === 'motion';
+    if (dom.btnTierMotion) {
+      dom.btnTierMotion.classList.toggle('active', isMotion);
+      dom.btnTierMotion.setAttribute('aria-selected', String(isMotion));
+    }
+    if (dom.btnTierExport) {
+      dom.btnTierExport.classList.toggle('active', !isMotion);
+      dom.btnTierExport.setAttribute('aria-selected', String(!isMotion));
+    }
+    if (dom.tierPaneMotion) dom.tierPaneMotion.hidden = !isMotion;
+    if (dom.tierPaneExport) dom.tierPaneExport.hidden = isMotion;
   }
 
   // =========================================================================
@@ -856,6 +994,7 @@
       dom.previewImage.src = res.data_url;
       dom.previewBackdrop.src = res.data_url;
       dom.stageTimecode.textContent = formatTimecode(res.actual_time_sec ?? timeSec);
+      if (state.fullscreenOpen) syncFullscreenPreview();
     } catch (err) {
       if (reqId === state.frameReqId) {
         showToast(t('error.extractFrame', { error: describeError(err) }), 'error');
@@ -1031,6 +1170,21 @@
       );
       dom.verdictAndroidPill.className = `platform-pill ${androidPass ? 'pass' : 'fail'}`;
       dom.verdictAndroidPill.textContent = t(androidPass ? 'verdict.androidPass' : 'verdict.androidFail');
+    }
+
+    if (dom.tierExportDot) {
+      dom.tierExportDot.className = `tier-status-dot ${iosVerdict}`;
+    }
+    if (dom.btnCtaVerdict) {
+      dom.btnCtaVerdict.hidden = false;
+      dom.btnCtaVerdict.className = `cta-verdict-bar ${iosVerdict}`;
+      dom.ctaVerdictText.textContent = t(
+        iosVerdict === 'pass' ? 'verdict.pass' : iosVerdict === 'risk' ? 'verdict.risk' : 'verdict.fail',
+      );
+      dom.ctaVerdictScore.textContent = t('inspector.score', { score: r.score });
+    }
+    if (state.fullscreenOpen) {
+      syncFullscreenHud(iosVerdict, r);
     }
 
     dom.readinessSummary.textContent = r.summary || '';
@@ -1461,6 +1615,153 @@
       updateLockScreenClock();
     }
     renderAdjust();
+    if (state.fullscreenOpen) syncFullscreenPreview();
+  }
+
+  function applyFramingPreset(presetName) {
+    if (!state.metadata || state.isConverting) return;
+    state.activeFramingPreset = presetName;
+    const fit = fitZoom();
+    switch (presetName) {
+      case 'fullbleed':
+        setEdit({ zoom: 1, offsetX: 0, offsetY: 0, blurredBackground: true });
+        break;
+      case 'vellum':
+        setEdit({ zoom: fit, offsetX: 0, offsetY: 0, blurredBackground: true });
+        break;
+      case 'clocksafe':
+        setEdit({ zoom: Math.max(minZoom(), fit * 0.96), offsetX: 0, offsetY: 0.09, blurredBackground: true });
+        break;
+      case 'cinema':
+        setEdit({ zoom: fit, offsetX: 0, offsetY: 0, blurredBackground: false });
+        break;
+      case 'hero':
+        setEdit({ zoom: 1.28, offsetX: 0, offsetY: 0.03, blurredBackground: true });
+        break;
+      default:
+        break;
+    }
+    renderFramingPresets();
+  }
+
+  function renderFramingPresets() {
+    if (!dom.framingPresetButtons) return;
+    dom.framingPresetButtons.forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.framePreset === state.activeFramingPreset);
+    });
+  }
+
+  function syncFullscreenHud(iosVerdict, describedReadiness) {
+    if (!state.metadata) return;
+    const m = state.metadata;
+    const verdict = iosVerdict || (state.readiness?.ready ? 'pass' : 'fail');
+    const score = describedReadiness?.score ?? state.readiness?.score ?? 0;
+    if (dom.fsVerdictPill) {
+      dom.fsVerdictPill.className = `fs-verdict-pill ${verdict}`;
+      dom.fsVerdictPill.textContent = `${t(verdict === 'pass' ? 'verdict.pass' : verdict === 'risk' ? 'verdict.risk' : 'verdict.fail')} · ${score}`;
+    }
+    if (dom.fsHudSpecs) {
+      const outW = state.readiness?.output_width || m.width;
+      const outH = state.readiness?.output_height || m.height;
+      const outFps = Number(state.readiness?.output_fps ?? m.fps).toFixed(0);
+      dom.fsHudSpecs.textContent = `${m.file_name} · ${outW}×${outH} · ${outFps}fps · ${state.durationSec.toFixed(2)}s · cover +${(state.keyframeSec - state.startSec).toFixed(2)}s`;
+    }
+    if (dom.fsHudSummary) {
+      dom.fsHudSummary.textContent = describedReadiness?.summary || dom.readinessSummary.textContent || '';
+    }
+    if (dom.fsHud) {
+      dom.fsHud.hidden = !state.fullscreenHudVisible;
+    }
+  }
+
+  function syncFullscreenPreview() {
+    if (!state.metadata || !dom.fsMediaWrap) return;
+    const { zoom, offsetX, offsetY, blurredBackground } = state.edit;
+    const size = fillSize();
+    const width = size.width * zoom;
+    const height = size.height * zoom;
+    const covers = Math.abs(offsetX) <= (width - 1) / 2 + 0.001 && Math.abs(offsetY) <= (height - 1) / 2 + 0.001;
+
+    dom.fsImage.src = dom.previewImage.src || '';
+    dom.fsBackdrop.src = dom.previewBackdrop.src || '';
+    dom.fsTimecode.textContent = dom.stageTimecode.textContent || formatTimecode(state.keyframeSec);
+
+    dom.fsMediaWrap.classList.toggle('lockscreen-mode', state.lockscreenMode);
+    dom.fsLockscreenOverlay.hidden = !state.lockscreenMode;
+    dom.btnFsOriginal.classList.toggle('active', !state.lockscreenMode);
+    dom.btnFsOriginal.setAttribute('aria-selected', String(!state.lockscreenMode));
+    dom.btnFsLockscreen.classList.toggle('active', state.lockscreenMode);
+    dom.btnFsLockscreen.setAttribute('aria-selected', String(state.lockscreenMode));
+
+    for (const el of [dom.fsImage, dom.fsVideo]) {
+      el.style.cssText = state.lockscreenMode
+        ? `width:${width * 100}%;height:${height * 100}%;`
+          + `left:${(0.5 + offsetX - width / 2) * 100}%;top:${(0.5 + offsetY - height / 2) * 100}%`
+        : '';
+    }
+    dom.fsBackdrop.hidden = !state.lockscreenMode || covers || !blurredBackground;
+    updateLockScreenClock();
+    const described = state.readiness ? I18n.describeReadiness(state.readiness, state.metadata, state) : null;
+    const hasWarn = (described?.checks || []).some((c) => c.status === 'warn') || state.motion?.status === 'warn';
+    const verdict = (!state.readiness?.ready || state.motion?.status === 'fail')
+      ? 'fail' : (state.readiness.score < 85 || hasWarn) ? 'risk' : 'pass';
+    syncFullscreenHud(verdict, described);
+  }
+
+  function stopFullscreenPlayback() {
+    if (!dom.fsVideo) return;
+    dom.fsVideo.pause();
+    dom.fsVideo.hidden = true;
+    dom.btnFsPlay?.classList.remove('playing');
+  }
+
+  async function playFullscreenPreview() {
+    if (!state.metadata || !isTauri() || !dom.fsVideo) return;
+    const video = dom.fsVideo;
+    if (!video.hidden) {
+      stopFullscreenPlayback();
+      return;
+    }
+    const src = window.__TAURI__.core.convertFileSrc(state.metadata.path);
+    const end = state.startSec + state.durationSec;
+    try {
+      if (video.src !== src) video.src = src;
+      video.currentTime = state.startSec;
+      video.playbackRate = settleRate(0);
+      await video.play();
+      video.hidden = false;
+      dom.btnFsPlay.classList.add('playing');
+    } catch (err) {
+      if (err.name === 'AbortError') return;
+      stopFullscreenPlayback();
+      showToast(t('error.playPreview'), 'error');
+      return;
+    }
+    const watch = () => {
+      if (video.hidden || !state.fullscreenOpen) return;
+      if (video.ended || video.currentTime >= end) {
+        stopFullscreenPlayback();
+        return;
+      }
+      video.playbackRate = settleRate(video.currentTime - state.startSec);
+      requestAnimationFrame(watch);
+    };
+    watch();
+  }
+
+  function openFullscreenInspect() {
+    if (!state.metadata || !dom.fullscreenModal) return;
+    stopPreviewPlayback();
+    state.fullscreenOpen = true;
+    dom.fullscreenModal.hidden = false;
+    syncFullscreenPreview();
+  }
+
+  function closeFullscreenInspect() {
+    if (!state.fullscreenOpen) return;
+    stopFullscreenPlayback();
+    state.fullscreenOpen = false;
+    if (dom.fullscreenModal) dom.fullscreenModal.hidden = true;
   }
 
   // =========================================================================
@@ -1560,7 +1861,9 @@
     // Changing the picture rules out copying the original stream.
     dom.togglePassthrough.disabled = edited;
     dom.togglePassthrough.checked = !edited && state.losslessPassthrough;
+    renderFramingPresets();
     renderMotionXYPad();
+    if (state.fullscreenOpen) syncFullscreenPreview();
   }
 
   function renderMotionXYPad() {
@@ -1654,6 +1957,7 @@
     dom.btnAdjustFill.addEventListener('click', () => setEdit({ zoom: 1, offsetX: 0, offsetY: 0 }));
     dom.btnAdjustFit.addEventListener('click', () => setEdit({ zoom: fitZoom(), offsetX: 0, offsetY: 0 }));
     dom.btnAdjustReset.addEventListener('click', () => {
+      state.activeFramingPreset = null;
       state.autoAdjustChanges = state.autoAdjustChanges.filter((c) => c.key !== 'autofix.changeAspect');
       setEdit({ ...NO_EDIT });
     });
@@ -1766,6 +2070,7 @@
 
       renderResult();
       dom.deliverySection.hidden = false;
+      setInspectorTier('export');
       dom.deliverySection.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 
       if (record.wallpaper_ready) showToast(t('toast.converted'), 'success');
@@ -2105,6 +2410,131 @@
     }
   }
 
+  async function runSendViaBluetooth(imagePath, videoPath, keyframeOffsetSec) {
+    try {
+      const outcome = await invokeCommand('send_via_bluetooth', {
+        imagePath,
+        videoPath,
+        keyframeOffsetSec: Number.isFinite(keyframeOffsetSec) ? keyframeOffsetSec : null,
+      });
+      showToast(t('outcome.bluetooth_android'), outcome.success ? 'success' : 'warn');
+    } catch (err) {
+      showToast(t('error.bluetooth', { error: describeError(err) }), 'error');
+    }
+  }
+
+  // =========================================================================
+  // Standalone Apple Official Live Photo Settling Audit View
+  // =========================================================================
+
+  function latestAuditablePath() {
+    if (state.lastResult) {
+      return state.lastResult.pvt_path || state.lastResult.video_path || state.lastResult.image_path;
+    }
+    const rec = state.history.find((r) => !r.files_missing && (r.pvt_path || r.video_path));
+    return rec ? (rec.pvt_path || rec.video_path) : null;
+  }
+
+  function updateAuditToolbar() {
+    if (dom.btnAuditLatest) {
+      dom.btnAuditLatest.hidden = !latestAuditablePath();
+    }
+    if (dom.btnAuditCopy) {
+      dom.btnAuditCopy.hidden = !state.auditReport;
+    }
+  }
+
+  async function pickAndAuditLivePhoto() {
+    try {
+      const selected = await invokeCommand('pick_live_photo_file', {
+        title: t('audit.pickerTitle'),
+        filterName: t('audit.pickerFilter'),
+      });
+      if (selected) {
+        await runOfficialAudit(selected);
+      }
+    } catch (err) {
+      showToast(t('error.audit', { error: describeError(err) }), 'error');
+    }
+  }
+
+  async function runOfficialAudit(inputPath) {
+    if (!inputPath) return;
+    if (state.view !== 'audit') {
+      switchView('audit');
+    }
+    state.auditLoading = true;
+    if (dom.auditEmpty) dom.auditEmpty.hidden = true;
+    if (dom.auditReport) dom.auditReport.hidden = true;
+    if (dom.auditLoading) dom.auditLoading.hidden = false;
+
+    try {
+      const report = await invokeCommand('audit_live_photo', { inputPath });
+      state.auditReport = report;
+      renderAuditReport();
+    } catch (err) {
+      state.auditReport = null;
+      if (dom.auditEmpty) dom.auditEmpty.hidden = false;
+      showToast(t('error.audit', { error: describeError(err) }), 'error');
+    } finally {
+      state.auditLoading = false;
+      if (dom.auditLoading) dom.auditLoading.hidden = true;
+      updateAuditToolbar();
+    }
+  }
+
+  function renderAuditReport() {
+    updateAuditToolbar();
+    const rep = state.auditReport;
+    if (!rep) {
+      if (dom.auditEmpty) dom.auditEmpty.hidden = false;
+      if (dom.auditReport) dom.auditReport.hidden = true;
+      return;
+    }
+    if (dom.auditEmpty) dom.auditEmpty.hidden = true;
+    if (dom.auditReport) dom.auditReport.hidden = false;
+
+    const pass = Boolean(rep.can_enable_settling);
+    dom.auditVerdictCard.className = `audit-verdict-card ${pass ? 'pass' : 'fail'}`;
+    dom.auditSettlingBadge.textContent = pass ? 'canEnableSettling: YES' : 'canEnableSettling: NO';
+    const fileName = (rep.mov_path || '').split(/[\\/]/).pop() || 'LivePhoto.mov';
+    dom.auditFileName.textContent = fileName;
+    dom.auditFilePath.textContent = rep.still_path ? `${rep.mov_path} + ${rep.still_path.split(/[\\/]/).pop()}` : rep.mov_path;
+    dom.auditScorePill.textContent = t('inspector.score', { score: rep.score });
+    dom.auditScorePill.className = `score-pill ${pass ? '' : 'fail'}`;
+
+    const metrics = [
+      { label: t('audit.metricTimescale'), value: rep.mvhd_timescale ? `${rep.mvhd_timescale} ticks/s` : '—' },
+      { label: t('audit.metricStillTime'), value: rep.still_time_sec != null ? `${Number(rep.still_time_sec).toFixed(6)}s` : '—' },
+      { label: t('audit.metricDeltaNs'), value: rep.timing_delta_ns != null ? `${rep.timing_delta_ns} ns` : '—' },
+      { label: t('audit.metricPreFrames'), value: rep.pre_cover_frames != null ? `${rep.pre_cover_frames} frames` : '—' },
+      { label: t('audit.metricTotalFrames'), value: `${rep.total_frames} (${rep.hidden_preroll_frames} pre-roll)` },
+      { label: t('audit.metricResolution'), value: `${rep.width}×${rep.height} · ${Number(rep.fps).toFixed(2)} fps · ${Number(rep.duration_sec).toFixed(2)}s` },
+      { label: t('audit.metricMovUuid'), value: rep.mov_asset_id || 'missing' },
+      { label: t('audit.metricStillUuid'), value: rep.still_asset_id || '—' },
+    ];
+    dom.auditMetricsGrid.innerHTML = metrics.map((m) => `
+      <div class="audit-metric-cell">
+        <span class="audit-metric-label">${escapeHtml(m.label)}</span>
+        <span class="audit-metric-value mono">${escapeHtml(m.value)}</span>
+      </div>
+    `).join('');
+
+    dom.auditFlagsList.innerHTML = (rep.flags || []).map((f) => {
+      const st = f.status === 'fail' ? 'fail' : f.status === 'warn' ? 'warn' : 'pass';
+      return `
+        <div class="audit-flag-row ${st}">
+          <div class="audit-flag-name mono">${escapeHtml(f.flag_name)}</div>
+          <div class="audit-flag-val mono ${st}">= ${f.value}</div>
+          <div class="audit-flag-measured mono">${escapeHtml(f.measured)}</div>
+          <div class="audit-flag-expected">${escapeHtml(f.expected)}</div>
+        </div>
+      `;
+    }).join('');
+
+    dom.auditDumpPre.textContent = rep.apple_status_dump || '';
+  }
+
   async function convertIosLivePhotoToAndroidDialog() {
     try {
       const selected = await invokeCommand('pick_live_photo_file', {
@@ -2222,6 +2652,7 @@
         }
         actions.push(`<button class="btn-secondary" data-action="android" data-id="${escapeHtml(rec.id)}" type="button" ${disabledAttr}>${t('library.pushAndroid')}</button>`);
         actions.push(`<button class="btn-secondary" data-action="export-android" data-id="${escapeHtml(rec.id)}" type="button" ${disabledAttr}>${t('library.exportAndroid')}</button>`);
+        actions.push(`<button class="btn-secondary" data-action="audit" data-id="${escapeHtml(rec.id)}" type="button" ${disabledAttr}>${t('library.audit')}</button>`);
         actions.push(`<button class="btn-secondary" data-action="finder" data-id="${escapeHtml(rec.id)}" type="button" ${disabledAttr}>${t('library.explorer')}</button>`);
       } else {
         actions.push(`<button class="btn-secondary btn-history-primary" data-action="photos" data-id="${escapeHtml(rec.id)}" type="button" ${disabledAttr}>${t('library.import')}</button>`);
@@ -2229,6 +2660,7 @@
         actions.push(`<button class="btn-secondary" data-action="phone" data-id="${escapeHtml(rec.id)}" type="button" ${disabledAttr}>${t('library.sendPhone')}</button>`);
         actions.push(`<button class="btn-secondary" data-action="android" data-id="${escapeHtml(rec.id)}" type="button" ${disabledAttr}>${t('library.pushAndroid')}</button>`);
         actions.push(`<button class="btn-secondary" data-action="export-android" data-id="${escapeHtml(rec.id)}" type="button" ${disabledAttr}>${t('library.exportAndroid')}</button>`);
+        actions.push(`<button class="btn-secondary" data-action="audit" data-id="${escapeHtml(rec.id)}" type="button" ${disabledAttr}>${t('library.audit')}</button>`);
         actions.push(`<button class="btn-secondary" data-action="finder" data-id="${escapeHtml(rec.id)}" type="button" ${disabledAttr}>${t('library.finder')}</button>`);
       }
       actions.push(`<button class="btn-ghost btn-danger-ghost" data-action="delete" data-id="${escapeHtml(rec.id)}" type="button">${t('library.delete')}</button>`);
@@ -2279,6 +2711,8 @@
       await runPushToAndroid(rec.image_path, rec.video_path, -1);
     } else if (action === 'export-android') {
       await runExportAndroidMotionPhoto(rec.image_path, rec.video_path, -1);
+    } else if (action === 'audit') {
+      await runOfficialAudit(rec.pvt_path || rec.video_path || rec.image_path);
     } else if (action === 'photos') {
       await runImportToPhotos(rec.image_path, rec.video_path, rec.asset_id);
     } else if (action === 'airdrop') {
@@ -2614,6 +3048,16 @@
 
   function setupKeyboardShortcuts() {
     window.addEventListener('keydown', (e) => {
+      if (state.fullscreenOpen) {
+        if (e.key === 'Escape' || e.key.toLowerCase() === 'f') {
+          e.preventDefault();
+          closeFullscreenInspect();
+        } else if (e.key === ' ') {
+          e.preventDefault();
+          playFullscreenPreview();
+        }
+        return;
+      }
       if (e.key === 'Escape' && !dom.shortcutsModal.hidden) {
         e.preventDefault();
         toggleShortcutsModal(false);
@@ -2640,12 +3084,21 @@
         return;
       }
 
+      if (!e.metaKey && !e.ctrlKey && !e.altKey && e.key.toLowerCase() === 'f' && state.view === 'studio' && state.metadata && !e.target.closest('input, textarea, select')) {
+        e.preventDefault();
+        openFullscreenInspect();
+        return;
+      }
+
       const mod = e.metaKey || e.ctrlKey;
       if (!mod) return;
 
       const key = e.key.toLowerCase();
 
-      if (key === 'o' && !e.shiftKey) {
+      if (key === 'w' && !e.shiftKey && state.view === 'studio' && state.metadata) {
+        e.preventDefault();
+        closeCurrentVideo();
+      } else if (key === 'o' && !e.shiftKey) {
         e.preventDefault();
         openVideoDialog();
       } else if (key === 'e' && !e.shiftKey) {
@@ -2692,6 +3145,7 @@
     });
 
     dom.titleDevicePill.addEventListener('click', () => switchView('devices'));
+    dom.titleActionClose?.addEventListener('click', closeCurrentVideo);
     dom.titleActionOpen.addEventListener('click', openVideoDialog);
     dom.titleActionRefresh.addEventListener('click', () => refreshDevices(true));
 
@@ -2722,6 +3176,37 @@
     dom.btnPlayPreview.addEventListener('click', playPreview);
     dom.btnModeOriginal.addEventListener('click', () => setLockscreenMode(false));
     dom.btnModeLockscreen.addEventListener('click', () => setLockscreenMode(true));
+    dom.btnFullscreenInspect?.addEventListener('click', openFullscreenInspect);
+
+    dom.btnTierMotion?.addEventListener('click', () => setInspectorTier('motion'));
+    dom.btnTierExport?.addEventListener('click', () => setInspectorTier('export'));
+    dom.btnCtaVerdict?.addEventListener('click', () => setInspectorTier('export'));
+    dom.framingPresetButtons?.forEach((btn) => {
+      btn.addEventListener('click', () => applyFramingPreset(btn.dataset.framePreset));
+    });
+
+    dom.btnFsPlay?.addEventListener('click', playFullscreenPreview);
+    dom.btnFsOriginal?.addEventListener('click', () => setLockscreenMode(false));
+    dom.btnFsLockscreen?.addEventListener('click', () => setLockscreenMode(true));
+    dom.btnFsToggleHud?.addEventListener('click', () => {
+      state.fullscreenHudVisible = !state.fullscreenHudVisible;
+      if (dom.fsHud) dom.fsHud.hidden = !state.fullscreenHudVisible;
+    });
+    dom.btnFsClose?.addEventListener('click', closeFullscreenInspect);
+
+    dom.btnAuditPick?.addEventListener('click', pickAndAuditLivePhoto);
+    dom.btnAuditEmptyPick?.addEventListener('click', pickAndAuditLivePhoto);
+    dom.btnAuditLatest?.addEventListener('click', () => {
+      const target = latestAuditablePath();
+      if (target) runOfficialAudit(target);
+    });
+    dom.btnAuditCopy?.addEventListener('click', async () => {
+      if (!state.auditReport?.apple_status_dump) return;
+      try {
+        await navigator.clipboard.writeText(state.auditReport.apple_status_dump);
+        showToast(t('audit.copiedDump'), 'success');
+      } catch (_) {}
+    });
 
     dom.togglePassthrough.addEventListener('change', () => {
       state.losslessPassthrough = dom.togglePassthrough.checked;
@@ -2746,6 +3231,20 @@
         state.lastResult.video_path,
         state.lastResult.pvt_path,
         state.metadata?.file_name,
+        state.lastResult.keyframe_offset_sec,
+      );
+    });
+
+    dom.btnAuditResult?.addEventListener('click', () => {
+      if (!state.lastResult) return;
+      runOfficialAudit(state.lastResult.pvt_path || state.lastResult.video_path || state.lastResult.image_path);
+    });
+
+    dom.btnSendBluetooth?.addEventListener('click', () => {
+      if (!state.lastResult) return;
+      runSendViaBluetooth(
+        state.lastResult.image_path,
+        state.lastResult.video_path,
         state.lastResult.keyframe_offset_sec,
       );
     });
@@ -2954,6 +3453,8 @@
     renderPermissionGate();
     renderSettings();
     renderTransferModal();
+    renderAuditReport();
+    if (state.fullscreenOpen) syncFullscreenPreview();
   }
 
   function init() {

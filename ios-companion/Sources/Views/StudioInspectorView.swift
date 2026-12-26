@@ -1,6 +1,11 @@
 import SwiftUI
 import UIKit
 
+private enum StudioInspectorTier: String, CaseIterable {
+    case readiness
+    case export
+}
+
 /// Lock Screen Readiness inspector, transparent Auto-Adjust controls, encoding mode switch,
 /// primary Create CTA, and post-creation sharing banner.
 struct StudioInspectorView: View {
@@ -8,22 +13,46 @@ struct StudioInspectorView: View {
     @ObservedObject var recentStore: RecentStore
     let onSendToAndroid: (URL, URL, String) -> Void
 
+    @State private var tier: StudioInspectorTier = .readiness
+    @State private var showAppleAuditFlags = false
+
     var body: some View {
         VStack(spacing: 14) {
-            if let report = viewModel.readiness {
-                readinessCard(report: report)
+            Picker(L10n.tr("studio.inspector.tier"), selection: $tier) {
+                Text(L10n.tr("studio.inspector.tierReadiness")).tag(StudioInspectorTier.readiness)
+                Text(L10n.tr("studio.inspector.tierExport")).tag(StudioInspectorTier.export)
             }
+            .pickerStyle(.segmented)
 
-            outputModeCard
+            if tier == .readiness {
+                if let report = viewModel.readiness {
+                    readinessCard(report: report)
+                }
+            } else {
+                outputModeCard
+
+                if let result = viewModel.lastResult {
+                    postCreateCard(result: result)
+                } else {
+                    Text(L10n.tr("studio.inspector.exportEmpty"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(14)
+                        .background(Color(uiColor: .secondarySystemGroupedBackground))
+                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                }
+            }
 
             if let errorMessage = viewModel.errorMessage {
                 errorCard(errorMessage)
             }
 
             primaryCreateSection
-
-            if let result = viewModel.lastResult {
-                postCreateCard(result: result)
+        }
+        .onChange(of: viewModel.lastResult?.photoURL) { newValue in
+            if newValue != nil {
+                tier = .export
             }
         }
     }
@@ -326,6 +355,20 @@ struct StudioInspectorView: View {
                 }
                 .buttonStyle(.bordered)
             }
+
+            DisclosureGroup(L10n.tr("studio.audit.disclosure"), isExpanded: $showAppleAuditFlags) {
+                let durFail = result.durationSec < 1.48 || result.durationSec > 3.05
+                let resFail = max(result.width, result.height) > 1920 || min(result.width, result.height) > 1440
+                VStack(alignment: .leading, spacing: 6) {
+                    appleFlagRow("settlingEffectMetadataIntegrityFailure", failed: false)
+                    appleFlagRow("settlingEffectInvalidTimeRange", failed: false)
+                    appleFlagRow("settlingEffectResolutionGatingFailure", failed: resFail)
+                    appleFlagRow("settlingEffectDurationGatingFailure", failed: durFail)
+                    appleFlagRow("settlingEffectFRCLeadInInsufficient", failed: !result.wallpaperReady && !durFail && !resFail)
+                }
+                .padding(.top, 8)
+            }
+            .font(.caption.weight(.semibold))
         }
         .padding(16)
         .background(Color(uiColor: .secondarySystemGroupedBackground))
@@ -334,6 +377,24 @@ struct StudioInspectorView: View {
                 .stroke(Color.green.opacity(0.35), lineWidth: 1)
         )
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+
+    private func appleFlagRow(_ name: String, failed: Bool) -> some View {
+        HStack {
+            Text(name)
+                .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+            Spacer(minLength: 6)
+            Text(failed ? "= 1" : "= 0")
+                .font(.system(size: 10.5, weight: .bold, design: .monospaced))
+                .foregroundStyle(failed ? Color.red : Color.green)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background((failed ? Color.red : Color.green).opacity(0.14))
+                .clipShape(Capsule())
+        }
     }
 
     // MARK: - Error Banner

@@ -13,6 +13,7 @@ struct StudioView: View {
 
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var isShowingFullscreen = false
 
     var body: some View {
         Group {
@@ -28,6 +29,13 @@ struct StudioView: View {
         .toolbar {
             if viewModel.metadata != nil {
                 ToolbarItemGroup(placement: .navigationBarTrailing) {
+                    Button(role: .destructive) {
+                        viewModel.resetWorkspace()
+                    } label: {
+                        Label(L10n.tr("studio.menu.close"), systemImage: "xmark.circle")
+                    }
+                    .accessibilityLabel(L10n.tr("studio.menu.close"))
+
                     Menu {
                         Button {
                             viewModel.isPickingFromPhotos = true
@@ -83,6 +91,11 @@ struct StudioView: View {
                     viewModel.isPickingFromFiles = false
                 }
             )
+        }
+        .fullScreenCover(isPresented: $isShowingFullscreen) {
+            if let meta = viewModel.metadata {
+                fullscreenInspectSheet(meta: meta)
+            }
         }
     }
 
@@ -284,11 +297,23 @@ struct StudioView: View {
 
     private func stageViewportCard(meta: StudioVideoMetadata, maxStageHeight: CGFloat) -> some View {
         VStack(spacing: 12) {
-            Picker(L10n.tr("studio.preview.mode"), selection: $viewModel.previewMode) {
-                Text(L10n.tr("studio.preview.original")).tag(StudioPreviewMode.original)
-                Text(L10n.tr("studio.preview.lockScreen")).tag(StudioPreviewMode.lockScreen)
+            HStack(spacing: 10) {
+                Picker(L10n.tr("studio.preview.mode"), selection: $viewModel.previewMode) {
+                    Text(L10n.tr("studio.preview.original")).tag(StudioPreviewMode.original)
+                    Text(L10n.tr("studio.preview.lockScreen")).tag(StudioPreviewMode.lockScreen)
+                }
+                .pickerStyle(.segmented)
+
+                Button {
+                    isShowingFullscreen = true
+                } label: {
+                    Image(systemName: "arrow.up.left.and.arrow.down.right")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(width: 34, height: 32)
+                }
+                .buttonStyle(.bordered)
+                .accessibilityLabel(L10n.tr("studio.fullscreen.open"))
             }
-            .pickerStyle(.segmented)
 
             ZStack {
                 RoundedRectangle(cornerRadius: 18, style: .continuous)
@@ -431,6 +456,88 @@ struct StudioView: View {
         }
         .allowsHitTesting(false)
         .accessibilityHidden(true)
+    }
+
+    private func fullscreenInspectSheet(meta: StudioVideoMetadata) -> some View {
+        let verdict = viewModel.readiness?.verdict ?? .pass
+        let verdictColor: Color = verdict == .pass ? .green : (verdict == .risk ? .orange : .red)
+
+        return ZStack {
+            Color.black.ignoresSafeArea()
+
+            VStack(spacing: 14) {
+                HStack(spacing: 12) {
+                    if let report = viewModel.readiness {
+                        Label("\(verdict.label) · \(report.score)", systemImage: verdict.symbolName)
+                            .font(.caption.weight(.bold).monospacedDigit())
+                            .foregroundStyle(verdictColor)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(verdictColor.opacity(0.18))
+                            .clipShape(Capsule())
+                    }
+
+                    Spacer(minLength: 8)
+
+                    Picker(L10n.tr("studio.preview.mode"), selection: $viewModel.previewMode) {
+                        Text(L10n.tr("studio.preview.original")).tag(StudioPreviewMode.original)
+                        Text(L10n.tr("studio.preview.lockScreen")).tag(StudioPreviewMode.lockScreen)
+                    }
+                    .pickerStyle(.segmented)
+                    .frame(maxWidth: 240)
+
+                    Button {
+                        isShowingFullscreen = false
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.title2)
+                            .foregroundStyle(Color.white.opacity(0.85))
+                    }
+                    .accessibilityLabel(L10n.tr("studio.fullscreen.close"))
+                }
+                .padding(.horizontal, 18)
+                .padding(.top, 10)
+
+                Spacer(minLength: 4)
+
+                ZStack {
+                    RoundedRectangle(cornerRadius: viewModel.previewMode == .lockScreen ? 36 : 16, style: .continuous)
+                        .fill(Color.black)
+
+                    if let image = viewModel.previewImage {
+                        Image(uiImage: image)
+                            .resizable()
+                            .aspectRatio(contentMode: viewModel.previewMode == .lockScreen ? .fill : .fit)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .clipped()
+                    } else {
+                        ProgressView().tint(.white)
+                    }
+
+                    if viewModel.previewMode == .lockScreen {
+                        lockScreenClockOverlay
+                    }
+                }
+                .aspectRatio(
+                    viewModel.previewMode == .lockScreen ? (9.0 / 19.5) : min(max(meta.aspectRatio, 0.56), 1.85),
+                    contentMode: .fit
+                )
+                .clipShape(RoundedRectangle(cornerRadius: viewModel.previewMode == .lockScreen ? 36 : 16, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: viewModel.previewMode == .lockScreen ? 36 : 16, style: .continuous)
+                        .stroke(Color.white.opacity(viewModel.previewMode == .lockScreen ? 0.28 : 0.1), lineWidth: 1.5)
+                )
+                .padding(.horizontal, 20)
+
+                Spacer(minLength: 4)
+
+                Text("\(meta.width)×\(meta.height) · \(L10n.tr("studio.meta.fps", meta.fps)) · \(formatTime(viewModel.durationSec)) · \(formatTime(viewModel.keyframeSec))")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(Color.white.opacity(0.75))
+                    .padding(.bottom, 14)
+            }
+        }
+        .preferredColorScheme(.dark)
     }
 
     private func metaChip(icon: String, text: String, tint: Color = .secondary) -> some View {

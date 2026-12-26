@@ -260,3 +260,10 @@
 "error.outputNoVideoTrack" = "输出视频缺少视频轨道。";
 "error.outputBadFrameCount" = "输出视频帧数异常（%d 帧）。";
 "error.incompleteVideoRead" = "视频读取不完整（仅读到 %.2fs，预期 %.2fs）。";
+"studio.fullscreen.open" = "全屏检查";
+"studio.fullscreen.close" = "退出全屏";
+"studio.inspector.tier" = "检查器分层";
+"studio.inspector.tierReadiness" = "合规检测";
+"studio.inspector.tierExport" = "导出与体检";
+"studio.inspector.exportEmpty" = "点击下方「生成并保存实况照片」后，可查看苹果官方状态位并扫码传给安卓。";
+"studio.audit.disclosure" = "Apple 官方锁屏状态位 (settlingEffectStatus)";

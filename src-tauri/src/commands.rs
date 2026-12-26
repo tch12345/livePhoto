@@ -2,11 +2,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use livephoto_core::{
-    evaluate_edited_readiness, evaluate_unedited_readiness, evaluate_wallpaper_readiness,
-    extract_android_motion_photo, lock_screen_fps, lock_screen_size, AppPaths, AppSettings,
+    evaluate_edited_readiness, evaluate_official_live_audit, evaluate_unedited_readiness,
+    evaluate_wallpaper_readiness, extract_android_motion_photo, inspect_mov_atoms,
+    inspect_still_asset_id, lock_screen_fps, lock_screen_size, AppPaths, AppSettings,
     CacheSummary, ConnectedDevice, ClipEdit, ConversionRequest, ConversionResult, DeviceVideoItem,
-    HistoryRecord, ImportOutcome, MotionAnalysis, PermissionStatus, PulledVideo, VideoMetadata,
-    WallpaperReadiness,
+    HistoryRecord, ImportOutcome, LiveAuditInput, LivePhotoAuditReport, MotionAnalysis,
+    PermissionStatus, PulledVideo, VideoMetadata, WallpaperReadiness,
 };
 use serde::Serialize;
 use tauri::{AppHandle, Manager, State};
@@ -130,6 +131,113 @@ pub async fn analyze_clip_motion(
 ) -> Result<MotionAnalysis, CommandError> {
     tauri::async_runtime::spawn_blocking(move || {
         platform::analyze_clip_motion(&path, start_sec, duration_sec).map_err(CommandError::from)
+    })
+    .await
+    .map_err(CommandError::internal)?
+}
+
+/// Reopens an exported Live Photo (`.pvt`, `.mov`, or paired `.jpg`/`.heic`) and runs the full
+/// official Apple `VCPSettlingEffectAnalyzer` / QuickTime binary atom / EXIF / FRC audit.
+#[tauri::command]
+pub async fn audit_live_photo(input_path: String) -> Result<LivePhotoAuditReport, CommandError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = Path::new(&input_path);
+        if !path.exists() {
+            return Err(CommandError::new("file_missing", input_path));
+        }
+        let (still_path, mov_path) = match transfer::resolve_live_photo_pair(path) {
+            Ok((img, mov)) => (Some(img), mov),
+            Err(_) if path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("mov")) => {
+                (None, path.to_path_buf())
+            }
+            Err(err) => return Err(err),
+        };
+
+        let mov_bytes = fs::read(&mov_path).map_err(CommandError::storage)?;
+        let mov_atoms = inspect_mov_atoms(&mov_bytes);
+        let still_info = match &still_path {
+            Some(sp) => fs::read(sp).ok().map(|b| inspect_still_asset_id(&b)),
+            None => None,
+        };
+
+        let mov_str = mov_path.to_string_lossy().into_owned();
+        let metadata = platform::probe_video(&mov_str).map_err(CommandError::from)?;
+        let (shown_frame_times, all_packet_count) =
+            platform::probe_frame_times(&mov_str).unwrap_or_default();
+        let motion = platform::analyze_clip_motion(&mov_str, 0.0, metadata.duration_sec.max(0.5)).ok();
+
+        Ok(evaluate_official_live_audit(LiveAuditInput {
+            mov_path: mov_str,
+            still_path: still_path.map(|p| p.to_string_lossy().into_owned()),
+            metadata,
+            mov_atoms,
+            still_info,
+            shown_frame_times,
+            all_packet_count,
+            motion,
+        }))
+    })
+    .await
+    .map_err(CommandError::internal)?
+}
+
+/// Packages an Android Motion Photo (`MVIMG_*.jpg`) and opens native Windows Bluetooth File
+/// Transfer (`fsquirt.exe -send`). Note: Apple iOS/iPadOS blocks Bluetooth OBEX file transfer,
+/// so Bluetooth send targets Android devices (iPhone/iPad uses Wi-Fi QR or AirDrop).
+#[tauri::command]
+pub async fn send_via_bluetooth(
+    image_path: String,
+    video_path: String,
+    keyframe_offset_sec: Option<f64>,
+    state: State<'_, AppState>,
+) -> Result<ImportOutcome, CommandError> {
+    let paths = state.paths.clone();
+    let settings = state.settings.clone();
+    let cache_use = state.cache_use.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = (image_path, video_path, keyframe_offset_sec, paths, settings, cache_use);
+            return Err(CommandError::new(
+                "bluetooth_unsupported",
+                "Bluetooth OBEX file transfer is Windows-to-Android only; use AirDrop or Wi-Fi QR on macOS",
+            ));
+        }
+
+        #[cfg(target_os = "windows")]
+        {
+            let _using_cache = cache_use.read().map_err(CommandError::internal)?;
+            let export_dir = match settings.lock().map_err(CommandError::internal)?.load()?.export_dir {
+                Some(dir) => {
+                    let p = PathBuf::from(&dir);
+                    if !p.is_dir() {
+                        return Err(CommandError::new("export_dir_missing", dir));
+                    }
+                    p
+                }
+                None => paths.default_export_dir.clone(),
+            };
+            let staging = paths.create_staging_dir().map_err(CommandError::from)?;
+            let exported = transfer::export_android_motion_photo(
+                Path::new(&image_path),
+                Path::new(&video_path),
+                keyframe_offset_sec.unwrap_or(-1.0),
+                &export_dir,
+                &staging,
+            );
+            let _ = fs::remove_dir_all(&staging);
+            let exported = exported?;
+
+            std::process::Command::new("fsquirt.exe")
+                .args(["-send", &exported.output_path])
+                .spawn()
+                .map_err(|e| CommandError::new("bluetooth_failed", e.to_string()))?;
+
+            Ok(ImportOutcome {
+                success: true,
+                channel: "bluetooth_android".into(),
+            })
+        }
     })
     .await
     .map_err(CommandError::internal)?
