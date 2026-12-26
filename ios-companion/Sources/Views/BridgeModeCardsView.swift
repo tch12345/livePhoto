@@ -8,27 +8,34 @@ struct DirectAndroidCardsView: View {
     let onSendToAndroid: () -> Void
     let onReceiveFromAndroid: () -> Void
 
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+
     var body: some View {
         VStack(spacing: 14) {
-            ActionCard(
-                icon: "arrow.up.circle.fill",
-                tint: .blue,
-                badge: L10n.tr("transfer.card.badgeNoPc"),
-                title: L10n.tr("transfer.card.sendAndroid.title"),
-                subtitle: L10n.tr("transfer.card.sendAndroid.subtitle"),
-                detail: L10n.tr("transfer.card.sendAndroid.detail"),
-                action: onSendToAndroid
-            )
+            let columns = horizontalSizeClass == .regular
+                ? [GridItem(.flexible(), spacing: 14), GridItem(.flexible(), spacing: 14)]
+                : [GridItem(.flexible())]
+            LazyVGrid(columns: columns, spacing: 14) {
+                ActionCard(
+                    icon: "arrow.up.circle.fill",
+                    tint: .blue,
+                    badge: L10n.tr("transfer.card.badgeNoPc"),
+                    title: L10n.tr("transfer.card.sendAndroid.title"),
+                    subtitle: L10n.tr("transfer.card.sendAndroid.subtitle"),
+                    detail: L10n.tr("transfer.card.sendAndroid.detail"),
+                    action: onSendToAndroid
+                )
 
-            ActionCard(
-                icon: "arrow.down.circle.fill",
-                tint: .green,
-                badge: L10n.tr("transfer.card.badgeNoPc"),
-                title: L10n.tr("transfer.card.receiveAndroid.title"),
-                subtitle: L10n.tr("transfer.card.receiveAndroid.subtitle"),
-                detail: L10n.tr("transfer.card.receiveAndroid.detail"),
-                action: onReceiveFromAndroid
-            )
+                ActionCard(
+                    icon: "arrow.down.circle.fill",
+                    tint: .green,
+                    badge: L10n.tr("transfer.card.badgeNoPc"),
+                    title: L10n.tr("transfer.card.receiveAndroid.title"),
+                    subtitle: L10n.tr("transfer.card.receiveAndroid.subtitle"),
+                    detail: L10n.tr("transfer.card.receiveAndroid.detail"),
+                    action: onReceiveFromAndroid
+                )
+            }
 
             HStack(alignment: .top, spacing: 8) {
                 Image(systemName: "wifi")
@@ -52,27 +59,34 @@ struct PCBridgeCardsView: View {
     let onScanSend: () -> Void
     let onManualReceive: () -> Void
 
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+
     var body: some View {
         VStack(spacing: 14) {
-            ActionCard(
-                icon: "qrcode.viewfinder",
-                tint: .blue,
-                badge: L10n.tr("transfer.card.pcReceive.badge"),
-                title: L10n.tr("transfer.card.pcReceive.title"),
-                subtitle: L10n.tr("transfer.card.pcReceive.subtitle"),
-                detail: L10n.tr("transfer.card.pcReceive.detail"),
-                action: onScanReceive
-            )
+            let columns = horizontalSizeClass == .regular
+                ? [GridItem(.flexible(), spacing: 14), GridItem(.flexible(), spacing: 14)]
+                : [GridItem(.flexible())]
+            LazyVGrid(columns: columns, spacing: 14) {
+                ActionCard(
+                    icon: "qrcode.viewfinder",
+                    tint: .blue,
+                    badge: L10n.tr("transfer.card.pcReceive.badge"),
+                    title: L10n.tr("transfer.card.pcReceive.title"),
+                    subtitle: L10n.tr("transfer.card.pcReceive.subtitle"),
+                    detail: L10n.tr("transfer.card.pcReceive.detail"),
+                    action: onScanReceive
+                )
 
-            ActionCard(
-                icon: "square.and.arrow.up.fill",
-                tint: .orange,
-                badge: L10n.tr("transfer.card.pcSend.badge"),
-                title: L10n.tr("transfer.card.pcSend.title"),
-                subtitle: L10n.tr("transfer.card.pcSend.subtitle"),
-                detail: L10n.tr("transfer.card.pcSend.detail"),
-                action: onScanSend
-            )
+                ActionCard(
+                    icon: "square.and.arrow.up.fill",
+                    tint: .orange,
+                    badge: L10n.tr("transfer.card.pcSend.badge"),
+                    title: L10n.tr("transfer.card.pcSend.title"),
+                    subtitle: L10n.tr("transfer.card.pcSend.subtitle"),
+                    detail: L10n.tr("transfer.card.pcSend.detail"),
+                    action: onScanSend
+                )
+            }
 
             VStack(alignment: .leading, spacing: 8) {
                 Text(L10n.tr("transfer.card.manualPrompt"))

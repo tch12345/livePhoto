@@ -52,6 +52,14 @@
     <string name="badge_pass_score">PASS · %1$d</string>
     <string name="badge_caution_score">RISK · %1$d</string>
     <string name="badge_fail_score">FAIL · %1$d</string>
+    <string name="studio_xypad_title">2D Animation Pad (X/Y)</string>
+    <string name="studio_xypad_readout">Cover %1$d%% · %2$s</string>
+    <string name="studio_xypad_pass_zone">PASS ZONE</string>
+    <string name="studio_xypad_axis_x">X: Cover Frame →</string>
+    <string name="studio_xypad_axis_y">↑ Y: Length</string>
+    <string name="studio_xypad_preset_snappy">Snappy 1.8s</string>
+    <string name="studio_xypad_preset_balanced">Balanced 2.5s</string>
+    <string name="studio_xypad_preset_cinema">Cinema 3.0s</string>
     <string name="studio_meta_title">Clip Details</string>
     <string name="studio_meta_source_duration">Source %1$s</string>
     <string name="studio_action_create">Create &amp; Save Motion Photo</string>

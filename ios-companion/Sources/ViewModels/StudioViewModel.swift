@@ -192,6 +192,20 @@ final class StudioViewModel: ObservableObject {
         schedulePreviewExtraction(at: clamped)
     }
 
+    /// Updates both clip duration (Y-axis) and cover frame offset (X-axis) atomically from the 2D XY Pad.
+    func updateDurationAndKeyframe(duration newDuration: Double, keyframeOffset newOffset: Double) {
+        guard let meta = metadata else { return }
+        let clampedDur = max(minClipDurationSec, min(newDuration, maxClipDurationSec))
+        durationSec = clampedDur
+        if startSec + durationSec > meta.durationSec {
+            startSec = max(0.0, meta.durationSec - durationSec)
+        }
+        let clampedOffset = max(0.0, min(newOffset, durationSec))
+        keyframeSec = startSec + clampedOffset
+        lastResult = nil
+        schedulePreviewExtraction(at: keyframeSec)
+    }
+
     private func schedulePreviewExtraction(at timeSec: Double) {
         previewTask?.cancel()
         previewTask = Task { [weak self] in

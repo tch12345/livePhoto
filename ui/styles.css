@@ -1594,6 +1594,174 @@ button {
   gap: 8px;
 }
 
+/* 2D (X/Y) Live Photo Animation Pad */
+.xypad-block {
+  margin: 10px 0 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.xypad-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.xypad-title {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.xypad-readout {
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--green-soft);
+  color: var(--green-text);
+}
+
+.xypad-readout.warn {
+  background: var(--orange-soft);
+  color: var(--orange-text);
+}
+
+.xypad-surface {
+  position: relative;
+  height: 124px;
+  border-radius: 10px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  overflow: hidden;
+  cursor: crosshair;
+  touch-action: none;
+  user-select: none;
+}
+
+.xypad-surface:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.xypad-grid {
+  position: absolute;
+  inset: 0;
+  background-image:
+    linear-gradient(to right, var(--border) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--border) 1px, transparent 1px);
+  background-size: 25% 25%;
+  pointer-events: none;
+}
+
+.xypad-safe-zone {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: 0;
+  left: 25%;
+  background: var(--green-soft);
+  border-left: 1px dashed rgba(52, 199, 89, 0.55);
+  pointer-events: none;
+}
+
+.xypad-safe-label {
+  position: absolute;
+  top: 5px;
+  right: 7px;
+  font-size: 9.5px;
+  font-weight: 700;
+  color: var(--green-text);
+  opacity: 0.9;
+}
+
+.xypad-curve-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  color: var(--accent);
+  opacity: 0.58;
+  pointer-events: none;
+}
+
+.xypad-cross-x,
+.xypad-cross-y {
+  position: absolute;
+  pointer-events: none;
+  opacity: 0.35;
+}
+
+.xypad-cross-x {
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--accent);
+}
+
+.xypad-cross-y {
+  left: 0;
+  right: 0;
+  height: 1px;
+  background: var(--accent);
+}
+
+.xypad-axis {
+  position: absolute;
+  font-size: 9.5px;
+  font-weight: 500;
+  color: var(--text-tertiary);
+  pointer-events: none;
+}
+
+.xypad-axis-y {
+  top: 5px;
+  left: 7px;
+}
+
+.xypad-axis-x {
+  bottom: 4px;
+  right: 7px;
+}
+
+.xypad-puck {
+  position: absolute;
+  width: 16px;
+  height: 16px;
+  margin-left: -8px;
+  margin-top: -8px;
+  border-radius: 50%;
+  background: var(--green);
+  border: 2px solid #FFFFFF;
+  box-shadow: 0 1px 6px rgba(0, 0, 0, 0.35);
+  pointer-events: none;
+  transition: background var(--duration-fast) var(--ease-out);
+}
+
+.xypad-puck.warn {
+  background: var(--orange);
+}
+
+.xypad-presets {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 5px;
+}
+
+.xypad-preset {
+  height: 25px;
+  padding: 0 6px;
+  font-size: 11px;
+}
+
+.xypad-preset.active {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--accent);
+}
+
 .readiness-summary {
   margin: 0 0 10px;
   font-size: 12px;

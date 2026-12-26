@@ -63,6 +63,7 @@ pub struct UploadedFileItem {
     pub path: String,
     pub size_bytes: u64,
     pub kind: String,
+    pub is_android_motion_photo: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1153,11 +1154,19 @@ fn handle_upload_connection(
                     return Err(err);
                 }
                 let kind = classify_upload_kind(&final_name).to_string();
+                let is_android_motion_photo = if kind == "image" && total_len <= 128 * 1024 * 1024 {
+                    fs::read(&final_path)
+                        .ok()
+                        .is_some_and(|bytes| livephoto_core::extract_android_motion_photo(&bytes).is_ok())
+                } else {
+                    false
+                };
                 let item = UploadedFileItem {
                     name: final_name,
                     path: final_path.to_string_lossy().into_owned(),
                     size_bytes: total_len,
                     kind,
+                    is_android_motion_photo,
                 };
                 guard.push(item.clone());
                 item
@@ -1567,9 +1576,15 @@ fn render_upload_page() -> &'static str {
     </p>
     <label class="picker">
       <span>Choose Videos or Photos / 选择视频或照片</span>
-      <small>Supports 4K MOV / MP4 / HEIC / JPG</small>
+      <small>Supports 4K MOV / MP4 / Android Motion Photo (.jpg)</small>
       <input id="picker" type="file" accept="video/*,image/*,.mov,.mp4,.heic,.jpg" multiple>
     </label>
+    <div style="margin-top:12px;padding:12px 14px;border-radius:14px;background:var(--panel);border:1px solid var(--border);font-size:12.5px;line-height:1.5;color:var(--muted);">
+      <strong style="color:var(--text);">iPhone / iPad Tip · 苹果设备提示：</strong><br>
+      Safari 会剥离实况照片里的视频，在网页里请直接选 <b>视频（MOV / MP4）</b>。<br>
+      如需发送完整 <b>实况照片（.HEIC + .MOV）</b> 到电脑，请点下方按钮用本机 App 发送：<br>
+      <a id="appUploadLink" href="" style="display:block;margin-top:10px;padding:10px 12px;border-radius:10px;background:var(--blue);color:#fff;text-decoration:none;text-align:center;font-weight:600;">在 LivePhoto Studio iOS/iPadOS App 中打开上传 / Open in App</a>
+    </div>
     <div id="progressWrap" class="progress-wrap">
       <div id="statusText" class="status-text">Ready / 就绪</div>
       <div class="bar-track"><div id="barFill" class="bar-fill"></div></div>
@@ -1582,6 +1597,10 @@ fn render_upload_page() -> &'static str {
     const statusText = document.getElementById('statusText');
     const barFill = document.getElementById('barFill');
     const fileList = document.getElementById('fileList');
+    const appUploadLink = document.getElementById('appUploadLink');
+    if (appUploadLink) {
+      appUploadLink.href = 'livephotostudio://upload?url=' + encodeURIComponent(window.location.href);
+    }
 
     function fmtBytes(n) {
       if (n < 1024) return n + ' B';
@@ -2658,6 +2677,30 @@ mod tests {
         assert_eq!(status.files.len(), 2);
         assert_eq!(fs::read(&status.files[0].path).unwrap(), b"HELLO-SLOW-WIFI-UPLOAD-DATA");
         assert_eq!(fs::read(&status.files[1].path).unwrap(), b"HELLO_WORLD");
+
+        session.stop();
+        let _ = fs::remove_dir_all(&dest);
+    }
+
+    #[test]
+    fn upload_distinguishes_plain_ipad_jpeg_from_android_motion_photo() {
+        let dest = std::env::temp_dir().join(format!("lp-ipad-jpg-{}", Uuid::new_v4()));
+        let (session, info) = start_upload_on_host("127.0.0.1", dest.clone()).unwrap();
+        let token = info.url.trim_end_matches('/').rsplit('/').next().unwrap();
+
+        let plain_jpg = b"\xFF\xD8\xFF\xE0\x00\x06JFIF\xFF\xD9";
+        let mp4_bytes = b"\x00\x00\x00\x14ftypisom\x00\x00\x02\x00isom";
+        let android_motion = build_android_motion_photo(plain_jpg, mp4_bytes, 1.0).unwrap();
+
+        let (h1, _) = http_post(info.port, &format!("/{token}/upload"), "IMG_IPAD.JPG", plain_jpg);
+        assert!(h1.starts_with("HTTP/1.1 200 OK"), "{h1}");
+        let (h2, _) = http_post(info.port, &format!("/{token}/upload"), "MVIMG_ANDROID.jpg", &android_motion);
+        assert!(h2.starts_with("HTTP/1.1 200 OK"), "{h2}");
+
+        let status = session.status();
+        assert_eq!(status.files.len(), 2);
+        assert!(!status.files[0].is_android_motion_photo, "plain iPad JPEG must not be flagged as Android Motion Photo");
+        assert!(status.files[1].is_android_motion_photo, "real Android Motion Photo must be detected");
 
         session.stop();
         let _ = fs::remove_dir_all(&dest);

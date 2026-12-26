@@ -66,6 +66,10 @@ sealed class BridgeUiEvent {
     data class StudioStartChanged(val startMs: Long) : BridgeUiEvent()
     data class StudioDurationChanged(val clipDurationMs: Long) : BridgeUiEvent()
     data class StudioKeyframeChanged(val keyframeMs: Long) : BridgeUiEvent()
+    data class StudioDurationAndKeyframeChanged(
+        val clipDurationMs: Long,
+        val keyframeMs: Long,
+    ) : BridgeUiEvent()
     data object StudioApplyRecommended : BridgeUiEvent()
     data object StudioCreateMotionPhoto : BridgeUiEvent()
     data object StudioClearVideo : BridgeUiEvent()

@@ -87,6 +87,10 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
             is BridgeUiEvent.StudioStartChanged -> updateStudioStart(event.startMs)
             is BridgeUiEvent.StudioDurationChanged -> updateStudioDuration(event.clipDurationMs)
             is BridgeUiEvent.StudioKeyframeChanged -> updateStudioKeyframe(event.keyframeMs)
+            is BridgeUiEvent.StudioDurationAndKeyframeChanged -> updateStudioDurationAndKeyframe(
+                clipDurationMs = event.clipDurationMs,
+                keyframeMs = event.keyframeMs,
+            )
             BridgeUiEvent.StudioApplyRecommended -> applyStudioRecommended()
             BridgeUiEvent.StudioCreateMotionPhoto -> createStudioMotionPhoto()
             BridgeUiEvent.StudioClearVideo -> clearStudioVideo()
@@ -250,6 +254,26 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
             durationMs = video.durationMs,
             startMs = current.startMs,
             clipDurationMs = current.clipDurationMs,
+            keyframeMs = keyframeMs,
+        )
+        _uiState.update {
+            it.copy(
+                studioPlan = updated,
+                studioCreatedResult = null,
+            )
+        }
+        if (updated.keyframeMs != current.keyframeMs) {
+            scheduleCoverPreviewExtraction(Uri.parse(video.uriString), updated.keyframeMs, debounceMs = 90L)
+        }
+    }
+
+    private fun updateStudioDurationAndKeyframe(clipDurationMs: Long, keyframeMs: Long) {
+        val video = _uiState.value.studioVideo ?: return
+        val current = _uiState.value.studioPlan ?: return
+        val updated = clampTrimWindow(
+            durationMs = video.durationMs,
+            startMs = current.startMs,
+            clipDurationMs = clipDurationMs,
             keyframeMs = keyframeMs,
         )
         _uiState.update {

@@ -561,6 +561,16 @@
     btnBackgroundBlack: $('btn-background-black'),
     rangeSettle: $('range-settle'),
     valSettle: $('val-settle'),
+    motionXyPad: $('motion-xy-pad'),
+    xypadReadout: $('xypad-readout'),
+    xypadSafeZone: $('xypad-safe-zone'),
+    xypadCurvePath: $('xypad-curve-path'),
+    xypadCrossX: $('xypad-cross-x'),
+    xypadCrossY: $('xypad-cross-y'),
+    xypadPuck: $('xypad-puck'),
+    btnXypadOriginal: $('btn-xypad-original'),
+    btnXypadSmooth: $('btn-xypad-smooth'),
+    btnXypadCinema: $('btn-xypad-cinema'),
     adjustNote: $('adjust-note'),
 
     togglePassthrough: $('toggle-passthrough'),
@@ -1264,6 +1274,7 @@
     dom.rangeKeyframe.max = String(round2(state.startSec + state.durationSec));
     dom.rangeKeyframe.value = String(state.keyframeSec);
 
+    renderMotionXYPad();
     updateRecommendedButtonVisibility();
   }
 
@@ -1549,6 +1560,92 @@
     // Changing the picture rules out copying the original stream.
     dom.togglePassthrough.disabled = edited;
     dom.togglePassthrough.checked = !edited && state.losslessPassthrough;
+    renderMotionXYPad();
+  }
+
+  function renderMotionXYPad() {
+    if (!dom.motionXyPad || !state.metadata) return;
+    const dur = Math.max(0.1, state.durationSec);
+    const offset = clamp(state.keyframeSec - state.startSec, 0, dur);
+    const xRatio = clamp(offset / dur, 0, 1);
+    const settle = clamp(state.edit.settle, 0, 0.8);
+    const yRatio = settle / 0.8;
+    const fps = Math.max(1, Number(state.readiness?.output_fps ?? state.metadata.fps) || 30);
+    const safeRatio = clamp(14 / (fps * dur), 0.12, 0.85);
+    const inSafe = offset * fps >= 13.5;
+
+    const leftPct = xRatio * 100;
+    const topPct = (1 - yRatio) * 100;
+    dom.xypadSafeZone.style.left = `${safeRatio * 100}%`;
+    dom.xypadCrossX.style.left = `${leftPct}%`;
+    dom.xypadCrossY.style.top = `${topPct}%`;
+    dom.xypadPuck.style.left = `${leftPct}%`;
+    dom.xypadPuck.style.top = `${topPct}%`;
+    dom.xypadPuck.classList.toggle('warn', !inSafe);
+
+    if (dom.xypadCurvePath) {
+      const cx1 = (leftPct * 0.45).toFixed(1);
+      const cy1 = (92 - yRatio * 14).toFixed(1);
+      const cx2 = (leftPct * 0.78).toFixed(1);
+      const cy2 = topPct.toFixed(1);
+      dom.xypadCurvePath.setAttribute('d', `M 0 92 C ${cx1} ${cy1}, ${cx2} ${cy2}, ${leftPct.toFixed(1)} ${topPct.toFixed(1)}`);
+    }
+
+    const xPctText = Math.round(xRatio * 100);
+    const yPctText = Math.round(settle * 100);
+    dom.xypadReadout.textContent = t('xypad.readout', { x: xPctText, y: yPctText });
+    dom.xypadReadout.classList.toggle('warn', !inSafe);
+
+    dom.btnXypadOriginal?.classList.toggle('active', settle < 0.05 && Math.abs(xRatio - 0.75) < 0.08);
+    dom.btnXypadSmooth?.classList.toggle('active', Math.abs(settle - 0.35) < 0.08 && Math.abs(xRatio - 0.75) < 0.08);
+    dom.btnXypadCinema?.classList.toggle('active', Math.abs(settle - 0.65) < 0.08 && Math.abs(xRatio - 0.80) < 0.08);
+  }
+
+  function setupMotionXYPad() {
+    const pad = dom.motionXyPad;
+    if (!pad) return;
+    let dragging = false;
+
+    const applyPoint = (clientX, clientY) => {
+      if (!state.metadata || state.isConverting) return;
+      const rect = pad.getBoundingClientRect();
+      const nx = clamp((clientX - rect.left) / Math.max(1, rect.width), 0, 1);
+      const ny = clamp(1 - (clientY - rect.top) / Math.max(1, rect.height), 0, 1);
+      const nextKey = round2(state.startSec + nx * state.durationSec);
+      const rawSettle = Math.round((ny * 0.8) * 20) / 20; // 5% steps
+      const nextSettle = rawSettle < 0.04 ? 0 : clamp(rawSettle, 0, 0.8);
+      if (Math.abs(nextSettle - state.edit.settle) > 0.001) {
+        state.edit = { ...state.edit, settle: nextSettle };
+        renderAdjust();
+      }
+      setTimelineValues({ keyframeSec: nextKey }, true);
+    };
+
+    pad.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      dragging = true;
+      pad.setPointerCapture(e.pointerId);
+      applyPoint(e.clientX, e.clientY);
+    });
+    pad.addEventListener('pointermove', (e) => {
+      if (!dragging) return;
+      applyPoint(e.clientX, e.clientY);
+    });
+    const end = () => { dragging = false; };
+    pad.addEventListener('pointerup', end);
+    pad.addEventListener('pointercancel', end);
+
+    const applyPreset = (coverRatio, settle) => {
+      if (!state.metadata || state.isConverting) return;
+      state.edit = { ...state.edit, settle };
+      renderAdjust();
+      const nextKey = round2(state.startSec + state.durationSec * coverRatio);
+      setTimelineValues({ keyframeSec: nextKey }, true);
+    };
+    dom.btnXypadOriginal?.addEventListener('click', () => applyPreset(0.75, 0));
+    dom.btnXypadSmooth?.addEventListener('click', () => applyPreset(0.75, 0.35));
+    dom.btnXypadCinema?.addEventListener('click', () => applyPreset(0.80, 0.65));
   }
 
   function setupAdjustInteractions() {
@@ -1915,6 +2012,7 @@
       state.transferMode = 'upload';
       state.transferInfo = info;
       state.uploadFilesCount = 0;
+      state.lastWarnedStaticCount = 0;
       state.transferHandledUpload = false;
       dom.transferUrl.textContent = info.url;
       dom.transferQr.innerHTML = globalThis.QrCode ? globalThis.QrCode.toSvg(info.url) : '';
@@ -1931,40 +2029,43 @@
           const image = status.files.find((f) => f.kind === 'image');
           if (!status.done && !(video && image)) return;
           if (!video && image && image.path) {
-            // Single image uploaded (e.g. Android Motion Photo MVIMG_*.jpg) -> convert to iPhone Live Photo!
-            state.transferHandledUpload = true;
-            try {
-              const converted = await invokeCommand('convert_android_motion_photo_to_ios', { inputPath: image.path });
-              if (converted?.history_record) {
-                state.history = [converted.history_record, ...state.history.filter((x) => x.id !== converted.history_record.id)];
-                renderHistory();
+            if (image.is_android_motion_photo) {
+              // Single Android Motion Photo (MVIMG_*.jpg) -> convert to iPhone Live Photo
+              state.transferHandledUpload = true;
+              try {
+                const converted = await invokeCommand('convert_android_motion_photo_to_ios', { inputPath: image.path });
+                if (converted?.history_record) {
+                  state.history = [converted.history_record, ...state.history.filter((x) => x.id !== converted.history_record.id)];
+                  renderHistory();
+                }
+                showToast(t('upload.toastAndroidMotionConverted'), 'success');
+                const res = converted.result;
+                await openPhoneTransfer(res.image_path, res.video_path, res.pvt_path, image.name, res.keyframe_offset_sec);
+                return;
+              } catch (err) {
+                showToast(t('error.androidToIos', { error: describeError(err) }), 'error');
+                await closePhoneTransfer();
+                return;
               }
-              showToast(t('upload.toastAndroidMotionConverted'), 'success');
-              const res = converted.result;
-              await openPhoneTransfer(res.image_path, res.video_path, res.pvt_path, image.name, res.keyframe_offset_sec);
-              return;
-            } catch (err) {
-              showToast(t('error.androidToIos', { error: describeError(err) }), 'error');
-              await closePhoneTransfer();
-              return;
             }
+            // Plain static photo (e.g. iPad/iPhone Safari stripped the Live Photo .mov):
+            // explain clearly instead of throwing an Android Motion Photo error, and keep listening.
+            if (state.lastWarnedStaticCount !== status.files.length) {
+              state.lastWarnedStaticCount = status.files.length;
+              showToast(t('upload.staticPhotoHint', { name: image.name || '' }), 'warn');
+            }
+            return;
           }
           if (!video || !video.path) return;
           state.transferHandledUpload = true;
-          if (image && image.path) {
-            try {
-              const converted = await invokeCommand('convert_live_photo_to_android', { inputPath: image.path });
-              showToast(t('upload.toastPairConverted'), 'success');
-              await openAndroidFileTransfer(converted.output_path, image.name || video.name);
-              return;
-            } catch (_) {
-              // Fall back to loading the video in Studio if pairing fails.
-            }
-          }
           await closePhoneTransfer();
           switchView('studio');
           await loadVideoPath(video.path);
-          showToast(t('upload.toastVideoReceived', { name: video.name || '' }), 'success');
+          if (image && image.path) {
+            showToast(t('upload.toastPairReceived', { name: video.name || image.name || '' }), 'success');
+          } else {
+            showToast(t('upload.toastVideoReceived', { name: video.name || '' }), 'success');
+          }
         } catch (_) {}
       }, 1200);
     } catch (err) {
@@ -2861,6 +2962,7 @@
     bindEvents();
     setupTimelineInteractions();
     setupAdjustInteractions();
+    setupMotionXYPad();
     setupDragAndDrop();
     setupKeyboardShortcuts();
     renderPlatformUI();

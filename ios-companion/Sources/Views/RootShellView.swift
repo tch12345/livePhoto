@@ -47,6 +47,7 @@ struct RootShellView: View {
     @ObservedObject var recentStore: RecentStore
 
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @State private var columnVisibility: NavigationSplitViewVisibility = .automatic
     @State private var selectedSection: AppSection = .studio
     @State private var sidebarSelection: AppSection? = .studio
 
@@ -76,7 +77,7 @@ struct RootShellView: View {
     // MARK: - iPad Regular Width: NavigationSplitView
 
     private var regularSplitShell: some View {
-        NavigationSplitView {
+        NavigationSplitView(columnVisibility: $columnVisibility) {
             List(AppSection.allCases, selection: $sidebarSelection) { section in
                 NavigationLink(value: section) {
                     HStack(spacing: 10) {
@@ -101,11 +102,11 @@ struct RootShellView: View {
             }
             .listStyle(.sidebar)
             .navigationTitle("LivePhoto Studio")
+            .navigationSplitViewColumnWidth(min: 200, ideal: 228, max: 256)
         } detail: {
-            NavigationStack {
-                detailView(for: selectedSection)
-            }
+            detailView(for: selectedSection)
         }
+        .navigationSplitViewStyle(.balanced)
     }
 
     // MARK: - iPhone & Slide Over Compact Width: 3-Tab TabView

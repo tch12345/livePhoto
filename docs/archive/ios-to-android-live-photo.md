@@ -1,4 +1,6 @@
-# iOS Live Photo to Android Motion Photo
+# [ARCHIVED] iOS Live Photo to Android Motion Photo
+
+> **Archived:** Implementation completed across Desktop (macOS & Windows), iOS/iPadOS, and Android apps (Samsung SEFT + Google XMP v2 + legacy MicroVideo v1). Kept here for historical technical reference.
 
 Design notes for adding **iOS → Android** conversion (turning an Apple Live Photo or a video clip into an Android Motion Photo `.jpg`).
 

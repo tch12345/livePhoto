@@ -1,4 +1,6 @@
-# Bundling FFmpeg in the Windows Installer
+# [ARCHIVED] Bundling FFmpeg in the Windows Installer
+
+> **Archived:** Implementation completed (`packaging/build-windows.ps1` + `packaging/tauri.windows.bundle.json` + GitHub Release workflow). Kept here for GPLv3 license and build-process reference.
 
 macOS uses Apple's built-in AVFoundation, so Mac users need no extra dependencies.
 On Windows, `crates/windows-bridge` relies on `ffmpeg.exe` and `ffprobe.exe`. Asking end users to run

@@ -1,8 +1,11 @@
 package com.livephotostudio.bridge.ui.studio
 
 import android.graphics.Bitmap
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -48,8 +51,16 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
@@ -462,6 +473,16 @@ private fun StudioTimelineCard(
 
             Spacer(modifier = Modifier.height(12.dp))
 
+            // 2D X-Y Live Animation Pad (one-finger Duration + Cover Frame control)
+            StudioAnimationXYPad(
+                video = video,
+                plan = plan,
+                enabled = enabled,
+                onEvent = onEvent,
+            )
+
+            Spacer(modifier = Modifier.height(14.dp))
+
             // 1. Start slider
             val maxStartMs = (video.durationMs - plan.clipDurationMs).coerceAtLeast(0L)
             SliderLabelRow(
@@ -555,6 +576,222 @@ private fun StudioTimelineCard(
                 enabled = enabled && coverMax > coverMin,
                 modifier = Modifier.fillMaxWidth(),
             )
+        }
+    }
+}
+
+@Composable
+private fun StudioAnimationXYPad(
+    video: StudioVideoInfo,
+    plan: StudioTrimPlan,
+    enabled: Boolean,
+    onEvent: (BridgeUiEvent) -> Unit,
+) {
+    val minClipMs = minOf(video.durationMs, StudioTrimDefaults.MIN_CLIP_MS).coerceAtLeast(100L)
+    val maxClipMs = minOf(video.durationMs, StudioTrimDefaults.MAX_CLIP_MS).coerceAtLeast(minClipMs + 100L)
+    val xRatio = if (plan.clipDurationMs > 0L) {
+        (plan.keyframeOffsetMs.toFloat() / plan.clipDurationMs.toFloat()).coerceIn(0f, 1f)
+    } else {
+        0.75f
+    }
+    val yRatio = ((plan.clipDurationMs - minClipMs).toFloat() / (maxClipMs - minClipMs).toFloat()).coerceIn(0f, 1f)
+    val inPassZone = plan.isGoldenRange && plan.keyframeOffsetMs >= 450L
+
+    val passGreen = Color(0xFF16A34A)
+    val warnAmber = Color(0xFFD97706)
+    val activeColor = if (inPassZone) passGreen else warnAmber
+    val gridColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
+    val accentColor = MaterialTheme.colorScheme.primary
+
+    fun dispatchPoint(offset: Offset, size: Size) {
+        if (!enabled || size.width <= 1f || size.height <= 1f) return
+        val padPx = 24f
+        val innerW = (size.width - padPx * 2f).coerceAtLeast(1f)
+        val innerH = (size.height - padPx * 2f).coerceAtLeast(1f)
+        val nx = ((offset.x - padPx) / innerW).coerceIn(0f, 1f)
+        val ny = (1f - (offset.y - padPx) / innerH).coerceIn(0f, 1f)
+        val nextDur = (minClipMs + ny * (maxClipMs - minClipMs)).toLong()
+        val nextKf = plan.startMs + (nx * nextDur).toLong()
+        onEvent(BridgeUiEvent.StudioDurationAndKeyframeChanged(nextDur, nextKf))
+    }
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = stringResource(R.string.studio_xypad_title),
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.weight(1f),
+            )
+            Surface(
+                color = activeColor.copy(alpha = 0.14f),
+                shape = RoundedCornerShape(10.dp),
+            ) {
+                Text(
+                    text = stringResource(
+                        R.string.studio_xypad_readout,
+                        (xRatio * 100f).toInt(),
+                        formatSecondsMs(plan.clipDurationMs),
+                    ),
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                    fontWeight = FontWeight.Bold,
+                    color = activeColor,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                )
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(148.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f))
+                .pointerInput(enabled, plan.startMs, minClipMs, maxClipMs) {
+                    detectTapGestures { pos ->
+                        dispatchPoint(pos, Size(size.width.toFloat(), size.height.toFloat()))
+                    }
+                }
+                .pointerInput(enabled, plan.startMs, minClipMs, maxClipMs) {
+                    detectDragGestures { change, _ ->
+                        change.consume()
+                        dispatchPoint(change.position, Size(size.width.toFloat(), size.height.toFloat()))
+                    }
+                },
+        ) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val padPx = 24f
+                val innerW = (size.width - padPx * 2f).coerceAtLeast(1f)
+                val innerH = (size.height - padPx * 2f).coerceAtLeast(1f)
+
+                // 4x4 grid lines
+                for (step in 1..3) {
+                    val gx = padPx + innerW * step / 4f
+                    drawLine(gridColor, Offset(gx, padPx), Offset(gx, padPx + innerH), strokeWidth = 1.5f)
+                    val gy = padPx + innerH * step / 4f
+                    drawLine(gridColor, Offset(padPx, gy), Offset(padPx + innerW, gy), strokeWidth = 1.5f)
+                }
+
+                // Green PASS zone (1500..3000ms duration x >=450ms cover lead-in)
+                if (maxClipMs >= StudioTrimDefaults.GOLDEN_MIN_MS) {
+                    val lowY = ((StudioTrimDefaults.GOLDEN_MIN_MS - minClipMs).toFloat() / (maxClipMs - minClipMs).toFloat()).coerceIn(0f, 1f)
+                    val highY = ((StudioTrimDefaults.MAX_CLIP_MS - minClipMs).toFloat() / (maxClipMs - minClipMs).toFloat()).coerceIn(0f, 1f)
+                    val safeX = (450f / plan.clipDurationMs.coerceAtLeast(1500L).toFloat()).coerceIn(0.15f, 0.85f)
+                    val left = padPx + safeX * innerW
+                    val top = padPx + (1f - highY) * innerH
+                    val bottom = padPx + (1f - lowY) * innerH
+                    val zoneW = (padPx + innerW - left).coerceAtLeast(16f)
+                    val zoneH = (bottom - top).coerceAtLeast(16f)
+                    drawRoundRect(
+                        color = passGreen.copy(alpha = 0.14f),
+                        topLeft = Offset(left, top),
+                        size = Size(zoneW, zoneH),
+                        cornerRadius = CornerRadius(18f, 18f),
+                    )
+                    drawRoundRect(
+                        color = passGreen.copy(alpha = 0.5f),
+                        topLeft = Offset(left, top),
+                        size = Size(zoneW, zoneH),
+                        cornerRadius = CornerRadius(18f, 18f),
+                        style = Stroke(
+                            width = 2.5f,
+                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f),
+                        ),
+                    )
+                }
+
+                val hx = padPx + xRatio * innerW
+                val hy = padPx + (1f - yRatio) * innerH
+
+                // Smooth settling preview curve
+                val curve = Path().apply {
+                    moveTo(padPx, padPx + innerH * 0.88f)
+                    cubicTo(
+                        padPx + (hx - padPx) * 0.45f,
+                        padPx + innerH * 0.84f,
+                        padPx + (hx - padPx) * 0.78f,
+                        hy,
+                        hx,
+                        hy,
+                    )
+                }
+                drawPath(
+                    path = curve,
+                    color = activeColor.copy(alpha = 0.55f),
+                    style = Stroke(width = 4f, cap = StrokeCap.Round),
+                )
+
+                // Active crosshairs
+                val dash = PathEffect.dashPathEffect(floatArrayOf(8f, 8f), 0f)
+                drawLine(accentColor.copy(alpha = 0.35f), Offset(hx, padPx), Offset(hx, padPx + innerH), strokeWidth = 2f, pathEffect = dash)
+                drawLine(accentColor.copy(alpha = 0.35f), Offset(padPx, hy), Offset(padPx + innerW, hy), strokeWidth = 2f, pathEffect = dash)
+
+                // Handle puck
+                drawCircle(color = Color.White, radius = 20f, center = Offset(hx, hy))
+                drawCircle(color = activeColor, radius = 15f, center = Offset(hx, hy))
+            }
+
+            Text(
+                text = stringResource(R.string.studio_xypad_axis_y),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+            )
+            Text(
+                text = stringResource(R.string.studio_xypad_pass_zone),
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+                color = passGreen,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+            )
+            Text(
+                text = stringResource(R.string.studio_xypad_axis_x),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+            )
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            val presets = listOf(
+                Triple(R.string.studio_xypad_preset_snappy, 1800L, 0.72),
+                Triple(R.string.studio_xypad_preset_balanced, 2500L, 0.75),
+                Triple(R.string.studio_xypad_preset_cinema, 3000L, 0.80),
+            )
+            presets.forEach { (labelRes, durMs, ratio) ->
+                val targetDur = durMs.coerceIn(minClipMs, maxClipMs)
+                val targetKf = plan.startMs + (targetDur * ratio).toLong()
+                OutlinedButton(
+                    onClick = {
+                        onEvent(BridgeUiEvent.StudioDurationAndKeyframeChanged(targetDur, targetKf))
+                    },
+                    enabled = enabled,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text(
+                        text = stringResource(labelRes),
+                        style = MaterialTheme.typography.labelSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
         }
     }
 }

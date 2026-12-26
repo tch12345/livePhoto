@@ -397,10 +397,17 @@ final class BridgeViewModel: ObservableObject {
         activeTab = .pcBridge
         onDeepLinkRequested?()
         if url.scheme == "livephotostudio",
-           let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
-           let manifest = components.queryItems?.first(where: { $0.name == "manifest" })?.value {
-            Task { await importFromManifestURL(manifest) }
-            return
+           let components = URLComponents(url: url, resolvingAgainstBaseURL: false) {
+            if url.host == "upload",
+               let target = components.queryItems?.first(where: { $0.name == "url" })?.value {
+                uploadTargetBaseURL = target.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                Task { await prepareAndOpenPCLivePhotoPicker() }
+                return
+            }
+            if let manifest = components.queryItems?.first(where: { $0.name == "manifest" })?.value {
+                Task { await importFromManifestURL(manifest) }
+                return
+            }
         }
         Task { await importFromScannedString(url.absoluteString) }
     }

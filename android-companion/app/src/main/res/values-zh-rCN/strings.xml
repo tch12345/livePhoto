@@ -52,6 +52,14 @@
     <string name="badge_pass_score">通过 · %1$d分</string>
     <string name="badge_caution_score">风险 · %1$d分</string>
     <string name="badge_fail_score">未通过 · %1$d分</string>
+    <string name="studio_xypad_title">二维动画调节板 (X/Y)</string>
+    <string name="studio_xypad_readout">封面 %1$d%% · %2$s</string>
+    <string name="studio_xypad_pass_zone">通过区</string>
+    <string name="studio_xypad_axis_x">X：封面落点 →</string>
+    <string name="studio_xypad_axis_y">↑ Y：动画时长</string>
+    <string name="studio_xypad_preset_snappy">轻快 1.8s</string>
+    <string name="studio_xypad_preset_balanced">标准 2.5s</string>
+    <string name="studio_xypad_preset_cinema">舒缓 3.0s</string>
     <string name="studio_meta_title">视频信息</string>
     <string name="studio_meta_source_duration">总长 %1$s</string>
     <string name="studio_action_create">生成并保存到相册</string>

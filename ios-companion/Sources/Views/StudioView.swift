@@ -223,55 +223,66 @@ struct StudioView: View {
         }
     }
 
-    // MARK: - Loaded Workspace (Adaptive Two-Column on iPad / Single-Column on iPhone)
+    // MARK: - Loaded Workspace (Adaptive Width-Driven Layout for iPadOS & iOS)
 
-    @ViewBuilder
     private func loadedWorkspace(meta: StudioVideoMetadata) -> some View {
-        if horizontalSizeClass == .regular {
-            HStack(alignment: .top, spacing: 20) {
+        GeometryReader { geo in
+            // Follow real available detail-pane width (HIG layout.md), not device idiom or size class,
+            // so iPad Portrait + open sidebar or Split View never squishes the preview stage.
+            let useTwoColumns = geo.size.width >= 760
+            let inspectorWidth = min(372, max(312, geo.size.width * 0.37))
+            let previewMaxHeight = useTwoColumns
+                ? min(400, max(260, geo.size.height * 0.46))
+                : min(350, max(230, geo.size.height * 0.40))
+
+            if useTwoColumns {
+                HStack(alignment: .top, spacing: 18) {
+                    ScrollView {
+                        VStack(spacing: 16) {
+                            stageViewportCard(meta: meta, maxStageHeight: previewMaxHeight)
+                            timelineTrimmerCard(meta: meta)
+                        }
+                        .padding(.vertical, 16)
+                        .padding(.leading, 20)
+                        .padding(.trailing, 2)
+                    }
+                    .frame(maxWidth: .infinity)
+
+                    ScrollView {
+                        StudioInspectorView(
+                            viewModel: viewModel,
+                            recentStore: recentStore,
+                            onSendToAndroid: onSendToAndroid
+                        )
+                        .padding(.vertical, 16)
+                        .padding(.trailing, 20)
+                        .padding(.leading, 2)
+                    }
+                    .frame(width: inspectorWidth)
+                }
+            } else {
                 ScrollView {
                     VStack(spacing: 16) {
-                        stageViewportCard(meta: meta)
+                        stageViewportCard(meta: meta, maxStageHeight: previewMaxHeight)
                         timelineTrimmerCard(meta: meta)
+                        StudioInspectorView(
+                            viewModel: viewModel,
+                            recentStore: recentStore,
+                            onSendToAndroid: onSendToAndroid
+                        )
                     }
-                    .padding(.vertical, 16)
-                    .padding(.leading, 20)
-                    .padding(.trailing, 4)
+                    .frame(maxWidth: 680)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
+                    .frame(maxWidth: .infinity)
                 }
-                .frame(maxWidth: .infinity)
-
-                ScrollView {
-                    StudioInspectorView(
-                        viewModel: viewModel,
-                        recentStore: recentStore,
-                        onSendToAndroid: onSendToAndroid
-                    )
-                    .padding(.vertical, 16)
-                    .padding(.trailing, 20)
-                    .padding(.leading, 4)
-                }
-                .frame(width: 380)
-            }
-        } else {
-            ScrollView {
-                VStack(spacing: 16) {
-                    stageViewportCard(meta: meta)
-                    timelineTrimmerCard(meta: meta)
-                    StudioInspectorView(
-                        viewModel: viewModel,
-                        recentStore: recentStore,
-                        onSendToAndroid: onSendToAndroid
-                    )
-                }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 12)
             }
         }
     }
 
     // MARK: - Stage Viewport & Authentic Lock Screen Overlay
 
-    private func stageViewportCard(meta: StudioVideoMetadata) -> some View {
+    private func stageViewportCard(meta: StudioVideoMetadata, maxStageHeight: CGFloat) -> some View {
         VStack(spacing: 12) {
             Picker(L10n.tr("studio.preview.mode"), selection: $viewModel.previewMode) {
                 Text(L10n.tr("studio.preview.original")).tag(StudioPreviewMode.original)
@@ -280,59 +291,67 @@ struct StudioView: View {
             .pickerStyle(.segmented)
 
             ZStack {
-                RoundedRectangle(cornerRadius: viewModel.previewMode == .lockScreen ? 34 : 16, style: .continuous)
-                    .fill(Color.black)
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .fill(Color(uiColor: .tertiarySystemGroupedBackground))
 
-                if let image = viewModel.previewImage {
-                    Image(uiImage: image)
-                        .resizable()
-                        .aspectRatio(contentMode: viewModel.previewMode == .lockScreen ? .fill : .fit)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .clipped()
-                } else {
-                    VStack(spacing: 8) {
-                        ProgressView()
-                            .tint(.white)
-                        Text(L10n.tr("studio.preview.loading"))
-                            .font(.caption)
-                            .foregroundStyle(Color.white.opacity(0.8))
-                    }
-                }
+                ZStack {
+                    RoundedRectangle(cornerRadius: viewModel.previewMode == .lockScreen ? 30 : 14, style: .continuous)
+                        .fill(Color.black)
 
-                if viewModel.previewMode == .lockScreen {
-                    lockScreenClockOverlay
-                }
-
-                if viewModel.isUpdatingPreview {
-                    VStack {
-                        HStack {
-                            Spacer()
+                    if let image = viewModel.previewImage {
+                        Image(uiImage: image)
+                            .resizable()
+                            .aspectRatio(contentMode: viewModel.previewMode == .lockScreen ? .fill : .fit)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .clipped()
+                    } else {
+                        VStack(spacing: 8) {
                             ProgressView()
                                 .tint(.white)
-                                .padding(8)
-                                .background(Color.black.opacity(0.45))
-                                .clipShape(Circle())
+                            Text(L10n.tr("studio.preview.loading"))
+                                .font(.caption)
+                                .foregroundStyle(Color.white.opacity(0.8))
                         }
-                        Spacer()
                     }
-                    .padding(12)
+
+                    if viewModel.previewMode == .lockScreen {
+                        lockScreenClockOverlay
+                    }
+
+                    if viewModel.isUpdatingPreview {
+                        VStack {
+                            HStack {
+                                Spacer()
+                                ProgressView()
+                                    .tint(.white)
+                                    .padding(8)
+                                    .background(Color.black.opacity(0.45))
+                                    .clipShape(Circle())
+                            }
+                            Spacer()
+                        }
+                        .padding(12)
+                    }
                 }
+                .aspectRatio(
+                    viewModel.previewMode == .lockScreen ? (9.0 / 19.5) : min(max(meta.aspectRatio, 0.56), 1.85),
+                    contentMode: .fit
+                )
+                .frame(maxHeight: maxStageHeight)
+                .clipShape(RoundedRectangle(cornerRadius: viewModel.previewMode == .lockScreen ? 30 : 14, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: viewModel.previewMode == .lockScreen ? 30 : 14, style: .continuous)
+                        .stroke(
+                            viewModel.previewMode == .lockScreen
+                                ? Color.primary.opacity(0.22)
+                                : Color.clear,
+                            lineWidth: 1.5
+                        )
+                )
+                .padding(.vertical, 10)
+                .padding(.horizontal, 12)
             }
-            .aspectRatio(
-                viewModel.previewMode == .lockScreen ? (9.0 / 19.5) : min(max(meta.aspectRatio, 0.52), 1.85),
-                contentMode: .fit
-            )
-            .frame(maxHeight: horizontalSizeClass == .regular ? 470 : 390)
-            .clipShape(RoundedRectangle(cornerRadius: viewModel.previewMode == .lockScreen ? 34 : 16, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: viewModel.previewMode == .lockScreen ? 34 : 16, style: .continuous)
-                    .stroke(
-                        viewModel.previewMode == .lockScreen
-                            ? Color.primary.opacity(0.18)
-                            : Color.clear,
-                        lineWidth: 2
-                    )
-            )
+            .frame(maxWidth: .infinity)
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: viewModel.previewMode)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(
@@ -376,9 +395,12 @@ struct StudioView: View {
                     .shadow(color: .black.opacity(0.45), radius: 3, y: 1)
 
                 Text(Self.lockScreenTimeString)
-                    .font(.system(size: 54, weight: .bold, design: .rounded))
+                    .font(.system(size: 46, weight: .bold, design: .rounded))
+                    .minimumScaleFactor(0.45)
+                    .lineLimit(1)
                     .foregroundStyle(Color.white)
                     .shadow(color: .black.opacity(0.45), radius: 5, y: 2)
+                    .padding(.horizontal, 12)
             }
             .padding(.top, 14)
 
@@ -446,6 +468,23 @@ struct StudioView: View {
                 .background((viewModel.isDurationIdeal ? Color.green : Color.orange).opacity(0.14))
                 .clipShape(Capsule())
             }
+
+            // 2D X-Y Live Animation Pad (one-finger Duration + Cover Frame control)
+            LiveAnimationXYPad(
+                durationSec: viewModel.durationSec,
+                minDurationSec: viewModel.minClipDurationSec,
+                maxDurationSec: min(3.5, viewModel.maxClipDurationSec),
+                keyframeOffsetSec: max(0, viewModel.keyframeSec - viewModel.startSec),
+                fps: meta.fps,
+                onDragChanged: { nextDur, nextOffset in
+                    viewModel.updateDurationAndKeyframe(duration: nextDur, keyframeOffset: nextOffset)
+                },
+                onApplyPreset: { nextDur, nextOffset in
+                    viewModel.updateDurationAndKeyframe(duration: nextDur, keyframeOffset: nextOffset)
+                }
+            )
+
+            Divider()
 
             // 1. Start slider
             VStack(alignment: .leading, spacing: 4) {

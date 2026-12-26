@@ -146,4 +146,4 @@ bash packaging/build-android-apk.sh
 
 ## 许可与致谢
 - 本项目主代码采用 MIT License。
-- Windows 安装包内置的 FFmpeg 9.1 遵循 GPLv3，源码与许可说明见 [`docs/windows-ffmpeg-bundling.md`](docs/windows-ffmpeg-bundling.md)。
+- Windows 安装包内置的 FFmpeg 9.1 遵循 GPLv3，源码与许可说明见 [`docs/archive/windows-ffmpeg-bundling.md`](docs/archive/windows-ffmpeg-bundling.md)。

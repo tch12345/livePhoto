@@ -373,6 +373,31 @@
                   <input type="range" id="range-settle" min="0" max="80" step="5" value="0" />
                   <span class="adjust-value mono" id="val-settle"></span>
                 </label>
+                <div class="xypad-block">
+                  <div class="xypad-head">
+                    <span class="xypad-title" data-i18n="xypad.title"></span>
+                    <span class="xypad-readout mono" id="xypad-readout">75% · 0%</span>
+                  </div>
+                  <div class="xypad-surface" id="motion-xy-pad" role="slider" tabindex="0" data-i18n-aria-label="xypad.aria">
+                    <div class="xypad-grid" aria-hidden="true"></div>
+                    <div class="xypad-safe-zone" id="xypad-safe-zone" aria-hidden="true">
+                      <span class="xypad-safe-label" data-i18n="xypad.passZone"></span>
+                    </div>
+                    <svg class="xypad-curve-svg" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+                      <path id="xypad-curve-path" d="" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+                    </svg>
+                    <div class="xypad-cross-x" id="xypad-cross-x" aria-hidden="true"></div>
+                    <div class="xypad-cross-y" id="xypad-cross-y" aria-hidden="true"></div>
+                    <span class="xypad-axis xypad-axis-y" data-i18n="xypad.axisY"></span>
+                    <span class="xypad-axis xypad-axis-x" data-i18n="xypad.axisX"></span>
+                    <div class="xypad-puck" id="xypad-puck" aria-hidden="true"></div>
+                  </div>
+                  <div class="xypad-presets">
+                    <button class="btn-secondary btn-sm xypad-preset" id="btn-xypad-original" type="button" data-i18n="xypad.presetOriginal"></button>
+                    <button class="btn-secondary btn-sm xypad-preset" id="btn-xypad-smooth" type="button" data-i18n="xypad.presetSmooth"></button>
+                    <button class="btn-secondary btn-sm xypad-preset" id="btn-xypad-cinema" type="button" data-i18n="xypad.presetCinema"></button>
+                  </div>
+                </div>
                 <p class="adjust-hint" data-i18n="adjust.settleHint"></p>
                 <p class="adjust-hint adjust-note" id="adjust-note" hidden></p>
               </section>

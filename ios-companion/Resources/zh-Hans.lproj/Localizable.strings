@@ -47,6 +47,17 @@
 "studio.timeline.cover" = "封面帧";
 "studio.timeline.coverA11y" = "封面静态照片帧";
 
+/* 2D X-Y Live Animation Pad */
+"xypad.title" = "二维动画调节板 (X/Y)";
+"xypad.readout" = "封面 %d%% · %.2fs";
+"xypad.passZone" = "通过区";
+"xypad.axisX" = "X：封面落点 →";
+"xypad.axisY" = "↑ Y：动画时长";
+"xypad.a11y" = "二维实况动画调节板，左右拖动调整封面帧落点，上下拖动调整动态时长。";
+"xypad.preset.snappy" = "轻快 1.8s";
+"xypad.preset.balanced" = "标准 2.5s";
+"xypad.preset.cinema" = "舒缓 3.0s";
+
 /* Studio Readiness & Pass Indicator */
 "verdict.pass" = "通过 · 可设为锁屏壁纸";
 "verdict.risk" = "风险 · 部分检测项需注意";

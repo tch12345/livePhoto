@@ -47,6 +47,17 @@
 "studio.timeline.cover" = "Cover Frame";
 "studio.timeline.coverA11y" = "Cover still frame";
 
+/* 2D X-Y Live Animation Pad */
+"xypad.title" = "2D Animation Pad (X/Y)";
+"xypad.readout" = "Cover %d%% · %.2fs";
+"xypad.passZone" = "PASS ZONE";
+"xypad.axisX" = "X: Cover Frame →";
+"xypad.axisY" = "↑ Y: Length";
+"xypad.a11y" = "2D Live Photo animation pad. Drag horizontally for cover frame and vertically for duration.";
+"xypad.preset.snappy" = "Snappy 1.8s";
+"xypad.preset.balanced" = "Balanced 2.5s";
+"xypad.preset.cinema" = "Cinema 3.0s";
+
 /* Studio Readiness & Pass Indicator */
 "verdict.pass" = "PASS · Lock Screen Ready";
 "verdict.risk" = "RISK · Check Warnings";
