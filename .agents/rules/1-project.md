@@ -28,6 +28,7 @@ native Mac feel in English and Simplified Chinese.
 | `android-companion/`                        | Standalone Android Phone & Tablet native Kotlin + Jetpack Compose app (Gradle Kotlin DSL): on-device lossless MediaExtractor/MediaMuxer Video → Samsung SEFT/XMP Motion Photo Studio + CameraX/ZXing QR transfers + tablet NavigationRail |
 | `packaging/`                                | `build-dmg.sh`, `build-windows.ps1`, `build-ios-ipa.sh`, `build-android-apk.sh`, `generate-icon.swift`, `Info.plist`, `*.lproj` permission text |
 | `spec/wallpaper-rules.json` | The Lock Screen limits and example clips. Rust, iPhone, Android and `ui/mock.js` are tested against it. Android does not read the frame rate yet |
+| `spec/adjustments.json` | Exact results of framing, collage and motion curves. Rust is tested against it |
 | `tests/i18n.test.mjs`, `tests/qr.test.mjs`  | Language, text, error code, and QR SVG tests |
 | `.github/`                                  | CI, DMG build, test clip generator                                                                                              |
 
@@ -45,9 +46,10 @@ native Mac feel in English and Simplified Chinese.
 Photos over USB. Never promise it or build a `/DCIM` copy.
 
 ## Fit and Motion (`ClipEdit`)
-Optional framing (zoom, position, background) and settling (slowing into the cover frame).
+Optional framing (zoom, position, background) and a motion curve (how the speed changes on the way into the cover frame).
 Windows does the same with FFmpeg (`edit_filter` and `collage_filter` in `crates/windows-bridge`). Change both together.
-A collage stacks two or three videos; a shorter one starts again. On the Mac see `collagePanels` in `WallpaperEdit.swift`.
+A collage shows two or three videos, stacked or side by side (`CollageLayout`); a shorter one starts again. On the Mac see `collagePanels` in `WallpaperEdit.swift`.
+Each video has its own zoom and position (`PanelFraming`), as a share of its panel, and always fills it. `layoutCollagePanels` in `app.js` draws the same thing.
 - Without an edit the video is passed through untouched. With one it is encoded **once**: `WallpaperEdit.swift`
   renders 884×1920 HEVC, then the normal conversion copies that movie with passthrough.
 - A video larger than the limit for its shape (`lock_screen_max_side`: 1920 when narrower than 3:4, otherwise 2208) or outside 24–60 fps goes through the same renderer without cropping (normalizing
@@ -57,8 +59,12 @@ A collage stacks two or three videos; a shorter one starts again. On the Mac see
   The iPhone app has one switch for settling, "Smooth motion" (`SmoothMotion.swift`), which also enlarges small videos.
   Leaving out repeats is Mac only: Windows and the iPhone app still copy the repeats, and a collage keeps them.
 - `offset` is a share of the phone screen, positive is right and down. `zoom` 1 fills the screen.
-- Settling keeps the clip length, the cover time and the sound. Only the picture speed changes.
-- The preview must match the export. `PHONE_SHAPE` and `settleRate` in `app.js` copy `ClipEdit::CANVAS` and `SettleCurve`.
+- `motion_curve` is the shape (fast start, fast end, smooth S), `settle` its strength; 0 is linear. The maths is in `MotionCurve` in `wallpaper.rs`.
+  `SettleCurve` (Swift), `settle_filter` (FFmpeg) and `curveProgress`/`curveSpeed` (`app.js`) copy it: change all four together.
+- A curve keeps the clip length, the cover time and the sound. Only the picture speed changes, and the movie is written at 60 fps.
+- The preview must match the export. `PHONE_SHAPE` in `app.js` copies `ClipEdit::CANVAS`.
+- `playPreview` is the only player on the stage. In the phone views it wakes from black, plays up to the main frame and fades onto it.
+  `state.playId` changes at every start and stop, so an older playback ends by itself. Check it after every `await`.
 - iOS adds its own settling animation, and apps cannot control it. Never claim otherwise.
 
 ## Contracts between layers

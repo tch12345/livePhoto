@@ -211,6 +211,11 @@
                     <span class="live-badge-sep"></span>
                     <span class="mono" id="stage-timecode">00:00.00</span>
                   </button>
+                  <button class="stage-icon-btn stage-loop-btn" id="btn-loop-preview" type="button" aria-pressed="false" data-i18n-title="preview.loop" data-i18n-aria-label="preview.loop">
+                    <svg width="14" height="14" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                      <path d="M4 10V8.5A3 3 0 0 1 7 5.5H15M12.5 3L15 5.5L12.5 8M16 10V11.5A3 3 0 0 1 13 14.5H5M7.5 12L5 14.5L7.5 17" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+                    </svg>
+                  </button>
 
                   <div class="stage-overlay-right">
                     <div class="segmented-control" role="tablist" data-i18n-aria-label="preview.mode">
@@ -234,6 +239,7 @@
                     <img id="preview-image" class="preview-image" data-i18n-alt="preview.alt" draggable="false" />
                     <video id="preview-video" class="preview-video" muted playsinline preload="auto" hidden></video>
                     <div class="collage-stage" id="collage-stage" hidden></div>
+                    <div class="wake-shade" id="wake-shade" aria-hidden="true"></div>
                     <div class="preview-loading" id="preview-loading" hidden>
                       <span class="spinner"></span>
                       <span data-i18n="preview.loading"></span>
@@ -335,7 +341,7 @@
 
                 <!-- Dock Pane 2: Lock Screen Framing Styles & 3-Video Collage -->
                 <div class="dock-pane" id="dock-pane-framing" data-dock-pane="framing" hidden>
-                  <div class="dock-framing-top">
+                  <div class="dock-framing-top" id="dock-framing-top">
                     <div class="framing-presets-row" role="group" data-i18n-aria-label="framing.title">
                       <button class="framing-preset-btn" id="btn-frame-fullbleed" data-frame-preset="fullbleed" type="button">
                         <span class="fp-title" data-i18n="framing.fullBleed"></span>
@@ -377,35 +383,47 @@
 
                   <!-- 3-Video Lock Screen Triptych Collage Strip -->
                   <details class="collage-deck disclosure" id="collage-deck">
-                    <summary><svg class="chevron" width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M4.5 2.5L8 6L4.5 9.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" /></svg><span data-i18n="collage.title"></span><button class="help-tip" type="button" data-help="collage.hint" data-i18n-aria-label="help.label">?</button></summary>
+                    <summary><svg class="chevron" width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M4.5 2.5L8 6L4.5 9.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" /></svg><span data-i18n="collage.title"></span><button class="help-tip" type="button" data-help="collage.hint" data-i18n-aria-label="help.label">?</button>
+                      <div class="segmented-control collage-layout" id="collage-layout" role="group" data-i18n-aria-label="collage.layout">
+                        <button class="seg-btn active" id="btn-collage-rows" type="button" aria-pressed="true" data-i18n="collage.rows"></button>
+                        <button class="seg-btn" id="btn-collage-columns" type="button" aria-pressed="false" data-i18n="collage.columns"></button>
+                      </div>
+                    </summary>
                     <div class="collage-slots-row">
                       <div class="collage-slot filled primary" id="collage-slot-0">
                         <img class="collage-slot-thumb" id="collage-thumb-0" alt="" hidden />
-                        <div class="collage-slot-copy">
-                          <span class="collage-slot-tag" data-i18n="collage.slot1"></span>
+                        <button class="collage-slot-copy" id="btn-collage-select-0" type="button" aria-pressed="false">
+                          <span class="collage-slot-tag" id="collage-tag-0"></span>
                           <span class="collage-slot-name" id="collage-name-0">—</span>
-                        </div>
+                        </button>
                       </div>
 
                       <div class="collage-slot" id="collage-slot-1">
                         <img class="collage-slot-thumb" id="collage-thumb-1" alt="" hidden />
-                        <div class="collage-slot-copy">
-                          <span class="collage-slot-tag" data-i18n="collage.slot2"></span>
+                        <button class="collage-slot-copy" id="btn-collage-select-1" type="button" aria-pressed="false">
+                          <span class="collage-slot-tag" id="collage-tag-1"></span>
                           <span class="collage-slot-name" id="collage-name-1" data-i18n="collage.addSlot2"></span>
-                        </div>
+                        </button>
                         <button class="btn-secondary btn-sm" id="btn-collage-pick-1" type="button" data-i18n="collage.pick"></button>
                         <button class="icon-close-btn" id="btn-collage-remove-1" type="button" data-i18n-aria-label="collage.remove" hidden>✕</button>
                       </div>
 
                       <div class="collage-slot" id="collage-slot-2">
                         <img class="collage-slot-thumb" id="collage-thumb-2" alt="" hidden />
-                        <div class="collage-slot-copy">
-                          <span class="collage-slot-tag" data-i18n="collage.slot3"></span>
+                        <button class="collage-slot-copy" id="btn-collage-select-2" type="button" aria-pressed="false">
+                          <span class="collage-slot-tag" id="collage-tag-2"></span>
                           <span class="collage-slot-name" id="collage-name-2" data-i18n="collage.addSlot3"></span>
-                        </div>
+                        </button>
                         <button class="btn-secondary btn-sm" id="btn-collage-pick-2" type="button" data-i18n="collage.pick"></button>
                         <button class="icon-close-btn" id="btn-collage-remove-2" type="button" data-i18n-aria-label="collage.remove" hidden>✕</button>
                       </div>
+                    </div>
+                    <div class="collage-framing" id="collage-framing" hidden>
+                      <span class="collage-editing" id="collage-editing"></span>
+                      <span class="adjust-label" data-i18n="collage.zoom"></span>
+                      <input type="range" id="range-panel-zoom" min="100" max="300" step="1" value="100" data-i18n-aria-label="collage.zoom" />
+                      <span class="adjust-value mono" id="val-panel-zoom">100%</span>
+                      <button class="btn-secondary btn-sm" id="btn-panel-reset" type="button" data-i18n="collage.resetPanel"></button>
                     </div>
                     <button class="btn-ghost btn-sm" id="btn-collage-clear" type="button" data-i18n="collage.clear" hidden></button>
                   </details>
@@ -416,6 +434,12 @@
                   <div class="dock-curve-layout">
                     <div class="xypad-block dock-xypad-wide">
                       <div class="xypad-head">
+                        <div class="segmented-control curve-presets" role="group" data-i18n-aria-label="curve.title">
+                          <button class="seg-btn" type="button" data-curve="linear" data-i18n="curve.linear" data-i18n-title="curve.linearHint"></button>
+                          <button class="seg-btn" type="button" data-curve="ease_out" data-i18n="curve.easeOut" data-i18n-title="curve.easeOutHint"></button>
+                          <button class="seg-btn" type="button" data-curve="ease_in" data-i18n="curve.easeIn" data-i18n-title="curve.easeInHint"></button>
+                          <button class="seg-btn" type="button" data-curve="ease_in_out" data-i18n="curve.easeInOut" data-i18n-title="curve.easeInOutHint"></button>
+                        </div>
                         <span class="xypad-readout mono" id="xypad-readout">75% · 0%</span>
                         <button class="help-tip" type="button" data-help="adjust.settleHint" data-i18n-aria-label="help.label">?</button>
                       </div>
@@ -432,6 +456,7 @@
                         <span class="xypad-axis xypad-axis-y" data-i18n="xypad.axisY"></span>
                         <span class="xypad-axis xypad-axis-x" data-i18n="xypad.axisX"></span>
                         <div class="xypad-puck" id="xypad-puck" aria-hidden="true"></div>
+                        <div class="curve-dot" id="curve-dot" aria-hidden="true" hidden></div>
                       </div>
                     </div>
 

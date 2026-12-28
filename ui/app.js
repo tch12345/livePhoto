@@ -17,7 +17,7 @@
   const MAX_ZOOM = 3;
   // About how many frames before the main frame the Lock Screen plays. Apple does not document it.
   const LOCK_SCREEN_LEAD_FRAMES = 14;
-  const NO_EDIT = Object.freeze({ zoom: 1, offsetX: 0, offsetY: 0, blurredBackground: true, settle: 0 });
+  const NO_EDIT = Object.freeze({ zoom: 1, offsetX: 0, offsetY: 0, blurredBackground: true, settle: 0, motionCurve: 'ease_out' });
 
   const VIDEO_EXTENSIONS = new Set(['mov', 'mp4', 'm4v']);
 
@@ -36,6 +36,9 @@
   }
 
   let mockCommand = null;
+
+  const FULL_PANEL = Object.freeze({ zoom: 1, offsetX: 0, offsetY: 0 });
+  const newPanels = () => [FULL_PANEL, FULL_PANEL, FULL_PANEL];
 
   // =========================================================================
   // Application State
@@ -58,9 +61,14 @@
     losslessPassthrough: true,
     previewMode: 'original', // 'original' | 'iphone' | 'ipad'
     lockscreenMode: false,
+    loopPreview: false,
+    playId: 0, // counts up at every start and stop, so an older playback knows that it is over
     dockTab: 'timeline',
     activeFramingPreset: null,
-    collageSlots: [null, null], // Video 2 & Video 3: { path, name, thumbUrl }
+    collageSlots: [null, null], // Video 2 & Video 3: { path, name, thumbUrl, width, height }
+    collageLayout: 'rows', // 'rows' | 'columns'
+    collagePanels: newPanels(), // framing of the main video, Video 2 and Video 3
+    activeCollageSlot: 0,
     fullscreenOpen: false,
     fullscreenHudVisible: true,
     auditReport: null,
@@ -141,6 +149,10 @@
     previewBackdrop: $('preview-backdrop'),
     previewVideo: $('preview-video'),
     collageStage: $('collage-stage'),
+    wakeShade: $('wake-shade'),
+    btnLoopPreview: $('btn-loop-preview'),
+    curveDot: $('curve-dot'),
+    curveButtons: document.querySelectorAll('[data-curve]'),
     btnPlayPreview: $('btn-play-preview'),
     previewLoading: $('preview-loading'),
     lockscreenOverlay: $('lockscreen-overlay'),
@@ -206,6 +218,18 @@
     btnCollagePick2: $('btn-collage-pick-2'),
     btnCollageRemove2: $('btn-collage-remove-2'),
     btnCollageClear: $('btn-collage-clear'),
+    dockFramingTop: $('dock-framing-top'),
+    collageLayout: $('collage-layout'),
+    btnCollageRows: $('btn-collage-rows'),
+    btnCollageColumns: $('btn-collage-columns'),
+    collageCards: [0, 1, 2].map((slot) => $(`collage-slot-${slot}`)),
+    collageTags: [0, 1, 2].map((slot) => $(`collage-tag-${slot}`)),
+    collageSelects: [0, 1, 2].map((slot) => $(`btn-collage-select-${slot}`)),
+    collageFraming: $('collage-framing'),
+    collageEditing: $('collage-editing'),
+    rangePanelZoom: $('range-panel-zoom'),
+    valPanelZoom: $('val-panel-zoom'),
+    btnPanelReset: $('btn-panel-reset'),
     framingPresetButtons: document.querySelectorAll('[data-frame-preset]'),
     btnAdjustFill: $('btn-adjust-fill'),
     btnAdjustFit: $('btn-adjust-fit'),
@@ -484,7 +508,7 @@
     state.autoAdjustSnapshot = null;
     state.autoAdjustChanges = [];
     state.activeFramingPreset = null;
-    state.collageSlots = [null, null];
+    resetCollage();
     state.edit = { ...NO_EDIT };
     dom.previewImage.removeAttribute('src');
     dom.previewBackdrop.removeAttribute('src');
@@ -523,25 +547,148 @@
     return state.collageSlots.filter(Boolean).map((s) => s.path);
   }
 
+  function resetCollage() {
+    state.collageSlots = [null, null];
+    state.collagePanels = newPanels();
+    state.activeCollageSlot = 0;
+  }
+
+  /** The videos on screen, in order: 0 is the main video, 1 and 2 are the added ones. */
+  function filledCollageSlots() {
+    return [0, 1, 2].filter((slot) => slot === 0 || state.collageSlots[slot - 1]);
+  }
+
+  /** Where a video is on the screen. With two videos the second one is at the bottom or on the right. */
+  function collageSlotLabel(slot) {
+    const filled = filledCollageSlots();
+    const last = filled.length === 2 && slot === filled[1];
+    const names = state.collageLayout === 'columns'
+      ? ['collage.left', 'collage.center', 'collage.right']
+      : ['collage.slot1', 'collage.slot2', 'collage.slot3'];
+    return t(names[last ? 2 : slot]);
+  }
+
+  /** Size of a video at 100% in a panel, where 1 is the panel's width or height. */
+  function panelFill(slot, panelWidth, panelHeight) {
+    const video = slot === 0 ? state.metadata : state.collageSlots[slot - 1];
+    if (!video?.width || !video?.height) return { width: 1, height: 1 };
+    const scale = Math.max(panelWidth / video.width, panelHeight / video.height);
+    return { width: (video.width * scale) / panelWidth, height: (video.height * scale) / panelHeight };
+  }
+
+  /** Keeps the panel full. The renderers stop at the same place; 1 is the most that Rust accepts. */
+  function insidePanel(framing, fill) {
+    const roomX = Math.min(1, Math.max(0, fill.width * framing.zoom - 1) / 2);
+    const roomY = Math.min(1, Math.max(0, fill.height * framing.zoom - 1) / 2);
+    return {
+      zoom: framing.zoom,
+      offsetX: clamp(framing.offsetX, -roomX, roomX),
+      offsetY: clamp(framing.offsetY, -roomY, roomY),
+    };
+  }
+
+  /** Draws every collage video at its own size and position, the same as the export. */
+  function layoutCollagePanels() {
+    for (const stage of [dom.collageStage, dom.fsCollageStage]) {
+      stage?.querySelectorAll('.collage-panel').forEach((panel) => {
+        const slot = Number(panel.dataset.slot);
+        panel.classList.toggle('active', slot === state.activeCollageSlot);
+        if (!panel.clientWidth || !panel.clientHeight) return;
+        const fill = panelFill(slot, panel.clientWidth, panel.clientHeight);
+        const { zoom, offsetX, offsetY } = insidePanel(state.collagePanels[slot], fill);
+        const [width, height] = [fill.width * zoom, fill.height * zoom];
+        for (const picture of panel.children) {
+          picture.style.width = `${width * 100}%`;
+          picture.style.height = `${height * 100}%`;
+          picture.style.left = `${(0.5 + offsetX - width / 2) * 100}%`;
+          picture.style.top = `${(0.5 + offsetY - height / 2) * 100}%`;
+        }
+      });
+    }
+  }
+
+  function setPanelFraming(slot, change) {
+    if (!state.metadata || state.isConverting) return;
+    const next = { ...state.collagePanels[slot], ...change };
+    next.zoom = clamp(next.zoom, 1, MAX_ZOOM);
+    if (Math.abs(next.zoom - 1) < 0.005) next.zoom = 1;
+    // The room to move is that of the exported panel, whichever screen the preview shows.
+    const count = filledCollageSlots().length;
+    const [width, height] = state.collageLayout === 'columns' ? [PHONE_SHAPE / count, 1] : [PHONE_SHAPE, 1 / count];
+    state.collagePanels[slot] = insidePanel(next, panelFill(slot, width, height));
+    discardLastResult();
+    layoutCollagePanels();
+    renderCollageFraming();
+  }
+
+  function selectCollageSlot(slot) {
+    if (!filledCollageSlots().includes(slot)) return;
+    state.activeCollageSlot = slot;
+    layoutCollagePanels();
+    renderCollageFraming();
+  }
+
+  function setCollageLayout(layout) {
+    if (state.isConverting || state.collageLayout === layout) return;
+    state.collageLayout = layout;
+    // Another panel shape leaves another amount of room.
+    if (activeCollagePaths().length > 0) filledCollageSlots().forEach((slot) => setPanelFraming(slot, {}));
+    renderCollageUI();
+  }
+
+  /** The selected video: its card, its name and its zoom. */
+  function renderCollageFraming() {
+    const hasCollage = activeCollagePaths().length > 0;
+    const filled = filledCollageSlots();
+    const active = state.activeCollageSlot;
+    [0, 1, 2].forEach((slot) => {
+      const selected = hasCollage && slot === active;
+      dom.collageCards[slot]?.classList.toggle('active', selected);
+      dom.collageSelects[slot]?.setAttribute('aria-pressed', String(selected));
+      if (dom.collageSelects[slot]) dom.collageSelects[slot].disabled = !hasCollage || !filled.includes(slot);
+      // With two videos the free card has no place on the screen yet.
+      if (dom.collageTags[slot]) {
+        dom.collageTags[slot].textContent = hasCollage && !filled.includes(slot) ? '' : collageSlotLabel(slot);
+      }
+    });
+    if (!dom.collageFraming) return;
+    dom.collageFraming.hidden = !hasCollage;
+    const framing = state.collagePanels[active];
+    dom.collageEditing.textContent = t('collage.editing', { name: collageSlotLabel(active) });
+    dom.rangePanelZoom.value = String(Math.round(framing.zoom * 100));
+    dom.valPanelZoom.textContent = `${Math.round(framing.zoom * 100)}%`;
+    dom.btnPanelReset.disabled = framing.zoom === 1 && framing.offsetX === 0 && framing.offsetY === 0;
+  }
+
   function renderCollageStage(container, mainThumbUrl) {
     if (!container) return;
-    const extras = state.collageSlots.filter(Boolean);
-    if (!state.metadata || extras.length === 0) {
+    const slots = filledCollageSlots();
+    if (!state.metadata || slots.length === 1) {
       container.hidden = true;
       container.innerHTML = '';
+      delete container.dataset.videos;
       return;
     }
-    const panels = [
-      { path: state.metadata.path, thumbUrl: mainThumbUrl || dom.previewImage.src || '' },
-      ...extras,
-    ];
+    const videos = JSON.stringify(slots.map((slot) => [slot, slot === 0 ? state.metadata.path : state.collageSlots[slot - 1].path]));
     container.hidden = false;
-    container.innerHTML = panels.map((p, idx) => `
-      <div class="collage-panel" data-collage-idx="${idx}">
-        <img src="${escapeHtml(p.thumbUrl || '')}" alt="" draggable="false" />
-        <video muted playsinline loop preload="auto" hidden></video>
-      </div>
-    `).join('');
+    container.classList.toggle('columns', state.collageLayout === 'columns');
+    // Built again only for other videos, so a new cover picture does not interrupt playing or dragging.
+    if (container.dataset.videos !== videos) {
+      container.dataset.videos = videos;
+      container.innerHTML = slots.map((slot) => `
+        <div class="collage-panel" data-slot="${slot}">
+          <img alt="" draggable="false" />
+          <video muted playsinline loop preload="auto" hidden></video>
+        </div>
+      `).join('');
+    }
+    container.querySelectorAll('.collage-panel').forEach((panel) => {
+      const slot = Number(panel.dataset.slot);
+      const src = slot === 0 ? mainThumbUrl || dom.previewImage.src : state.collageSlots[slot - 1].thumbUrl;
+      const image = panel.querySelector('img');
+      if (src && image.src !== src) image.src = src;
+    });
+    layoutCollagePanels();
   }
 
   function renderCollageUI() {
@@ -552,6 +699,12 @@
       dom.dockCollageBadge.textContent = String(1 + extras.length);
     }
     if (dom.btnCollageClear) dom.btnCollageClear.hidden = !hasCollage;
+    if (dom.dockFramingTop) dom.dockFramingTop.inert = hasCollage;
+    dom.previewMediaWrap.classList.toggle('has-collage', hasCollage);
+    for (const [button, layout] of [[dom.btnCollageRows, 'rows'], [dom.btnCollageColumns, 'columns']]) {
+      button?.classList.toggle('active', state.collageLayout === layout);
+      button?.setAttribute('aria-pressed', String(state.collageLayout === layout));
+    }
     Quiet.autoOpen(dom.collageDeck, hasCollage);
     if (dom.collageName0) {
       dom.collageName0.textContent = state.metadata?.file_name || '—';
@@ -586,6 +739,7 @@
       }
     });
 
+    renderCollageFraming();
     renderCollageStage(dom.collageStage, dom.previewImage.src);
     if (state.fullscreenOpen) {
       renderCollageStage(dom.fsCollageStage, dom.previewImage.src);
@@ -600,17 +754,21 @@
         filterName: t('empty.pickerFilter'),
       });
       if (!selectedPath) return;
+      // Checks that it is a video, gives its size, and lets the preview play it.
+      const { metadata } = await invokeCommand('probe_video', { path: selectedPath, collage: true });
       const name = selectedPath.split(/[\\/]/).pop() || 'Video';
       let thumbUrl = '';
       try {
         const frame = await invokeCommand('extract_frame_preview', {
           path: selectedPath,
-          timeSec: 0.5,
+          timeSec: collageStillSec(metadata.duration_sec),
           maxWidth: 900,
         });
         thumbUrl = frame?.data_url || '';
       } catch (_) {}
-      state.collageSlots[slotIdx] = { path: selectedPath, name, thumbUrl };
+      state.collageSlots[slotIdx] = { path: selectedPath, name, thumbUrl, width: metadata.width, height: metadata.height, duration: metadata.duration_sec };
+      state.collagePanels[slotIdx + 1] = FULL_PANEL;
+      state.activeCollageSlot = slotIdx + 1;
       state.activeFramingPreset = null;
       stopPreviewPlayback();
       discardLastResult();
@@ -627,6 +785,8 @@
   function removeCollageVideo(slotIdx) {
     if (!state.collageSlots[slotIdx]) return;
     state.collageSlots[slotIdx] = null;
+    state.collagePanels[slotIdx + 1] = FULL_PANEL;
+    state.activeCollageSlot = 0;
     stopPreviewPlayback();
     discardLastResult();
     renderCollageUI();
@@ -636,7 +796,7 @@
 
   function clearCollage() {
     if (activeCollagePaths().length === 0) return;
-    state.collageSlots = [null, null];
+    resetCollage();
     stopPreviewPlayback();
     discardLastResult();
     renderCollageUI();
@@ -687,7 +847,7 @@
       state.autoAdjustSnapshot = null;
       state.autoAdjustChanges = [];
       state.activeFramingPreset = null;
-      state.collageSlots = [null, null];
+      resetCollage();
       // Too large or outside 24–60 fps: auto-adjusted unless the user asks to keep the original.
       state.losslessPassthrough = Boolean(metadata.is_passthrough_compatible)
         && !readiness.checks.some((check) => check.id === 'resize' || check.id === 'autofix');
@@ -735,6 +895,7 @@
       });
       if (reqId !== state.frameReqId) return;
 
+      refreshCollageStills(reqId);
       dom.previewImage.src = res.data_url;
       dom.previewBackdrop.src = res.data_url;
       dom.stageTimecode.textContent = formatTimecode(res.actual_time_sec ?? timeSec);
@@ -751,13 +912,49 @@
     }
   }
 
-  function stopPreviewPlayback() {
-    dom.previewVideo.pause();
-    dom.previewVideo.hidden = true;
-    dom.collageStage?.querySelectorAll('video').forEach((v) => {
-      v.pause();
-      v.hidden = true;
+  /** The moment of an added video that the export shows with the main frame. It starts again when it is shorter. */
+  function collageStillSec(duration) {
+    return Math.max(0, state.keyframeSec - state.startSec) % Math.max(0.1, duration || Infinity);
+  }
+
+  /** The added videos stand still on the same frame as in the export. */
+  async function refreshCollageStills(reqId) {
+    await Promise.all(state.collageSlots.map(async (slot) => {
+      if (!slot) return;
+      const timeSec = collageStillSec(slot.duration);
+      try {
+        const frame = await invokeCommand('extract_frame_preview', { path: slot.path, timeSec, maxWidth: 900 });
+        if (reqId === state.frameReqId) slot.thumbUrl = frame.data_url;
+      } catch (err) {
+        console.error(err); // the earlier picture stays
+      }
+    }));
+    if (reqId === state.frameReqId && activeCollagePaths().length > 0) renderCollageUI();
+  }
+
+  /** The videos to play: the collage, or only the main one. */
+  function previewPlayers() {
+    const panels = dom.collageStage.hidden ? [] : [...dom.collageStage.querySelectorAll('.collage-panel')];
+    if (panels.length === 0) return [{ video: dom.previewVideo, path: state.metadata.path, start: state.startSec }];
+    return panels.map((panel) => {
+      const slot = Number(panel.dataset.slot);
+      return {
+        video: panel.querySelector('video'),
+        path: slot === 0 ? state.metadata.path : state.collageSlots[slot - 1].path,
+        start: slot === 0 ? state.startSec : 0,
+      };
     });
+  }
+
+  function stopPreviewPlayback() {
+    state.playId += 1;
+    for (const video of [dom.previewVideo, ...dom.collageStage.querySelectorAll('video')]) {
+      video.pause();
+      video.hidden = true;
+      video.classList.remove('fading-out');
+    }
+    dom.wakeShade.classList.remove('dark');
+    dom.curveDot.hidden = true;
     dom.btnPlayPreview.classList.remove('playing');
     renderPickButton();
   }
@@ -767,9 +964,34 @@
     return state.previewMode === 'original' ? state.startSec + state.durationSec : state.keyframeSec;
   }
 
+  const pause = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
+
+  function videoEvent(video, name) {
+    return new Promise((resolve, reject) => {
+      const done = (event) => {
+        video.removeEventListener(name, done);
+        video.removeEventListener('error', done);
+        if (event.type === 'error') reject(video.error || new Error('video'));
+        else resolve();
+      };
+      video.addEventListener(name, done);
+      video.addEventListener('error', done);
+    });
+  }
+
+  /** Ready to show the picture at `timeSec`, or an error when the video cannot be read. */
+  async function seekVideo(video, timeSec) {
+    if (video.error) throw video.error;
+    if (video.readyState === 0) await videoEvent(video, 'loadedmetadata');
+    const seeked = videoEvent(video, 'seeked');
+    video.currentTime = timeSec;
+    await seeked;
+  }
+
   /**
-   * Plays the selected clip once and settles on the main frame, like a Live Photo. The Lock Screen views
-   * stop at the main frame, as the iPhone does. `toVideoEnd` keeps playing, to choose a main frame.
+   * Plays the selected clip with its motion curve. "Original" plays all of it, like a Live Photo. The Lock
+   * Screen views wake from black, play up to the main frame and fade onto it, as a wallpaper does.
+   * `toVideoEnd` keeps playing at normal speed, to choose a main frame.
    */
   async function playPreview({ toVideoEnd = false } = {}) {
     if (!state.metadata || !isTauri()) return;
@@ -777,72 +999,86 @@
       stopPreviewPlayback();
       return;
     }
-
-    const extras = state.collageSlots.filter(Boolean);
-    if (extras.length > 0 && dom.collageStage && !dom.collageStage.hidden) {
-      const paths = [state.metadata.path, ...extras.map((s) => s.path)];
-      const videos = Array.from(dom.collageStage.querySelectorAll('video'));
-      const end = previewEnd(toVideoEnd);
-      try {
-        await Promise.all(videos.map(async (v, idx) => {
-          const src = window.__TAURI__.core.convertFileSrc(paths[idx]);
-          if (v.src !== src) v.src = src;
-          v.currentTime = idx === 0 ? state.startSec : 0;
-          v.playbackRate = (toVideoEnd ? 1 : settleRate(0));
-          await v.play();
-          v.hidden = false;
-        }));
-        dom.btnPlayPreview.classList.add('playing');
-        renderPickButton();
-      } catch (err) {
-        if (err.name === 'AbortError') return;
-        stopPreviewPlayback();
-        showToast(t('error.playPreview'), 'error');
-        return;
-      }
-      const primary = videos[0];
-      const watchCollage = () => {
-        if (!dom.btnPlayPreview.classList.contains('playing')) return;
-        if (!primary || primary.ended || primary.currentTime >= end) {
-          stopPreviewPlayback();
-          return;
-        }
-        const rate = (toVideoEnd ? 1 : settleRate(primary.currentTime - state.startSec));
-        videos.forEach((v) => { v.playbackRate = rate; });
-        requestAnimationFrame(watchCollage);
-      };
-      watchCollage();
-      return;
-    }
-
-    const video = dom.previewVideo;
-    const src = window.__TAURI__.core.convertFileSrc(state.metadata.path);
-    const end = previewEnd(toVideoEnd);
+    stopPreviewPlayback(); // starts from a clean state
+    const id = state.playId;
+    const over = () => id !== state.playId;
+    dom.btnPlayPreview.classList.add('playing');
+    renderPickButton();
     try {
-      if (video.src !== src) video.src = src;
-      video.currentTime = state.startSec;
-      video.playbackRate = (toVideoEnd ? 1 : settleRate(0));
-      await video.play();
-      video.hidden = false;
-      dom.btnPlayPreview.classList.add('playing');
-        renderPickButton();
+      do {
+        await playOnce(over, toVideoEnd);
+        if (!over() && state.loopPreview && !toVideoEnd) await pause(900);
+      } while (!over() && state.loopPreview && !toVideoEnd);
+      if (!over()) stopPreviewPlayback();
     } catch (err) {
-      if (err.name === 'AbortError') return; // stopped before it began
+      if (over()) return; // stopped while it was starting
       console.error(err);
       stopPreviewPlayback();
       showToast(t('error.playPreview'), 'error');
-      return;
     }
-    const watch = () => {
-      if (video.hidden) return;
-      if (video.ended || video.currentTime >= end) {
-        stopPreviewPlayback();
-        return;
-      }
-      video.playbackRate = (toVideoEnd ? 1 : settleRate(video.currentTime - state.startSec));
-      requestAnimationFrame(watch);
-    };
-    watch();
+  }
+
+  async function playOnce(over, toVideoEnd) {
+    const wakes = state.previewMode !== 'original' && !toVideoEnd;
+    const players = previewPlayers();
+    const end = previewEnd(toVideoEnd);
+    const rate = (sec) => (toVideoEnd ? 1 : settleRate(sec - state.startSec));
+    if (wakes) dom.wakeShade.classList.add('dark');
+    await Promise.all(players.map(async ({ video, path, start }) => {
+      const src = window.__TAURI__.core.convertFileSrc(path);
+      if (video.src !== src) video.src = src;
+      await seekVideo(video, start);
+    }));
+    if (over()) return;
+    for (const { video } of players) {
+      video.classList.remove('fading-out');
+      video.hidden = false;
+      video.playbackRate = rate(state.startSec);
+    }
+    if (wakes) {
+      dom.wakeShade.getBoundingClientRect(); // black is drawn before it fades
+      dom.wakeShade.classList.remove('dark');
+      await pause(160);
+      if (over()) return;
+    }
+    await Promise.all(players.map(({ video }) => video.play()));
+
+    const main = players[0].video;
+    await new Promise((resolve) => {
+      const watch = () => {
+        if (over() || main.ended || main.currentTime >= end) {
+          resolve();
+          return;
+        }
+        const now = rate(main.currentTime);
+        for (const { video } of players) video.playbackRate = now;
+        if (!toVideoEnd) showCurveDot(main.currentTime - state.startSec);
+        requestAnimationFrame(watch);
+      };
+      watch();
+    });
+    if (over()) return;
+    for (const { video } of players) video.pause();
+    if (!wakes) return;
+    showCurveDot(state.keyframeSec - state.startSec);
+    for (const { video } of players) video.classList.add('fading-out');
+    await pause(220);
+    if (over()) return;
+    for (const { video } of players) video.hidden = true;
+  }
+
+  /** Shows a changed motion on the Lock Screen at once, from the start. */
+  function replayMotion() {
+    if (!state.metadata || state.isConverting) return;
+    if (state.previewMode === 'original') setLockscreenMode(true);
+    stopPreviewPlayback();
+    playPreview();
+  }
+
+  function setLoopPreview(on) {
+    state.loopPreview = on;
+    dom.btnLoopPreview.setAttribute('aria-pressed', String(on));
+    if (on && !dom.btnPlayPreview.classList.contains('playing')) playPreview();
   }
 
   const debouncedFramePreview = debounce((timeSec) => {
@@ -944,6 +1180,11 @@
     return smoothed ? Number(smoothed.fps) : planned;
   }
 
+  /** Frame rate of the finished file. A motion curve is always written at 60 fps. */
+  function writtenFps() {
+    return state.edit.settle > 0 ? 60 : outputFps();
+  }
+
   /** The only place that says whether the video is copied or encoded. */
   function renderOutputNote() {
     const m = state.metadata;
@@ -953,7 +1194,7 @@
       ? t('output.copy')
       : t(m.is_hdr ? 'output.encodeHdr' : 'output.encode', {
           size: `${state.readiness?.output_width ?? m.width}×${state.readiness?.output_height ?? m.height}`,
-          fps: Math.round(outputFps()),
+          fps: Math.round(writtenFps()),
         });
   }
 
@@ -1205,7 +1446,7 @@
     }
     if (fix.framePortrait) {
       addChange('autofix.changeAspect', { from: `${m.width}×${m.height}`, to: '884×1920' });
-      state.edit = { zoom: fitZoom(), offsetX: 0, offsetY: 0, blurredBackground: true, settle: state.edit.settle };
+      state.edit = { zoom: fitZoom(), offsetX: 0, offsetY: 0, blurredBackground: true, settle: state.edit.settle, motionCurve: state.edit.motionCurve };
       state.losslessPassthrough = false;
       dom.togglePassthrough.checked = false;
       setLockscreenMode(true);
@@ -1579,7 +1820,7 @@
     dom.fsVerdictPill.textContent = title;
     dom.fsHudSpecs.textContent = [
       `${r.output_width || m.width}×${r.output_height || m.height}`,
-      `${outputFps().toFixed(0)} fps`,
+      `${writtenFps().toFixed(0)} fps`,
       `${state.durationSec.toFixed(2)}s`,
     ].join(' · ');
     dom.fsHudSummary.hidden = r.ready;
@@ -1776,15 +2017,56 @@
     debouncedEvaluateWallpaper();
   }
 
-  /** Playback speed at a moment of the clip. Matches `SettleCurve` in WallpaperEdit.swift. */
+  // The same curves as `MotionCurve` in crates/livephoto-core/src/wallpaper.rs.
+  const AFTER_COVER = Object.freeze({ ease_out: 'ease_in', ease_in: 'ease_out', ease_in_out: 'ease_in_out' });
+
+  /** The share of the way shown after a share of the time. */
+  function curveProgress(curve, k, x) {
+    if (curve === 'ease_out') return (1 + k) * x - k * x * x;
+    if (curve === 'ease_in') return (1 - k) * x + k * x * x;
+    return x < 0.5 ? curveProgress('ease_in', k, 2 * x) / 2 : 0.5 + curveProgress('ease_out', k, 2 * x - 1) / 2;
+  }
+
+  /** The speed after a share of the way: the slope of `curveProgress`. */
+  function curveSpeed(curve, k, way) {
+    if (curve === 'ease_out') return Math.sqrt(Math.max(0, (1 + k) ** 2 - 4 * k * way));
+    if (curve === 'ease_in') return Math.sqrt((1 - k) ** 2 + 4 * k * way);
+    return way < 0.5 ? curveSpeed('ease_in', k, 2 * way) : curveSpeed('ease_out', k, 2 * way - 1);
+  }
+
+  /** The moment of the source shown at a moment of the clip. Matches `SettleCurve` in WallpaperEdit.swift. */
+  function settleSourceTime(time) {
+    const { settle, motionCurve } = state.edit;
+    const cover = clamp(state.keyframeSec - state.startSec, 0, state.durationSec);
+    if (time < cover) return cover * curveProgress(motionCurve, settle, time / cover);
+    const rest = Math.max(0.001, state.durationSec - cover);
+    return cover + rest * curveProgress(AFTER_COVER[motionCurve], settle, clamp((time - cover) / rest, 0, 1));
+  }
+
+  /** Playback speed when the source is at `sourceOffset` of the clip. */
   function settleRate(sourceOffset) {
-    const strength = state.edit.settle;
+    const { settle, motionCurve } = state.edit;
     const cover = state.keyframeSec - state.startSec;
-    const rest = state.durationSec - cover;
-    if (sourceOffset < cover) {
-      return Math.sqrt(Math.max(0, (1 + strength) ** 2 - 4 * strength * clamp(sourceOffset / cover, 0, 1)));
+    const rest = Math.max(0.001, state.durationSec - cover);
+    const speed = sourceOffset < cover
+      ? curveSpeed(motionCurve, settle, clamp(sourceOffset / cover, 0, 1))
+      : curveSpeed(AFTER_COVER[motionCurve], settle, clamp((sourceOffset - cover) / rest, 0, 1));
+    return clamp(speed, 0.1, 4); // WebKit plays nothing useful outside this
+  }
+
+  /** Puts the dot on the motion graph where the playing video is. */
+  function showCurveDot(sourceOffset) {
+    const duration = Math.max(0.1, state.durationSec);
+    // The graph only goes up, so halving finds the time that belongs to this picture.
+    let [low, high] = [0, duration];
+    for (let i = 0; i < 20; i += 1) {
+      const middle = (low + high) / 2;
+      if (settleSourceTime(middle) < sourceOffset) low = middle;
+      else high = middle;
     }
-    return Math.sqrt((1 - strength) ** 2 + 4 * strength * clamp((sourceOffset - cover) / Math.max(rest, 0.001), 0, 1));
+    dom.curveDot.hidden = false;
+    dom.curveDot.style.left = `${(low / duration) * 100}%`;
+    dom.curveDot.style.top = `${(1 - clamp(sourceOffset / duration, 0, 1)) * 100}%`;
   }
 
   function renderAdjust() {
@@ -1846,21 +2128,24 @@
     dom.xypadPuck.style.top = `${topPct}%`;
     dom.xypadPuck.classList.toggle('warn', !inSafe);
 
-    if (dom.xypadCurvePath) {
-      const cx1 = (leftPct * 0.45).toFixed(1);
-      const cy1 = (92 - yRatio * 14).toFixed(1);
-      const cx2 = (leftPct * 0.78).toFixed(1);
-      const cy2 = topPct.toFixed(1);
-      dom.xypadCurvePath.setAttribute('d', `M 0 92 C ${cx1} ${cy1}, ${cx2} ${cy2}, ${leftPct.toFixed(1)} ${topPct.toFixed(1)}`);
-    }
+    // Time to the right, position in the video upwards: the steeper, the faster.
+    const points = Array.from({ length: 49 }, (_, i) => i / 48);
+    dom.xypadCurvePath.setAttribute('d', points.map((x, i) => (
+      `${i ? 'L' : 'M'} ${(x * 100).toFixed(2)} ${((1 - settleSourceTime(x * dur) / dur) * 100).toFixed(2)}`)).join(' '));
+    const curve = settle < 0.001 ? 'linear' : state.edit.motionCurve;
+    dom.curveButtons.forEach((button) => {
+      const active = button.dataset.curve === curve;
+      button.classList.toggle('active', active);
+      button.setAttribute('aria-pressed', String(active));
+    });
 
     const xPctText = Math.round(xRatio * 100);
     dom.xypadReadout.textContent = t('xypad.readout', { x: xPctText });
     dom.xypadReadout.classList.toggle('warn', !inSafe);
 
     dom.btnXypadOriginal?.classList.toggle('active', settle < 0.05 && Math.abs(xRatio - 0.75) < 0.08);
-    dom.btnXypadSmooth?.classList.toggle('active', Math.abs(settle - 0.35) < 0.08 && Math.abs(xRatio - 0.75) < 0.08);
-    dom.btnXypadCinema?.classList.toggle('active', Math.abs(settle - 0.65) < 0.08 && Math.abs(xRatio - 0.80) < 0.08);
+    dom.btnXypadSmooth?.classList.toggle('active', curve === 'ease_out' && Math.abs(settle - 0.35) < 0.08 && Math.abs(xRatio - 0.75) < 0.08);
+    dom.btnXypadCinema?.classList.toggle('active', curve === 'ease_out' && Math.abs(settle - 0.65) < 0.08 && Math.abs(xRatio - 0.80) < 0.08);
   }
 
   function setupMotionXYPad() {
@@ -1894,16 +2179,26 @@
       if (!dragging) return;
       applyPoint(e.clientX, e.clientY);
     });
-    const end = () => { dragging = false; };
-    pad.addEventListener('pointerup', end);
-    pad.addEventListener('pointercancel', end);
+    pad.addEventListener('pointerup', () => {
+      if (!dragging) return;
+      dragging = false;
+      replayMotion();
+    });
+    pad.addEventListener('pointercancel', () => { dragging = false; });
+    dom.curveButtons.forEach((button) => button.addEventListener('click', () => {
+      const curve = button.dataset.curve;
+      if (curve === 'linear') setEdit({ settle: 0 });
+      else setEdit({ motionCurve: curve, settle: state.edit.settle || 0.5 });
+      replayMotion();
+    }));
 
     const applyPreset = (coverRatio, settle) => {
       if (!state.metadata || state.isConverting) return;
-      state.edit = { ...state.edit, settle };
+      state.edit = { ...state.edit, settle, motionCurve: 'ease_out' };
       renderAdjust();
       const nextKey = round2(state.startSec + state.durationSec * coverRatio);
       setTimelineValues({ keyframeSec: nextKey }, true);
+      replayMotion();
     };
     dom.btnXypadOriginal?.addEventListener('click', () => applyPreset(0.75, 0));
     dom.btnXypadSmooth?.addEventListener('click', () => applyPreset(0.75, 0.35));
@@ -1913,11 +2208,13 @@
   function setupAdjustInteractions() {
     dom.rangeZoom.addEventListener('input', () => setEdit({ zoom: sliderToZoom(Number(dom.rangeZoom.value)) }));
     dom.rangeSettle.addEventListener('input', () => setEdit({ settle: Number(dom.rangeSettle.value) / 100 }));
+    // After letting go, or after a key press.
+    dom.rangeSettle.addEventListener('change', replayMotion);
     dom.btnAdjustFill.addEventListener('click', () => setEdit({ zoom: 1, offsetX: 0, offsetY: 0 }));
     dom.btnAdjustFit.addEventListener('click', () => setEdit({ zoom: fitZoom(), offsetX: 0, offsetY: 0 }));
     dom.btnAdjustReset.addEventListener('click', () => {
       state.activeFramingPreset = null;
-      state.collageSlots = [null, null];
+      resetCollage();
       renderCollageUI();
       state.autoAdjustChanges = state.autoAdjustChanges.filter((c) => c.key !== 'autofix.changeAspect');
       setEdit({ ...NO_EDIT });
@@ -1927,7 +2224,25 @@
 
     const wrap = dom.previewMediaWrap;
     let drag = null;
+    const hasCollage = () => Boolean(state.metadata) && activeCollagePaths().length > 0;
+    const panelZoom = () => state.collagePanels[state.activeCollageSlot].zoom;
+    const collagePanelAt = (x, y) => [...dom.collageStage.querySelectorAll('.collage-panel')].find((panel) => {
+      const box = panel.getBoundingClientRect();
+      return x >= box.left && x <= box.right && y >= box.top && y <= box.bottom;
+    });
     wrap.addEventListener('pointerdown', (e) => {
+      if (hasCollage()) {
+        const panel = e.button === 0 ? collagePanelAt(e.clientX, e.clientY) : null;
+        if (!panel) return;
+        e.preventDefault();
+        const slot = Number(panel.dataset.slot);
+        selectCollageSlot(slot);
+        const { offsetX, offsetY } = state.collagePanels[slot];
+        drag = { x: e.clientX, y: e.clientY, offsetX, offsetY, slot, width: panel.clientWidth, height: panel.clientHeight };
+        wrap.setPointerCapture(e.pointerId);
+        wrap.classList.add('dragging');
+        return;
+      }
       if (!state.lockscreenMode || !state.metadata || e.button !== 0) return;
       e.preventDefault();
       drag = { x: e.clientX, y: e.clientY, offsetX: state.edit.offsetX, offsetY: state.edit.offsetY };
@@ -1936,6 +2251,13 @@
     });
     wrap.addEventListener('pointermove', (e) => {
       if (!drag) return;
+      if (drag.slot !== undefined) {
+        setPanelFraming(drag.slot, {
+          offsetX: drag.offsetX + (e.clientX - drag.x) / drag.width,
+          offsetY: drag.offsetY + (e.clientY - drag.y) / drag.height,
+        });
+        return;
+      }
       setEdit({
         offsetX: drag.offsetX + (e.clientX - drag.x) / wrap.clientWidth,
         offsetY: drag.offsetY + (e.clientY - drag.y) / wrap.clientHeight,
@@ -1949,19 +2271,29 @@
     wrap.addEventListener('pointercancel', endDrag);
 
     wrap.addEventListener('wheel', (e) => {
+      if (hasCollage()) {
+        e.preventDefault();
+        setPanelFraming(state.activeCollageSlot, { zoom: panelZoom() * Math.exp(-e.deltaY * (e.ctrlKey ? 0.01 : 0.002)) });
+        return;
+      }
       if (!state.lockscreenMode || !state.metadata) return;
       e.preventDefault();
       setEdit({ zoom: state.edit.zoom * Math.exp(-e.deltaY * (e.ctrlKey ? 0.01 : 0.002)) });
     }, { passive: false });
     // WebKit reports a trackpad pinch as gesture events.
     let pinchStart = 1;
+    // The panels change shape with the window and the chosen screen.
+    const panelSizes = new ResizeObserver(layoutCollagePanels);
+    for (const stage of [dom.collageStage, dom.fsCollageStage]) if (stage) panelSizes.observe(stage);
+
     wrap.addEventListener('gesturestart', (e) => {
       e.preventDefault();
-      pinchStart = state.edit.zoom;
+      pinchStart = hasCollage() ? panelZoom() : state.edit.zoom;
     });
     wrap.addEventListener('gesturechange', (e) => {
       e.preventDefault();
-      if (state.lockscreenMode) setEdit({ zoom: pinchStart * e.scale });
+      if (hasCollage()) setPanelFraming(state.activeCollageSlot, { zoom: pinchStart * e.scale });
+      else if (state.lockscreenMode) setEdit({ zoom: pinchStart * e.scale });
     });
   }
 
@@ -2005,7 +2337,13 @@
           offset_y: state.edit.offsetY,
           blurred_background: state.edit.blurredBackground,
           settle: state.edit.settle,
+          motion_curve: state.edit.motionCurve,
           collage_videos: activeCollagePaths(),
+          collage_layout: state.collageLayout,
+          collage_panels: filledCollageSlots().map((slot) => {
+            const { zoom, offsetX, offsetY } = state.collagePanels[slot];
+            return { zoom, offset_x: offsetX, offset_y: offsetY };
+          }),
         } : null,
       };
 
@@ -3123,6 +3461,7 @@
     });
 
     dom.btnPlayPreview.addEventListener('click', () => playPreview());
+    dom.btnLoopPreview.addEventListener('click', () => setLoopPreview(!state.loopPreview));
     dom.btnModeOriginal.addEventListener('click', () => setPreviewMode('original'));
     dom.btnModeLockscreen.addEventListener('click', () => setPreviewMode('iphone'));
     dom.btnModeIpad?.addEventListener('click', () => setPreviewMode('ipad'));
@@ -3146,6 +3485,18 @@
     dom.btnCollageRemove1?.addEventListener('click', () => removeCollageVideo(0));
     dom.btnCollageRemove2?.addEventListener('click', () => removeCollageVideo(1));
     dom.btnCollageClear?.addEventListener('click', clearCollage);
+    // The switch is in the heading, which would close the section.
+    dom.collageLayout?.addEventListener('click', (e) => e.preventDefault());
+    dom.btnCollageRows?.addEventListener('click', () => setCollageLayout('rows'));
+    dom.btnCollageColumns?.addEventListener('click', () => setCollageLayout('columns'));
+    dom.collageCards.forEach((card, slot) => card?.addEventListener('click', (e) => {
+      const button = e.target.closest('button');
+      if (activeCollagePaths().length > 0 && (!button || button === dom.collageSelects[slot])) selectCollageSlot(slot);
+    }));
+    dom.rangePanelZoom?.addEventListener('input', () => {
+      setPanelFraming(state.activeCollageSlot, { zoom: Number(dom.rangePanelZoom.value) / 100 });
+    });
+    dom.btnPanelReset?.addEventListener('click', () => setPanelFraming(state.activeCollageSlot, FULL_PANEL));
     dom.framingPresetButtons?.forEach((btn) => {
       btn.addEventListener('click', () => applyFramingPreset(btn.dataset.framePreset));
     });

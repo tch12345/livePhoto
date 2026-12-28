@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use livephoto_core::{
-    ClipEdit, ConversionResult, DeviceVideoItem, EditedClip, ImportOutcome,
-    FrameChange, MotionAnalysis, PermissionStatus, PulledVideo, VideoMetadata,
+    ClipEdit, CollageLayout, ConversionResult, DeviceVideoItem, EditedClip, ImportOutcome,
+    FrameChange, MotionAnalysis, MotionCurve, PanelFraming, PermissionStatus, PulledVideo, VideoMetadata,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -574,8 +574,8 @@ fn edit_filter(
     } else {
         "drawbox=color=black:t=fill"
     };
-    let timing = if edit.settle > 0.001 {
-        format!(",{},fps=60", settle_filter(duration, cover, edit.settle))
+    let timing = if edit.changes_speed() {
+        format!(",{},fps=60", settle_filter(duration, cover, edit.settle, edit.motion_curve))
     } else if let Some(target_fps) = livephoto_core::lock_screen_fps(source_fps) {
         format!(",fps={}", target_fps.round() as u32)
     } else {
@@ -589,25 +589,61 @@ fn edit_filter(
     )
 }
 
-/// `SettleCurve` maps output time to source time. FFmpeg needs the opposite: when to show each source frame.
-fn settle_filter(duration: f64, cover: f64, strength: f64) -> String {
+/// `MotionCurve::source_time` maps output time to source time. FFmpeg needs the opposite: when to show each source frame.
+fn settle_filter(duration: f64, cover: f64, strength: f64, curve: MotionCurve) -> String {
     let rest = (duration - cover).max(0.001);
-    let (k, fast, slow) = (strength, 1.0 + strength, 1.0 - strength);
     let after = format!(
-        "{cover:.6}+{rest:.6}*(sqrt({slow:.6}*{slow:.6}+4*{k:.6}*max(0,T-{cover:.6})/{rest:.6})-{slow:.6})/(2*{k:.6})"
+        "{cover:.6}+{rest:.6}*({})",
+        time_share(curve.after_cover(), strength, &format!("max(0,T-{cover:.6})/{rest:.6}"))
     );
     if cover < 0.001 {
         return format!("setpts='({after})/TB'");
     }
-    let before = format!(
-        "{cover:.6}*({fast:.6}-sqrt(max(0,{fast:.6}*{fast:.6}-4*{k:.6}*T/{cover:.6})))/(2*{k:.6})"
-    );
+    let before = format!("{cover:.6}*({})", time_share(curve, strength, &format!("T/{cover:.6}")));
     format!("setpts='if(lt(T,{cover:.6}),{before},{after})/TB'")
 }
 
-/// Builds an FFmpeg `filter_complex` string that stacks 2 or 3 videos vertically into an iPhone
-/// Lock Screen triptych/split collage (`cw × ch`, crisp black cinema dividers) with optional
-/// settling curve.
+/// `MotionCurve::progress` turned round, as an FFmpeg expression: the share of the time for `share` of the way.
+fn time_share(curve: MotionCurve, k: f64, share: &str) -> String {
+    let (fast, slow) = (1.0 + k, 1.0 - k);
+    match curve {
+        MotionCurve::EaseOut => {
+            format!("({fast:.6}-sqrt(max(0,{fast:.6}*{fast:.6}-4*{k:.6}*({share}))))/(2*{k:.6})")
+        }
+        MotionCurve::EaseIn => format!("(sqrt({slow:.6}*{slow:.6}+4*{k:.6}*({share}))-{slow:.6})/(2*{k:.6})"),
+        MotionCurve::EaseInOut => format!(
+            "if(lt({share},0.5),({})/2,0.5+({})/2)",
+            time_share(MotionCurve::EaseIn, k, &format!("2*({share})")),
+            time_share(MotionCurve::EaseOut, k, &format!("2*({share})-1")),
+        ),
+    }
+}
+
+/// Places one video in its collage panel. The movement stops at the edge of the picture, so the crop always
+/// lies inside it. A positive offset moves the picture right and down, which moves the crop left and up.
+fn panel_filter((pw, ph): (u32, u32), framing: PanelFraming) -> String {
+    let PanelFraming { zoom, offset_x, offset_y } = framing;
+    let zoomed = |side: u32| ((f64::from(side) * zoom / 2.0).round() as u32 * 2).max(2);
+    let (dx, dy) = (offset_x * f64::from(pw), offset_y * f64::from(ph));
+    // Smaller than the panel: black around it first.
+    let pad = if zoom < 1.0 {
+        format!(
+            "pad=w='max(iw,{pw})':h='max(ih,{ph})':x='clip((ow-iw)/2+({dx:.2}),0,ow-iw)':y='clip((oh-ih)/2+({dy:.2}),0,oh-ih)':color=black,"
+        )
+    } else {
+        String::new()
+    };
+    format!(
+        "scale={}:{}:force_original_aspect_ratio=increase,{pad}\
+         crop={pw}:{ph}:x='clip((iw-ow)/2-({dx:.2}),0,iw-ow)':y='clip((ih-oh)/2-({dy:.2}),0,ih-oh)'",
+        zoomed(pw),
+        zoomed(ph),
+    )
+}
+
+/// Builds an FFmpeg `filter_complex` string that puts 2 or 3 videos one above the other or side by side
+/// in an iPhone Lock Screen collage (`cw × ch`, black dividers), each with its own size and position.
+/// The same panels as `collagePanels` in WallpaperEdit.swift.
 fn collage_filter(
     (cw, ch): (u32, u32),
     panel_count: usize,
@@ -617,29 +653,32 @@ fn collage_filter(
     edit: &ClipEdit,
 ) -> String {
     let n = panel_count.clamp(2, 3) as u32;
-    // Even cinema divider bar (12px at 1920h) so YUV420p dimensions stay strictly even.
-    let gap = (((f64::from(ch) * 0.00625).round() as u32) / 2 * 2).max(4);
-    let usable_h = ch.saturating_sub(gap * (n - 1));
-    let base_h = (usable_h / n) & !1;
-    let last_h = (usable_h.saturating_sub(base_h * (n - 1))) & !1;
+    let columns = edit.collage_layout == CollageLayout::Columns;
+    // Even sizes everywhere, because YUV420p needs them.
+    let (side, bar) = if columns { (cw, 0.008) } else { (ch, 0.00625) };
+    let gap = (((f64::from(side) * bar).round() as u32) / 2 * 2).max(4);
+    let usable = side.saturating_sub(gap * (n - 1));
+    let base = (usable / n) & !1;
+    let last = usable.saturating_sub(base * (n - 1)) & !1;
 
     let mut parts = Vec::new();
     let mut stack_inputs = String::new();
     for i in 0..n {
-        let ph = if i + 1 == n { last_h } else { base_h };
-        let pad_suffix = if i + 1 < n {
-            format!(",pad={cw}:{}:0:0:black", ph + gap)
-        } else {
-            String::new()
+        let length = if i + 1 == n { last } else { base };
+        let (pw, ph) = if columns { (length, ch) } else { (cw, length) };
+        let divider = match (i + 1 < n, columns) {
+            (false, _) => String::new(),
+            (true, true) => format!(",pad={}:{ph}:0:0:black", pw + gap),
+            (true, false) => format!(",pad={pw}:{}:0:0:black", ph + gap),
         };
-        parts.push(format!(
-            "[{i}:v]format=yuv420p,scale={cw}:{ph}:force_original_aspect_ratio=increase,crop={cw}:{ph},setsar=1{pad_suffix}[p{i}]"
-        ));
+        let framing = edit.collage_panels.get(i as usize).copied().unwrap_or_default();
+        parts.push(format!("[{i}:v]format=yuv420p,{},setsar=1{divider}[p{i}]", panel_filter((pw, ph), framing)));
         stack_inputs.push_str(&format!("[p{i}]"));
     }
+    let stack = if columns { "hstack" } else { "vstack" };
 
-    let timing = if edit.settle > 0.001 {
-        format!(",{},fps=60", settle_filter(duration, cover, edit.settle))
+    let timing = if edit.changes_speed() {
+        format!(",{},fps=60", settle_filter(duration, cover, edit.settle, edit.motion_curve))
     } else if let Some(target_fps) = livephoto_core::lock_screen_fps(source_fps) {
         format!(",fps={}", target_fps.round() as u32)
     } else {
@@ -647,7 +686,7 @@ fn collage_filter(
     };
 
     parts.push(format!(
-        "{stack_inputs}vstack=inputs={n}:shortest=1,scale={cw}:{ch},setsar=1{timing}[out]"
+        "{stack_inputs}{stack}=inputs={n}:shortest=1,scale={cw}:{ch},setsar=1{timing}[out]"
     ));
     parts.join(";")
 }
@@ -1144,7 +1183,7 @@ mod tests {
     }
 
     fn edit(zoom: f64, blurred_background: bool, settle: f64) -> ClipEdit {
-        ClipEdit { zoom, offset_x: 0.1, offset_y: -0.1, blurred_background, settle, collage_videos: Vec::new() }
+        ClipEdit { zoom, offset_x: 0.1, offset_y: -0.1, blurred_background, settle, ..ClipEdit::UNCHANGED }
     }
 
     #[test]
@@ -1158,6 +1197,126 @@ mod tests {
         assert!(f2.contains("scale=884:954:force_original_aspect_ratio=increase,crop=884:954"), "{f2}");
         assert!(f2.contains("[p0][p1]vstack=inputs=2:shortest=1,scale=884:1920"), "{f2}");
         assert!(f2.contains("setpts=") && f2.contains("fps=60"), "{f2}");
+    }
+
+    /// Works out an FFmpeg expression with the few functions that the filters use.
+    fn evaluate(text: &str, t: f64) -> f64 {
+        struct Parser<'a>(&'a [u8], usize, f64);
+        impl Parser<'_> {
+            fn next_is(&mut self, byte: u8) -> bool {
+                let found = self.0.get(self.1) == Some(&byte);
+                self.1 += usize::from(found);
+                found
+            }
+            fn sum(&mut self) -> f64 {
+                let mut value = self.product();
+                loop {
+                    if self.next_is(b'+') { value += self.product() }
+                    else if self.next_is(b'-') { value -= self.product() }
+                    else { return value }
+                }
+            }
+            fn product(&mut self) -> f64 {
+                let mut value = self.single();
+                loop {
+                    if self.next_is(b'*') { value *= self.single() }
+                    else if self.next_is(b'/') { value /= self.single() }
+                    else { return value }
+                }
+            }
+            fn single(&mut self) -> f64 {
+                if self.next_is(b'(') {
+                    let value = self.sum();
+                    assert!(self.next_is(b')'), "missing ) at {}", self.1);
+                    return value;
+                }
+                let start = self.1;
+                while self.0.get(self.1).is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'.') { self.1 += 1 }
+                let word = std::str::from_utf8(&self.0[start..self.1]).unwrap().to_owned();
+                if word == "T" { return self.2 }
+                if let Ok(number) = word.parse() { return number }
+                assert!(self.next_is(b'('), "unknown word {word:?}");
+                let mut given = vec![self.sum()];
+                while self.next_is(b',') { given.push(self.sum()) }
+                assert!(self.next_is(b')'), "missing ) after {word}");
+                match (word.as_str(), given.as_slice()) {
+                    ("sqrt", [a]) => a.sqrt(),
+                    ("max", [a, b]) => a.max(*b),
+                    ("lt", [a, b]) => f64::from(a < b),
+                    ("if", [test, a, b]) => if *test != 0.0 { *a } else { *b },
+                    _ => panic!("unknown function {word}"),
+                }
+            }
+        }
+        let mut parser = Parser(text.as_bytes(), 0, t);
+        let value = parser.sum();
+        assert_eq!(parser.1, text.len(), "not read to the end: {text}");
+        value
+    }
+
+    #[test]
+    fn motion_curves_match_the_shared_ones() {
+        for curve in [MotionCurve::EaseOut, MotionCurve::EaseIn, MotionCurve::EaseInOut] {
+            for (strength, cover) in [(0.05, 1.9), (0.5, 1.9), (0.8, 0.4), (0.8, 0.0)] {
+                let filter = settle_filter(2.5, cover, strength, curve);
+                let expression = filter.strip_prefix("setpts='").unwrap().strip_suffix("/TB'").unwrap();
+                for i in 0..=100 {
+                    let shown_at = f64::from(i) * 0.025;
+                    let source = curve.source_time(strength, 2.5, cover, shown_at);
+                    let found = evaluate(expression, source);
+                    assert!((found - shown_at).abs() < 1e-3, "{curve:?} {strength} {cover}: {found} instead of {shown_at}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn collage_columns_have_even_widths_and_a_divider() {
+        let columns = ClipEdit { collage_layout: CollageLayout::Columns, ..ClipEdit::UNCHANGED };
+        let f3 = collage_filter(ClipEdit::CANVAS, 3, 30.0, 2.4, 1.8, &columns);
+        assert!(f3.contains("[1:v]format=yuv420p,scale=290:1920:force_original_aspect_ratio=increase,crop=290:1920:"), "{f3}");
+        assert!(f3.contains("pad=296:1920:0:0:black"), "{f3}");
+        assert!(f3.contains("crop=292:1920:"), "the last column takes the rest: {f3}");
+        assert!(f3.contains("[p0][p1][p2]hstack=inputs=3:shortest=1,scale=884:1920"), "{f3}");
+        assert!(!f3.contains("vstack"), "{f3}");
+        let f2 = collage_filter(ClipEdit::CANVAS, 2, 30.0, 2.4, 1.8, &columns);
+        assert!(f2.contains("crop=438:1920:") && f2.contains("pad=444:1920:") && f2.contains("crop=440:1920:"), "{f2}");
+    }
+
+    #[test]
+    fn collage_panels_have_the_sizes_shared_by_all_apps() {
+        let spec: Value = serde_json::from_str(include_str!("../../../spec/adjustments.json")).unwrap();
+        for case in spec["collage"].as_array().unwrap() {
+            let edit = ClipEdit {
+                collage_layout: serde_json::from_value(case["layout"].clone()).unwrap(),
+                ..ClipEdit::UNCHANGED
+            };
+            let panels: Vec<[u32; 4]> = serde_json::from_value(case["panels"].clone()).unwrap();
+            let filter = collage_filter(ClipEdit::CANVAS, panels.len(), 30.0, 2.4, 1.8, &edit);
+            for (part, [_, _, width, height]) in filter.split(';').zip(panels) {
+                assert!(part.contains(&format!(",crop={width}:{height}:")), "{case}: {part}");
+            }
+        }
+    }
+
+    #[test]
+    fn each_collage_panel_has_its_own_size_and_position() {
+        let framed = ClipEdit {
+            collage_layout: CollageLayout::Columns,
+            collage_panels: vec![
+                PanelFraming { zoom: 2.0, offset_x: 0.25, offset_y: -0.1 },
+                PanelFraming { zoom: 0.5, ..PanelFraming::default() },
+            ],
+            ..ClipEdit::UNCHANGED
+        };
+        let filter = collage_filter(ClipEdit::CANVAS, 3, 30.0, 2.4, 1.8, &framed);
+        let panels: Vec<&str> = filter.split(';').collect();
+        // Moving the picture right (+) moves the crop left (-), always inside the picture.
+        assert!(panels[0].contains("scale=580:3840:force_original_aspect_ratio=increase,crop=290:1920:"), "{filter}");
+        assert!(panels[0].contains("x='clip((iw-ow)/2-(72.50),0,iw-ow)'"), "{filter}");
+        assert!(panels[0].contains("y='clip((ih-oh)/2-(-192.00),0,ih-oh)'"), "{filter}");
+        assert!(panels[1].contains("scale=146:960:") && panels[1].contains("pad=w='max(iw,290)'"), "{filter}");
+        assert!(panels[2].contains("scale=292:1920:") && panels[2].contains("(iw-ow)/2-(0.00)"), "{filter}");
     }
 
     #[test]

@@ -1,5 +1,5 @@
 use crate::models::{
-    CheckStatus, ClipEdit, FrameChange, MotionAnalysis, SmoothedMotion, VideoMetadata, WallpaperCheckItem,
+    CheckStatus, ClipEdit, FrameChange, MotionAnalysis, MotionCurve, SmoothedMotion, VideoMetadata, WallpaperCheckItem,
     WallpaperReadiness,
 };
 
@@ -380,9 +380,47 @@ fn evaluate_encoded(
     report
 }
 
+impl MotionCurve {
+    /// The share of the way shown after a share of the time. `strength` is `ClipEdit::settle`.
+    pub fn progress(self, strength: f64, x: f64) -> f64 {
+        let x = x.clamp(0.0, 1.0);
+        match self {
+            Self::EaseOut => (1.0 + strength) * x - strength * x * x,
+            Self::EaseIn => (1.0 - strength) * x + strength * x * x,
+            // Two halves that meet at full speed. Unlike a cubic, this can be turned round exactly, which FFmpeg needs.
+            Self::EaseInOut if x < 0.5 => Self::EaseIn.progress(strength, 2.0 * x) / 2.0,
+            Self::EaseInOut => 0.5 + Self::EaseOut.progress(strength, 2.0 * x - 1.0) / 2.0,
+        }
+    }
+
+    /// The curve behind the cover. It starts at the speed the other one ended with, so nothing jerks.
+    pub fn after_cover(self) -> Self {
+        match self {
+            Self::EaseOut => Self::EaseIn,
+            Self::EaseIn => Self::EaseOut,
+            Self::EaseInOut => Self::EaseInOut,
+        }
+    }
+
+    /// The moment of the source shown at a moment of the clip. The cover, the length and the sound stay in place.
+    /// The Swift, FFmpeg and page versions (`SettleCurve`, `settle_filter`, `settleRate`) follow this one.
+    pub fn source_time(self, strength: f64, duration: f64, cover: f64, time: f64) -> f64 {
+        let cover = cover.clamp(0.0, duration);
+        if time < cover {
+            return cover * self.progress(strength, time / cover);
+        }
+        let rest = duration - cover;
+        if rest <= 0.0 {
+            return duration;
+        }
+        cover + rest * self.after_cover().progress(strength, (time - cover) / rest)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::models::{CollageLayout, PanelFraming};
 
     #[test]
     fn ideal_hevc_clip_is_wallpaper_ready() {
@@ -511,11 +549,93 @@ mod tests {
             offset_y: -90.0,
             blurred_background: true,
             settle: 5.0,
+            motion_curve: MotionCurve::EaseIn,
             collage_videos: vec![" ".into(), "a.mov".into(), "b.mov".into(), "c.mov".into()],
+            collage_layout: CollageLayout::Columns,
+            collage_panels: vec![
+                PanelFraming { zoom: f64::NAN, offset_x: f64::INFINITY, offset_y: -9.0 },
+                PanelFraming { zoom: 0.1, offset_x: 0.25, offset_y: 9.0 },
+                PanelFraming { zoom: 90.0, ..PanelFraming::default() },
+                PanelFraming::default(),
+            ],
         }
         .sanitized();
         assert_eq!((edit.zoom, edit.offset_x, edit.offset_y, edit.settle), (1.0, 0.0, -4.0, 0.8));
         assert_eq!(edit.collage_videos, vec!["a.mov".to_string(), "b.mov".to_string()]);
+        assert_eq!(edit.collage_layout, CollageLayout::Columns);
+        let panel = |zoom, offset_x, offset_y| PanelFraming { zoom, offset_x, offset_y };
+        assert_eq!(edit.collage_panels, [panel(1.0, 0.0, -1.0), panel(0.5, 0.25, 1.0), panel(4.0, 0.0, 0.0)]);
+    }
+
+    const CURVES: [MotionCurve; 3] = [MotionCurve::EaseOut, MotionCurve::EaseIn, MotionCurve::EaseInOut];
+
+    #[test]
+    fn motion_curves_keep_their_ends_and_never_go_back() {
+        for curve in CURVES {
+            for strength in [0.0, 0.2, 0.5, 0.8] {
+                assert_eq!(curve.progress(strength, 0.0), 0.0);
+                assert!((curve.progress(strength, 1.0) - 1.0).abs() < 1e-12);
+                let times = |cover: f64| (0..=500).map(move |i| curve.source_time(strength, 2.5, cover, f64::from(i) * 0.005));
+                for cover in [0.0, 0.4, 1.9, 2.5] {
+                    let all: Vec<f64> = times(cover).collect();
+                    assert!(all.windows(2).all(|pair| pair[0] < pair[1]), "{curve:?} {strength} {cover}");
+                    assert!(all[0].abs() < 1e-9 && (all[500] - 2.5).abs() < 1e-9, "{curve:?} {strength} {cover}");
+                    assert!((curve.source_time(strength, 2.5, cover, cover) - cover).abs() < 1e-9, "the cover moved");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn motion_curves_give_the_results_shared_by_all_apps() {
+        let spec: serde_json::Value = serde_json::from_str(include_str!("../../../spec/adjustments.json")).unwrap();
+        let canvas: (u32, u32) = serde_json::from_value(spec["canvas"].clone()).unwrap();
+        assert_eq!(canvas, ClipEdit::CANVAS);
+        for case in spec["curves"].as_array().unwrap() {
+            let curve: MotionCurve = serde_json::from_value(case["curve"].clone()).unwrap();
+            let number = |name: &str| case[name].as_f64().unwrap();
+            let samples: Vec<(f64, f64)> = serde_json::from_value(case["samples"].clone()).unwrap();
+            for (time, wanted) in samples {
+                let found = curve.source_time(number("strength"), number("duration"), number("cover"), time);
+                assert!((found - wanted).abs() < 1e-5, "{case}: {found} at {time}");
+            }
+        }
+    }
+
+    #[test]
+    fn each_motion_curve_is_fast_and_slow_at_the_right_end() {
+        let speed = |curve: MotionCurve, x: f64| (curve.progress(0.5, x + 0.001) - curve.progress(0.5, x)) / 0.001;
+        let close = |a: f64, b: f64| (a - b).abs() < 0.01;
+        assert!(close(speed(MotionCurve::EaseOut, 0.0), 1.5) && close(speed(MotionCurve::EaseOut, 0.999), 0.5));
+        assert!(close(speed(MotionCurve::EaseIn, 0.0), 0.5) && close(speed(MotionCurve::EaseIn, 0.999), 1.5));
+        assert!(close(speed(MotionCurve::EaseInOut, 0.0), 0.5) && close(speed(MotionCurve::EaseInOut, 0.499), 1.5));
+        assert!(close(speed(MotionCurve::EaseInOut, 0.999), 0.5));
+        for curve in CURVES {
+            assert!(close(speed(curve, 0.999), speed(curve.after_cover(), 0.0)), "{curve:?} jerks at the cover");
+        }
+    }
+
+    #[test]
+    fn only_a_real_change_counts_as_edited() {
+        assert!(!ClipEdit::UNCHANGED.is_edited());
+        // Any curve without strength is linear.
+        assert!(!ClipEdit { motion_curve: MotionCurve::EaseIn, ..ClipEdit::UNCHANGED }.is_edited());
+        assert!(!ClipEdit { settle: f64::NAN, ..ClipEdit::UNCHANGED }.is_edited());
+        assert!(ClipEdit { settle: 0.3, motion_curve: MotionCurve::EaseInOut, ..ClipEdit::UNCHANGED }.is_edited());
+        assert!(ClipEdit { zoom: 1.2, ..ClipEdit::UNCHANGED }.is_edited());
+    }
+
+    #[test]
+    fn an_edit_without_the_newer_collage_fields_still_loads() {
+        let old = r#"{"zoom":1,"offset_x":0,"offset_y":0,"blurred_background":true,"settle":0,"collage_videos":["a.mov"]}"#;
+        let edit: ClipEdit = serde_json::from_str(old).unwrap();
+        assert_eq!((edit.collage_layout, edit.collage_panels.len()), (CollageLayout::Rows, 0));
+        assert_eq!(edit.motion_curve, MotionCurve::EaseOut);
+        assert_eq!(serde_json::to_string(&MotionCurve::EaseInOut).unwrap(), r#""ease_in_out""#);
+        let new = old.replace("\"zoom\":1", r#""zoom":1,"collage_layout":"columns","collage_panels":[{"offset_x":0.2}]"#);
+        let edit: ClipEdit = serde_json::from_str(&new).unwrap();
+        assert_eq!(edit.collage_layout, CollageLayout::Columns);
+        assert_eq!(edit.collage_panels, [PanelFraming { offset_x: 0.2, ..PanelFraming::default() }]);
     }
 
     #[test]

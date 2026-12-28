@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use livephoto_core::{evaluate_wallpaper_readiness, CheckStatus, ClipEdit};
+use livephoto_core::{evaluate_wallpaper_readiness, CheckStatus, ClipEdit, CollageLayout, MotionCurve, PanelFraming};
 use macos_bridge::{
     convert_video_to_live_photo, extract_frame_preview, image_thumbnail, probe_video, render_wallpaper_edit,
 };
@@ -229,7 +229,7 @@ fn blackbox_framing_and_settling_give_a_phone_shaped_live_photo() {
     let dir = std::env::temp_dir().join(format!("lp-edit-{}", std::process::id()));
     let has_audio = probe_video(&video_path).expect("probe source").has_audio;
 
-    let framed = |zoom, settle| ClipEdit { zoom, offset_x: 0.1, offset_y: 0.0, blurred_background: true, settle, collage_videos: Vec::new() };
+    let framed = |zoom, settle| ClipEdit { zoom, offset_x: 0.1, offset_y: 0.0, blurred_background: true, settle, ..ClipEdit::UNCHANGED };
     // Framing and resizing keep the 75 source frames; settling is always written at 60 fps.
     for (name, edit, size, frames) in [
         ("framed", framed(0.7, 0.0), ClipEdit::CANVAS, 75),
@@ -287,4 +287,141 @@ fn blackbox_copied_frames_keep_their_exact_times() {
         assert!((time - wanted).abs() < 1e-6, "frame {frame} is at {time}, not {wanted}");
     }
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Brightness of every pixel of a picture, read through an uncompressed copy made by macOS.
+fn brightness(image: &str, copy: &std::path::Path) -> (usize, usize, Vec<f64>) {
+    let made = std::process::Command::new("sips").args(["-s", "format", "bmp", image, "--out"]).arg(copy).output().unwrap();
+    assert!(made.status.success(), "sips: {}", String::from_utf8_lossy(&made.stderr));
+    let bytes = std::fs::read(copy).unwrap();
+    let number = |at: usize| i32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+    let (start, width, height) = (number(10) as usize, number(18) as usize, number(22));
+    let step = usize::from(bytes[28]) / 8;
+    let row = (width * step).div_ceil(4) * 4;
+    let rows = height.unsigned_abs() as usize;
+    let mut pixels = Vec::with_capacity(width * rows);
+    for y in 0..rows {
+        // A positive height means the last row comes first.
+        let stored = if height > 0 { rows - 1 - y } else { y };
+        for x in 0..width {
+            let at = start + stored * row + x * step;
+            pixels.push(bytes[at..at + 3].iter().map(|&value| f64::from(value)).sum::<f64>() / 3.0);
+        }
+    }
+    (width, rows, pixels)
+}
+
+#[test]
+fn blackbox_collage_columns_frame_each_video_by_itself() {
+    let Ok(video) = std::env::var("LP_BLACKBOX_VIDEO") else {
+        eprintln!("Skipping blackbox_collage_columns (LP_BLACKBOX_VIDEO not set)");
+        return;
+    };
+    let dir = std::env::temp_dir().join(format!("lp-columns-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    // The same video three times: as it is, moved right and down, and moved further than it can go.
+    let edit = ClipEdit {
+        collage_videos: vec![video.clone(), video.clone()],
+        collage_layout: CollageLayout::Columns,
+        collage_panels: vec![
+            PanelFraming { zoom: 1.5, ..PanelFraming::default() },
+            PanelFraming { zoom: 1.5, offset_x: 0.2, offset_y: 0.1 },
+            PanelFraming { zoom: 1.0, offset_x: 0.0, offset_y: 1.0 },
+        ],
+        ..ClipEdit::UNCHANGED
+    };
+    let movie = dir.join("columns.mov");
+    // The added videos play from their start, so the main one has to start there too.
+    let edited = render_wallpaper_edit(&video, movie.to_str().unwrap(), 0.0, 2.5, 1.9, &edit, ClipEdit::CANVAS, &[]).unwrap();
+    let made = convert_video_to_live_photo(
+        &edited.video_path, dir.join("out").to_str().unwrap(), 0.0, edited.duration_sec, edited.keyframe_sec, true).unwrap();
+    assert_eq!((made.width, made.height), ClipEdit::CANVAS);
+    assert_eq!(made.frame_count, 75);
+    assert_lock_screen_metadata(&made.video_path, ClipEdit::CANVAS, 75);
+
+    let (width, height, pixels) = brightness(&made.image_path, &dir.join("cover.bmp"));
+    assert_eq!((width, height), (884, 1920));
+    let at = |x: usize, y: usize| pixels[y * width + x];
+    // Columns of 290, 290 and 292 pixels with black bars of 6 between them. Encoding blurs the edges a little.
+    for y in (0..height).step_by(97) {
+        assert!(at(292, y) < 25.0 && at(588, y) < 25.0, "no divider in row {y}: {} {}", at(292, y), at(588, y));
+        for x in [10, 280, 306, 576, 602, 874] {
+            assert!(at(x, y) > 40.0, "empty at {x},{y}: {}", at(x, y));
+        }
+    }
+    // Middle against left: the same picture, 58 pixels further right and 192 further down.
+    let difference = |dx: i64, dy: i64| {
+        let points = (300..1600).step_by(3).flat_map(|y| (80..200).map(move |x| (x, y)));
+        let sum: f64 = points.map(|(x, y): (i64, i64)| (at(x as usize, y as usize) - at((296 + x + dx) as usize, (y + dy) as usize)).abs()).sum();
+        sum / (434.0 * 120.0)
+    };
+    let (right, wrong) = (difference(58, 192), difference(-58, -192).min(difference(0, 0)));
+    assert!(right < wrong * 0.6, "moved the wrong way or not at all: {right} against {wrong}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The picture at a moment of a movie, as its average brightness. The test clip gets brighter with every frame.
+fn brightness_at(movie: &str, time: f64, dir: &std::path::Path) -> f64 {
+    let preview = extract_frame_preview(movie, time, 400).unwrap().data_url;
+    let (mut bytes, mut bits, mut held) = (Vec::new(), 0u32, 0);
+    for letter in preview.split_once(',').unwrap().1.bytes() {
+        let value = match letter {
+            b'A'..=b'Z' => letter - b'A',
+            b'a'..=b'z' => letter - b'a' + 26,
+            b'0'..=b'9' => letter - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => break,
+        };
+        bits = bits << 6 | u32::from(value);
+        held += 6;
+        if held >= 8 {
+            held -= 8;
+            bytes.push((bits >> held) as u8);
+            bits &= (1 << held) - 1;
+        }
+    }
+    let picture = dir.join("frame.jpg");
+    std::fs::write(&picture, bytes).unwrap();
+    let (_, _, pixels) = brightness(picture.to_str().unwrap(), &dir.join("frame.bmp"));
+    pixels.iter().sum::<f64>() / pixels.len() as f64
+}
+
+#[test]
+fn blackbox_motion_curves_show_the_right_moments() {
+    let Ok(video) = std::env::var("LP_BLACKBOX_VIDEO") else {
+        eprintln!("Skipping blackbox_motion_curves (LP_BLACKBOX_VIDEO not set)");
+        return;
+    };
+    let dir = std::env::temp_dir().join(format!("lp-curves-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let render = |name: &str, settle: f64, motion_curve: MotionCurve| {
+        let edit = ClipEdit { settle, motion_curve, ..ClipEdit::UNCHANGED };
+        let movie = dir.join(name);
+        render_wallpaper_edit(&video, movie.to_str().unwrap(), 0.5, 2.5, 2.4, &edit, ClipEdit::CANVAS, &[]).unwrap()
+    };
+    // Brightness as a clock: the linear movie tells which moment a picture shows.
+    let linear = render("linear.mov", 0.0, MotionCurve::EaseOut);
+    let clock: Vec<(f64, f64)> = [0.1, 0.6, 1.2, 1.8, 2.4]
+        .map(|time| (time, brightness_at(&linear.video_path, time, &dir)))
+        .to_vec();
+    let moment = |bright: f64| {
+        let pair = clock.windows(2).find(|pair| bright <= pair[1].1).unwrap_or(&clock[clock.len() - 2..]);
+        pair[0].0 + (bright - pair[0].1) / (pair[1].1 - pair[0].1) * (pair[1].0 - pair[0].0)
+    };
+    for (name, curve) in [("out", MotionCurve::EaseOut), ("in", MotionCurve::EaseIn), ("both", MotionCurve::EaseInOut)] {
+        let made = render(&format!("{name}.mov"), 0.8, curve);
+        let cover = made.keyframe_sec;
+        assert!((cover - 1.9).abs() < 0.04 && (made.duration_sec - 2.5).abs() < 0.01, "{name}: cover at {cover}");
+        for time in [0.45, 0.95, 1.4, cover + 0.004, 2.2] {
+            let wanted = curve.source_time(0.8, 2.5, cover, time);
+            let shown = moment(brightness_at(&made.video_path, time, &dir));
+            assert!((shown - wanted).abs() < 0.07, "{name} at {time}: shows {shown}, not {wanted}");
+        }
+        let photo = convert_video_to_live_photo(
+            &made.video_path, dir.join(name).to_str().unwrap(), 0.0, made.duration_sec, cover, true).unwrap();
+        assert!((photo.fps - 60.0).abs() < 0.5 && (149..=151).contains(&photo.frame_count), "{name}: {}", photo.frame_count);
+        assert_lock_screen_metadata(&photo.video_path, ClipEdit::CANVAS, photo.frame_count as usize);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }

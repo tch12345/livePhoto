@@ -82,6 +82,7 @@ pub async fn pick_android_motion_photo(
 #[tauri::command]
 pub async fn probe_video(
     path: String,
+    collage: Option<bool>,
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<ProbeResponse, CommandError> {
@@ -90,7 +91,10 @@ pub async fn probe_video(
         let metadata = platform::probe_video(&path).map_err(CommandError::from)?;
         // Lets the preview play this one video; the page can read no other file.
         app.asset_protocol_scope().allow_file(&path).map_err(CommandError::internal)?;
-        *open_video.lock().map_err(CommandError::internal)? = Some(PathBuf::from(&path));
+        // A collage video is shown next to the open one and does not replace it.
+        if !collage.unwrap_or(false) {
+            *open_video.lock().map_err(CommandError::internal)? = Some(PathBuf::from(&path));
+        }
         let rec_duration = metadata.duration_sec.clamp(0.5, 2.5);
         let rec_start = 0.0;
         let rec_keyframe = (rec_start + rec_duration * 0.75).min(metadata.duration_sec.max(0.0));
@@ -253,7 +257,7 @@ fn needed_render(request: &ConversionRequest) -> Result<Option<Render>, CommandE
     let repeated = || {
         platform::find_repeated_frames(&request.video_path, request.start_sec, request.duration_sec).unwrap_or_default()
     };
-    if let Some(edit) = &request.edit {
+    if let Some(edit) = request.edit.as_ref().filter(|edit| edit.is_edited()) {
         // The videos in a collage share one set of frame times.
         let left_out = if edit.collage_videos.is_empty() { repeated() } else { Vec::new() };
         return Ok(Some((edit.clone(), ClipEdit::CANVAS, left_out)));
@@ -324,7 +328,7 @@ fn convert_into_staging(
             &request.video_path,
             cover_time,
             &result.asset_id,
-            request.edit.as_ref(),
+            request.edit.as_ref().filter(|edit| edit.is_edited()),
             &result.image_path,
             &result.pvt_path,
         )?;
@@ -1161,6 +1165,7 @@ pub fn delete_history_record(
 #[cfg(all(test, target_os = "macos"))]
 mod tests {
     use super::*;
+    use livephoto_core::{CollageLayout, PanelFraming};
 
     /// Marks a movie as recorded sideways, the way iPhones store vertical videos.
     fn mark_as_rotated(movie: &str, width: u32, height: u32) {
@@ -1337,7 +1342,12 @@ mod tests {
         // Shorter than the clip, so it has to start again once. That jump is only a warning.
         let short = platform::convert_video_to_live_photo(
             &clip, &dir.join("short").to_string_lossy(), 1.0, 1.5, 1.8, false).unwrap().video_path;
-        for (name, settle, extras) in [("two", 0.0, vec![short.clone()]), ("three", 0.5, vec![short, clip.clone()])] {
+        let framed = PanelFraming { zoom: 1.6, offset_x: 0.2, offset_y: -0.1 };
+        for (name, settle, extras, collage_layout, collage_panels) in [
+            ("two", 0.0, vec![short.clone()], CollageLayout::Rows, vec![]),
+            ("three", 0.5, vec![short.clone(), clip.clone()], CollageLayout::Rows, vec![framed]),
+            ("columns", 0.5, vec![short, clip.clone()], CollageLayout::Columns, vec![PanelFraming::default(), framed]),
+        ] {
             let request = ConversionRequest {
                 video_path: clip.clone(),
                 start_sec: 0.5,
@@ -1345,7 +1355,7 @@ mod tests {
                 keyframe_sec: 2.4,
                 lossless_passthrough: true,
                 output_dir: None,
-                edit: Some(ClipEdit { settle, collage_videos: extras, ..ClipEdit::UNCHANGED }),
+                edit: Some(ClipEdit { settle, collage_videos: extras, collage_layout, collage_panels, ..ClipEdit::UNCHANGED }),
             };
             let staging = dir.join(name);
             let made = convert_into_staging(&request, &staging).unwrap();

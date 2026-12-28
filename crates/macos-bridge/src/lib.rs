@@ -62,9 +62,12 @@ extern "C" {
         offset_y: f64,
         blurred_background: bool,
         settle: f64,
+        motion_curve: *const c_char,
         canvas_width: u32,
         canvas_height: u32,
         collage_paths_json: *const c_char,
+        collage_columns: bool,
+        collage_panels_json: *const c_char,
         repeated_frames_json: *const c_char,
     ) -> *mut c_char;
     fn lp_write_high_res_cover(
@@ -252,6 +255,10 @@ pub fn render_wallpaper_edit(
     let edit = edit.sanitized();
     let c_collage = CString::new(serde_json::to_string(&edit.collage_videos)?)
         .map_err(|_| BridgeError::InvalidString)?;
+    let c_curve = CString::new(serde_json::to_string(&edit.motion_curve)?.trim_matches('"'))
+        .map_err(|_| BridgeError::InvalidString)?;
+    let c_panels = CString::new(serde_json::to_string(&edit.collage_panels)?)
+        .map_err(|_| BridgeError::InvalidString)?;
     let c_repeated = CString::new(serde_json::to_string(repeated_frames)?).map_err(|_| BridgeError::InvalidString)?;
     // SAFETY: all C strings remain alive during the synchronous Swift call.
     unsafe {
@@ -266,9 +273,12 @@ pub fn render_wallpaper_edit(
             edit.offset_y,
             edit.blurred_background,
             edit.settle,
+            c_curve.as_ptr(),
             width,
             height,
             c_collage.as_ptr(),
+            edit.collage_layout == livephoto_core::CollageLayout::Columns,
+            c_panels.as_ptr(),
             c_repeated.as_ptr(),
         ))
     }

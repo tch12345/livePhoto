@@ -537,3 +537,67 @@
 .foldable-lockscreen-mode .ls-bottom {
   justify-content: center;
 }
+
+/* Wallpaper preview: the screen wakes from black, and the clock stays above the picture. */
+.wake-shade {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  background: #000000;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 160ms linear;
+}
+
+.wake-shade.dark {
+  opacity: 1;
+  transition: none;
+}
+
+.lockscreen-overlay {
+  z-index: 2;
+}
+
+.preview-loading {
+  z-index: 3;
+}
+
+/* The moving picture fades onto the still main frame. */
+.fading-out {
+  opacity: 0;
+  transition: opacity 220ms ease-out;
+}
+
+.stage-loop-btn {
+  margin-right: auto;
+}
+
+.stage-loop-btn[aria-pressed="true"] {
+  color: var(--accent);
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+}
+
+.curve-presets {
+  flex-shrink: 0;
+  max-width: 100%;
+}
+
+.curve-presets .seg-btn {
+  white-space: nowrap;
+}
+
+.curve-dot {
+  position: absolute;
+  width: 10px;
+  height: 10px;
+  margin: -5px 0 0 -5px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+  pointer-events: none;
+}
+
+.curve-dot[hidden] {
+  display: none;
+}

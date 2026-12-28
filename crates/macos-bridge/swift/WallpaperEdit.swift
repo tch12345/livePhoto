@@ -8,6 +8,13 @@ import UniformTypeIdentifiers
 // Renders the user's framing and settling choices into a phone-shaped movie. The normal Live Photo
 // conversion then runs on that movie without encoding it again.
 
+/// How one video is placed in its part of a collage. `PanelFraming` in crates/livephoto-core.
+struct PanelFraming: Decodable {
+    var zoom = 1.0
+    var offset_x = 0.0
+    var offset_y = 0.0
+}
+
 struct WallpaperEdit {
     /// 1 fills the screen; smaller shows more of the video.
     let zoom: Double
@@ -15,17 +22,53 @@ struct WallpaperEdit {
     let offsetX: Double
     let offsetY: Double
     let blurredBackground: Bool
-    /// 0 keeps the original speed; higher slows down more on the way into the cover frame.
+    /// Strength of the motion curve. 0 keeps the original speed.
     let settle: Double
+    var motionCurve = MotionCurve.easeOut
     let canvas: CGSize
-    /// One or two more videos, stacked below the main one. Framing does not apply to a collage.
+    /// One or two more videos, shown with the main one. The framing above does not apply to a collage.
     var collage: [URL] = []
+    /// Side by side instead of one above the other.
+    var collageColumns = false
+    /// Framing of each collage video, the main one first. A missing entry fills its panel.
+    var collagePanels: [PanelFraming] = []
+    /// Stops the movement at the edge of the picture, so no empty strip appears.
+    var staysInside = false
 }
 
 private struct EditPayload: Codable {
     let video_path: String
     let duration_sec: Double
     let keyframe_sec: Double
+}
+
+/// How the speed changes on the way into the cover frame. `MotionCurve` in crates/livephoto-core.
+enum MotionCurve: String {
+    case easeOut = "ease_out"
+    case easeIn = "ease_in"
+    case easeInOut = "ease_in_out"
+
+    /// The share of the way shown after a share of the time.
+    func progress(_ strength: Double, _ share: Double) -> Double {
+        let x = max(0, min(share, 1))
+        switch self {
+        case .easeOut: return (1 + strength) * x - strength * x * x
+        case .easeIn: return (1 - strength) * x + strength * x * x
+        case .easeInOut:
+            return x < 0.5
+                ? MotionCurve.easeIn.progress(strength, 2 * x) / 2
+                : 0.5 + MotionCurve.easeOut.progress(strength, 2 * x - 1) / 2
+        }
+    }
+
+    /// Starts behind the cover at the speed this one ends with.
+    var afterCover: MotionCurve {
+        switch self {
+        case .easeOut: return .easeIn
+        case .easeIn: return .easeOut
+        case .easeInOut: return .easeInOut
+        }
+    }
 }
 
 /// Maps output time to source time. Both sides of the cover keep their length, so the cover frame, the
@@ -35,17 +78,15 @@ struct SettleCurve {
     let duration: Double
     let cover: Double
     let strength: Double
+    let curve: MotionCurve
 
     func sourceTime(_ time: Double) -> Double {
         if time <= cover {
-            guard cover > 0 else { return 0 }
-            let x = max(0, time / cover)
-            return cover * ((1 - strength) * x + strength * (1 - (1 - x) * (1 - x)))
+            return cover > 0 ? cover * curve.progress(strength, time / cover) : 0
         }
         let rest = duration - cover
         guard rest > 0 else { return duration }
-        let x = min(1, (time - cover) / rest)
-        return cover + rest * ((1 - strength) * x + strength * x * x)
+        return cover + rest * curve.afterCover.progress(strength, (time - cover) / rest)
     }
 }
 
@@ -100,11 +141,15 @@ private final class FrameComposer {
                 .transformed(by: CGAffineTransform(translationX: canvas.midX + dx, y: canvas.midY - dy))
         }
 
-        let front = placed(
-            scale: fill * edit.zoom,
-            dx: edit.offsetX * canvas.width,
-            dy: edit.offsetY * canvas.height
-        )
+        let scale = fill * edit.zoom
+        var (dx, dy) = (edit.offsetX * canvas.width, edit.offsetY * canvas.height)
+        if edit.staysInside {
+            let roomX = abs(source.width * scale - canvas.width) / 2
+            let roomY = abs(source.height * scale - canvas.height) / 2
+            dx = min(max(dx, -roomX), roomX)
+            dy = min(max(dy, -roomY), roomY)
+        }
+        let front = placed(scale: scale, dx: dx, dy: dy)
         if front.extent.insetBy(dx: -0.5, dy: -0.5).contains(canvas) {
             return front.clampedToExtent().cropped(to: canvas)
         }
@@ -274,8 +319,18 @@ private final class LoopingSource {
     func cancel() { source.cancel() }
 }
 
-/// Where the videos go, from top to bottom. The same sizes as `collage_filter` in crates/windows-bridge.
-private func collagePanels(count: Int, canvas: CGSize) -> [CGRect] {
+/// Where the videos go, from top to bottom or left to right. The same sizes as `collage_filter` in crates/windows-bridge.
+private func collagePanels(count: Int, canvas: CGSize, columns: Bool) -> [CGRect] {
+    if columns {
+        let width = Int(canvas.width)
+        let gap = max(4, Int((canvas.width * 0.008).rounded()) / 2 * 2)
+        let usable = width - gap * (count - 1)
+        let panel = usable / count / 2 * 2
+        let last = (usable - panel * (count - 1)) / 2 * 2
+        return (0..<count).map { index in
+            CGRect(x: index * (panel + gap), y: 0, width: index == count - 1 ? last : panel, height: Int(canvas.height))
+        }
+    }
     let height = Int(canvas.height)
     let gap = max(4, Int((canvas.height * 0.00625).rounded()) / 2 * 2)
     let usable = height - gap * (count - 1)
@@ -330,7 +385,7 @@ private func renderEditedMovie(
     let encodeFps = targetFps ?? sourceFps
     // Filling up a slow video by repeating frames would stutter, so frames in between are mixed.
     let blending = encodeFps > sourceFps + 0.5 || settling
-    let curve = SettleCurve(duration: length, cover: cover, strength: edit.settle)
+    let curve = SettleCurve(duration: length, cover: cover, strength: edit.settle, curve: edit.motionCurve)
     var outputTimes = shownTimes
     var coverIndex = kept.firstIndex(of: cover) ?? 0
     if let rate = targetFps {
@@ -392,11 +447,15 @@ private func renderEditedMovie(
     let extras = try edit.collage.map { try LoopingSource(url: $0) }
     let screen = CGRect(origin: .zero, size: edit.canvas)
     let composer = FrameComposer(edit: edit)
-    let panels = extras.isEmpty ? [] : collagePanels(count: extras.count + 1, canvas: edit.canvas)
-    // Each video fills its own panel.
-    let panelComposers = panels.map {
-        FrameComposer(edit: WallpaperEdit(
-            zoom: 1, offsetX: 0, offsetY: 0, blurredBackground: false, settle: 0, canvas: $0.size
+    let panels = extras.isEmpty ? [] : collagePanels(
+        count: extras.count + 1, canvas: edit.canvas, columns: edit.collageColumns
+    )
+    // Each video has its own size and position in its own panel.
+    let panelComposers = panels.enumerated().map { index, panel in
+        let framing = edit.collagePanels.indices.contains(index) ? edit.collagePanels[index] : PanelFraming()
+        return FrameComposer(edit: WallpaperEdit(
+            zoom: framing.zoom, offsetX: framing.offset_x, offsetY: framing.offset_y,
+            blurredBackground: false, settle: 0, canvas: panel.size, staysInside: true
         ))
     }
 
@@ -491,13 +550,19 @@ public func lp_render_wallpaper_edit(
     _ offsetY: Double,
     _ blurredBackground: Bool,
     _ settle: Double,
+    _ motionCurve: UnsafePointer<CChar>?,
     _ canvasWidth: UInt32,
     _ canvasHeight: UInt32,
     _ collagePathsJSON: UnsafePointer<CChar>?,
+    _ collageColumns: Bool,
+    _ collagePanelsJSON: UnsafePointer<CChar>?,
     _ repeatedFramesJSON: UnsafePointer<CChar>?
 ) -> UnsafeMutablePointer<CChar> {
-    guard let videoPathPtr, let outputPathPtr, let collagePathsJSON, let repeatedFramesJSON,
+    guard let videoPathPtr, let outputPathPtr,
+          let motionCurve, let curve = MotionCurve(rawValue: String(cString: motionCurve)),
+          let collagePathsJSON, let collagePanelsJSON, let repeatedFramesJSON,
           let collage = try? JSONDecoder().decode([String].self, from: Data(String(cString: collagePathsJSON).utf8)),
+          let collagePanels = try? JSONDecoder().decode([PanelFraming].self, from: Data(String(cString: collagePanelsJSON).utf8)),
           let repeatedFrames = try? JSONDecoder().decode([Double].self, from: Data(String(cString: repeatedFramesJSON).utf8)) else {
         return jsonError("internal", "Invalid argument")
     }
@@ -518,8 +583,11 @@ public func lp_render_wallpaper_edit(
                 offsetY: offsetY,
                 blurredBackground: blurredBackground,
                 settle: settle,
+                motionCurve: curve,
                 canvas: CGSize(width: Int(canvasWidth), height: Int(canvasHeight)),
-                collage: collage.map { URL(fileURLWithPath: $0) }
+                collage: collage.map { URL(fileURLWithPath: $0) },
+                collageColumns: collageColumns,
+                collagePanels: collagePanels
             ),
             repeatedFrames: repeatedFrames,
             outputURL: URL(fileURLWithPath: String(cString: outputPathPtr))
