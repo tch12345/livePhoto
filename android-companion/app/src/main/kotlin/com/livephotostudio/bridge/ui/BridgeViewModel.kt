@@ -367,7 +367,7 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
         val state = _uiState.value
         if (state.isCreating) return
         // Size and frame rate can only change when the video is encoded.
-        if (state.studioKeepOriginal && needsEncoding(video, ClipEdit(), keepOriginal = false, hasRepeats = false)) {
+        if (state.studioKeepOriginal && needsEncoding(video, ClipEdit(), keepOriginal = false, hasRepeats = false, startMs = 0L)) {
             onEvent(BridgeUiEvent.StudioKeepOriginalChanged(false))
         }
         val fixed = fixedTrimWindow(writtenVideo(video, _uiState.value.activeEdit, _uiState.value.studioKeepOriginal), plan)

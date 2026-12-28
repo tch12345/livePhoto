@@ -283,7 +283,7 @@ object VideoMotionPhotoCreator {
                 }
             }
             val written = writtenVideo(videoInfo, edit, keepOriginal)
-            val isEncoded = needsEncoding(videoInfo, edit, keepOriginal, repeated.isNotEmpty())
+            val isEncoded = needsEncoding(videoInfo, edit, keepOriginal, repeated.isNotEmpty(), plan.startMs)
             onStart(isEncoded)
             val rendered = if (isEncoded) {
                 EditRenderer.render(
@@ -314,6 +314,9 @@ object VideoMotionPhotoCreator {
                     outputFile = tempMp4,
                 )
             }
+
+            // A copy can begin before the chosen start; report the length it really has.
+            val writtenMs = plan.endMs - actualStartUs / 1000L
 
             onStepProgress(0.60f)
             val mp4Bytes = tempMp4.readBytes()
@@ -373,7 +376,7 @@ object VideoMotionPhotoCreator {
                 localCopyPath = localCopy.absolutePath,
                 width = written.displayWidth,
                 height = written.displayHeight,
-                durationMs = plan.clipDurationMs,
+                durationMs = writtenMs,
                 fileSizeBytes = saved.sizeBytes,
                 source = RecentItemSource.STUDIO_CREATED,
                 hasSamsungSeft = true,
@@ -391,7 +394,7 @@ object VideoMotionPhotoCreator {
                 relativePath = saved.relativePath,
                 fileSizeBytes = saved.sizeBytes,
                 videoPayloadBytes = verifiedInfo.videoSize,
-                durationMs = plan.clipDurationMs,
+                durationMs = writtenMs,
                 width = written.displayWidth,
                 height = written.displayHeight,
                 keyframeOffsetMs = exactKeyframeOffsetUs / 1000L,

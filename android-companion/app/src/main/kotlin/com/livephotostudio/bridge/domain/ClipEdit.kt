@@ -287,10 +287,13 @@ fun writtenVideo(video: StudioVideoInfo, edit: ClipEdit, keepOriginal: Boolean):
     )
 }
 
+/** A clip that starts later is encoded: a copy begins at the key frame before it, which can be seconds earlier. */
+private const val LATEST_COPIED_START_MS = 50L
+
 /** Whether a clip has to be encoded. Any other clip is copied as it is. */
-fun needsEncoding(video: StudioVideoInfo, edit: ClipEdit, keepOriginal: Boolean, hasRepeats: Boolean): Boolean =
+fun needsEncoding(video: StudioVideoInfo, edit: ClipEdit, keepOriginal: Boolean, hasRepeats: Boolean, startMs: Long): Boolean =
     !keepOriginal && (
-        edit.isEdited || hasRepeats || LockScreen.adjustedFps(video.fps) != null ||
+        startMs > LATEST_COPIED_START_MS || edit.isEdited || hasRepeats || LockScreen.adjustedFps(video.fps) != null ||
             LockScreen.smallerSize(video.displayWidth, video.displayHeight) != null
         )
 

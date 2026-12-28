@@ -81,7 +81,7 @@ data class BridgeUiState(
     val willEncode: Boolean
         get() {
             val hasRepeats = !activeEdit.isCollage && studioMotion?.repeated?.isNotEmpty() == true
-            return studioVideo?.let { needsEncoding(it, activeEdit, studioKeepOriginal, hasRepeats) } ?: false
+            return studioVideo?.let { needsEncoding(it, activeEdit, studioKeepOriginal, hasRepeats, studioPlan?.startMs ?: 0L) } ?: false
         }
 
     /** A small video moves on the Lock Screen only when its motion is smoothed. */

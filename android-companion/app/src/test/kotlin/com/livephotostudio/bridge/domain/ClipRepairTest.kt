@@ -106,14 +106,17 @@ class ClipRepairTest {
     @Test
     fun onlyClipsThatNeedItAreEncoded() {
         val fine = video(1080, 1920, 30.0)
-        assertFalse(needsEncoding(fine, ClipEdit(), keepOriginal = false, hasRepeats = false))
-        assertTrue(needsEncoding(fine, ClipEdit(), keepOriginal = false, hasRepeats = true))
-        assertTrue(needsEncoding(video(2160, 3840, 30.0), ClipEdit(), keepOriginal = false, hasRepeats = false))
-        assertTrue(needsEncoding(video(1080, 1920, 120.0), ClipEdit(), keepOriginal = false, hasRepeats = false))
+        assertFalse(needsEncoding(fine, ClipEdit(), keepOriginal = false, hasRepeats = false, startMs = 0))
+        assertTrue(needsEncoding(fine, ClipEdit(), keepOriginal = false, hasRepeats = true, startMs = 0))
+        assertTrue(needsEncoding(video(2160, 3840, 30.0), ClipEdit(), keepOriginal = false, hasRepeats = false, startMs = 0))
+        assertTrue(needsEncoding(video(1080, 1920, 120.0), ClipEdit(), keepOriginal = false, hasRepeats = false, startMs = 0))
+        // A copy would begin at an earlier key frame, so the clip would be longer than chosen.
+        assertTrue(needsEncoding(fine, ClipEdit(), keepOriginal = false, hasRepeats = false, startMs = 1_500))
+        assertFalse(needsEncoding(fine, ClipEdit(), keepOriginal = true, hasRepeats = false, startMs = 1_500))
         // A file that does not say its frame rate is not changed because of it.
-        assertFalse(needsEncoding(video(1080, 1920, 0.0), ClipEdit(), keepOriginal = false, hasRepeats = false))
+        assertFalse(needsEncoding(video(1080, 1920, 0.0), ClipEdit(), keepOriginal = false, hasRepeats = false, startMs = 0))
         val large = video(2160, 3840, 120.0)
-        assertFalse(needsEncoding(large, ClipEdit(strength = 0.5), keepOriginal = true, hasRepeats = true))
+        assertFalse(needsEncoding(large, ClipEdit(strength = 0.5), keepOriginal = true, hasRepeats = true, startMs = 0))
         assertEquals(large, writtenVideo(large, ClipEdit(strength = 0.5), keepOriginal = true))
     }
 
