@@ -29,6 +29,7 @@ native Mac feel in English and Simplified Chinese.
 | `packaging/`                                | `build-dmg.sh`, `build-windows.ps1`, `build-ios-ipa.sh`, `build-android-apk.sh`, `generate-icon.swift`, `Info.plist`, `*.lproj` permission text |
 | `spec/wallpaper-rules.json` | The Lock Screen limits and example clips. Rust, iPhone, Android and `ui/mock.js` are tested against it. Android does not read the frame rate yet |
 | `spec/adjustments.json` | Exact results of framing, collage and motion curves. Rust, iPhone and Android are tested against it |
+| `spec/clip-repair.json` | Expected results for repeated frames, received Android videos and small videos. Rust and iPhone are tested against it |
 | `tests/i18n.test.mjs`, `tests/qr.test.mjs`  | Language, text, error code, and QR SVG tests |
 | `.github/`                                  | CI, DMG build, test clip generator                                                                                              |
 
@@ -56,7 +57,9 @@ Each video has its own zoom and position (`PanelFraming`), as a share of its pan
   low fps to 30 fps and >60 fps to 60 fps), unless the user turns on "Keep original video". `needed_render` in `commands.rs` decides.
 - Repeated frames (54 or 24 pictures a second stored as 60) are left out and the real ones spaced evenly around the cover, which
   stays in place. `analyze_motion` finds them, `FrameSchedule` in `WallpaperEdit.swift` spaces them. "Keep original video" turns it off.
-  Leaving out repeats is Mac only: Windows and the iPhone app still copy the repeats, and a collage keeps them.
+  The Mac, Windows (`Repair` in `crates/windows-bridge`) and iPhone apps (`FrameMotion.swift`, `MotionMeter.swift`) do this; Android does not yet. A collage keeps its repeats.
+- A curve without framing keeps the video's own shape (`motion_size`); only framing or a collage makes a clip phone-shaped (`ClipEdit::is_framed`).
+  Videos below 960 pixels start with a curve and are enlarged with one. A received Android photo is cut and slowed the same way (`received_clip`).
 - `offset` is a share of the phone screen, positive is right and down. `zoom` 1 fills the screen.
 - `motion_curve` is the shape (fast start, fast end, smooth S), `settle` its strength; 0 is linear. The maths is in `MotionCurve` in `wallpaper.rs`.
   `SettleCurve` (Swift), `settle_filter` (FFmpeg) and `curveProgress`/`curveSpeed` (`app.js`) copy it: change all four together.
