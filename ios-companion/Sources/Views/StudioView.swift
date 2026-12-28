@@ -40,12 +40,12 @@ struct StudioView: View {
 
                     Menu {
                         Button {
-                            viewModel.isPickingFromPhotos = true
+                            viewModel.pickMainVideo(fromPhotos: true)
                         } label: {
                             Label(L10n.tr("studio.menu.photos"), systemImage: "photo.on.rectangle")
                         }
                         Button {
-                            viewModel.isPickingFromFiles = true
+                            viewModel.pickMainVideo(fromPhotos: false)
                         } label: {
                             Label(L10n.tr("studio.menu.files"), systemImage: "folder")
                         }
@@ -62,7 +62,7 @@ struct StudioView: View {
                     viewModel.isPickingFromPhotos = false
                     switch result {
                     case .success(let payload):
-                        Task { await viewModel.loadPickedVideo(from: payload.url, displayTitle: payload.title) }
+                        Task { await viewModel.usePickedVideo(from: payload.url, displayTitle: payload.title) }
                     case .failure(let error):
                         viewModel.handlePickFailure(error.localizedDescription)
                     }
@@ -78,7 +78,7 @@ struct StudioView: View {
                     viewModel.isPickingFromFiles = false
                     switch result {
                     case .success(let payload):
-                        Task { await viewModel.loadPickedVideo(from: payload.url, displayTitle: payload.title) }
+                        Task { await viewModel.usePickedVideo(from: payload.url, displayTitle: payload.title) }
                     case .failure(let error):
                         viewModel.handlePickFailure(error.localizedDescription)
                     }
@@ -88,6 +88,8 @@ struct StudioView: View {
                 }
             )
         }
+        .onChange(of: viewModel.previewMode) { _ in viewModel.player.stop() }
+        .onDisappear { viewModel.player.stop() }
         .fullScreenCover(isPresented: $isShowingFullscreen) {
             if let meta = viewModel.metadata {
                 fullscreenInspectSheet(meta: meta)
@@ -130,7 +132,7 @@ struct StudioView: View {
                 } else {
                     VStack(spacing: 12) {
                         Button {
-                            viewModel.isPickingFromPhotos = true
+                            viewModel.pickMainVideo(fromPhotos: true)
                         } label: {
                             Label(L10n.tr("studio.empty.choosePhotos"), systemImage: "video.badge.plus")
                                 .font(.headline)
@@ -141,7 +143,7 @@ struct StudioView: View {
                         .tint(.blue)
 
                         Button {
-                            viewModel.isPickingFromFiles = true
+                            viewModel.pickMainVideo(fromPhotos: false)
                         } label: {
                             Label(L10n.tr("studio.empty.chooseFiles"), systemImage: "folder.badge.plus")
                                 .font(.subheadline.weight(.semibold))
@@ -224,7 +226,7 @@ struct StudioView: View {
                     ScrollView {
                         VStack(spacing: 12) {
                             stageViewportCard(meta: meta, maxStageHeight: previewMaxHeight)
-                            timelineTrimmerCard(meta: meta)
+                            toolsCard(meta: meta)
                         }
                         .padding(.vertical, 16)
                         .padding(.leading, 20)
@@ -244,7 +246,7 @@ struct StudioView: View {
                 scrollsToResult {
                     VStack(spacing: 12) {
                         stageViewportCard(meta: meta, maxStageHeight: previewMaxHeight)
-                        timelineTrimmerCard(meta: meta)
+                        toolsCard(meta: meta)
                         inspector
                     }
                     .frame(maxWidth: 680)
@@ -310,8 +312,13 @@ struct StudioView: View {
                     RoundedRectangle(cornerRadius: viewModel.previewMode == .lockScreen ? 30 : 14, style: .continuous)
                         .fill(Color.black)
 
-                    if let image = viewModel.previewImage {
-                        previewPicture(image)
+                    if viewModel.previewImage != nil {
+                        StudioStage(
+                            viewModel: viewModel,
+                            player: viewModel.player,
+                            isAdjustable: viewModel.tool == .framing && !viewModel.losslessPassthrough,
+                            onHold: { isHoldingTimeline = $0 }
+                        )
                     } else {
                         VStack(spacing: 8) {
                             ProgressView()
@@ -342,7 +349,7 @@ struct StudioView: View {
                     }
                 }
                 .aspectRatio(
-                    viewModel.previewMode == .lockScreen ? (9.0 / 19.5) : min(max(meta.aspectRatio, 0.56), 1.85),
+                    viewModel.previewMode == .lockScreen ? (ClipEdit.canvas.width / ClipEdit.canvas.height) : min(max(meta.aspectRatio, 0.56), 1.85),
                     contentMode: .fit
                 )
                 .frame(maxHeight: maxStageHeight)
@@ -368,24 +375,15 @@ struct StudioView: View {
                     : L10n.tr("studio.preview.a11yOriginal", formatTime(viewModel.keyframeSec))
             )
 
-            Text(videoLine(meta))
-                .font(.caption.monospacedDigit())
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, alignment: .center)
+            HStack(spacing: 4) {
+                PreviewButtons(viewModel: viewModel, player: viewModel.player)
+                Text(videoLine(meta))
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+            }
         }
         .quietCard()
-    }
-
-    /// Drawn as an overlay: a picture that fills its frame is larger than the frame, and as an
-    /// ordinary child it would make the whole page wider than the screen.
-    private func previewPicture(_ image: UIImage) -> some View {
-        Color.clear
-            .overlay {
-                Image(uiImage: image)
-                    .resizable()
-                    .aspectRatio(contentMode: viewModel.previewMode == .lockScreen ? .fill : .fit)
-            }
-            .clipped()
     }
 
     private var lockScreenClockOverlay: some View {
@@ -481,8 +479,8 @@ struct StudioView: View {
                     RoundedRectangle(cornerRadius: viewModel.previewMode == .lockScreen ? 36 : 16, style: .continuous)
                         .fill(Color.black)
 
-                    if let image = viewModel.previewImage {
-                        previewPicture(image)
+                    if viewModel.previewImage != nil {
+                        StudioStage(viewModel: viewModel, player: viewModel.player)
                     } else {
                         ProgressView().tint(.white)
                     }
@@ -492,7 +490,7 @@ struct StudioView: View {
                     }
                 }
                 .aspectRatio(
-                    viewModel.previewMode == .lockScreen ? (9.0 / 19.5) : min(max(meta.aspectRatio, 0.56), 1.85),
+                    viewModel.previewMode == .lockScreen ? (ClipEdit.canvas.width / ClipEdit.canvas.height) : min(max(meta.aspectRatio, 0.56), 1.85),
                     contentMode: .fit
                 )
                 .clipShape(RoundedRectangle(cornerRadius: viewModel.previewMode == .lockScreen ? 36 : 16, style: .continuous))
@@ -527,14 +525,52 @@ struct StudioView: View {
 
     // MARK: - Timeline Trimmer Card
 
-    private func timelineTrimmerCard(meta: StudioVideoMetadata) -> some View {
+    private func toolsCard(meta: StudioVideoMetadata) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 0) {
-                Text(L10n.tr("studio.timeline.title"))
-                    .font(.headline)
-                HelpTip("xypad.help")
+                Picker(L10n.tr("studio.tool.title"), selection: $viewModel.tool) {
+                    Text(L10n.tr("studio.timeline.title")).tag(StudioTool.timeline)
+                    Text(L10n.tr("studio.tool.framing")).tag(StudioTool.framing)
+                    Text(L10n.tr("studio.tool.motion")).tag(StudioTool.motion)
+                }
+                .pickerStyle(.segmented)
+                switch viewModel.tool {
+                case .timeline: HelpTip("xypad.help")
+                case .framing: HelpTip("studio.tool.framingHelp")
+                case .motion: HelpTip("studio.tool.motionHelp")
+                }
             }
 
+            switch viewModel.tool {
+            case .timeline:
+                timelineTools(meta: meta)
+            case .framing:
+                adjustments { StudioFramingView(viewModel: viewModel, onHold: { isHoldingTimeline = $0 }) }
+            case .motion:
+                adjustments {
+                    StudioMotionView(viewModel: viewModel, player: viewModel.player, onHold: { isHoldingTimeline = $0 })
+                }
+            }
+        }
+        .quietCard()
+    }
+
+    /// "Keep original video" copies the video as it is, so nothing here applies to it.
+    private func adjustments<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if viewModel.losslessPassthrough {
+                Text(L10n.tr("studio.tool.keepsOriginal"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            content()
+                .disabled(viewModel.losslessPassthrough || viewModel.isCreating)
+                .opacity(viewModel.losslessPassthrough ? 0.45 : 1)
+        }
+    }
+
+    private func timelineTools(meta: StudioVideoMetadata) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
             // 1. Start and end, right below the picture so the live frame stays in sight
             ClipTrimmer(
                 trim: ClipTrim(
@@ -589,7 +625,6 @@ struct StudioView: View {
                 onHold: holdTimeline
             )
         }
-        .quietCard()
     }
 
     private func holdTimeline(_ isHeld: Bool) {
@@ -613,5 +648,31 @@ struct StudioView: View {
         let formatter = DateFormatter()
         formatter.setLocalizedDateFormatFromTemplate("MMMMdEEEE")
         return formatter.string(from: Date())
+    }
+}
+
+/// Play and loop, below the stage.
+private struct PreviewButtons: View {
+    @ObservedObject var viewModel: StudioViewModel
+    @ObservedObject var player: StudioPlayer
+
+    var body: some View {
+        HStack(spacing: 0) {
+            Button { viewModel.togglePlayback() } label: {
+                Image(systemName: player.isPlaying ? "stop.fill" : "play.fill")
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel(L10n.tr(player.isPlaying ? "preview.stop" : "preview.play"))
+            Button { viewModel.toggleLoop() } label: {
+                Image(systemName: "repeat")
+                    .foregroundStyle(player.loops ? Color.accentColor : Color.secondary)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel(L10n.tr("preview.loop"))
+            .accessibilityAddTraits(player.loops ? .isSelected : [])
+        }
+        .disabled(viewModel.isCreating)
     }
 }

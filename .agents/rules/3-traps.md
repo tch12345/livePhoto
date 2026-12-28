@@ -60,8 +60,10 @@ The complete analyzer is only in iOS, but a small development app on a connected
 - It plays about 13 frames before the main frame (0.41 s at 30 fps).
 - With the limits above, 12 of 12 clips passed: 1080×1920, 1920×1080, 2208×1242, and 884×1920 framed with settling.
 - Shaky movement fails `settlingEffectFRCGatingFailure` ("deformation"). A shaky 360×480 clip passed at 0 of 10 cover positions as it was, 2 of 10
-  enlarged to 720×960, 2 of 12 slowed only, and 20 of 20 enlarged and slowed (settling 0.4 and 0.8). The iPhone app does both with "Smooth motion"
-  (`SmoothMotion.swift`), on by itself below 960 pixels. In its own final output one of 7 positions still failed. Small size alone is not the cause: a calm clip passed at 360×480.
+  enlarged to 720×960, 2 of 12 slowed only, and 20 of 20 enlarged and slowed (settling 0.4 and 0.8). The iPhone app does both for videos
+  below 960 pixels (`SmoothMotion.swift`). In its own final output one of 7 positions still failed. Small size alone is not the cause: a calm clip passed at 360×480.
+- Curves, 28 December 2026, made by the iPhone app from two real videos: all 16 clips with a curve at 50% passed (Fast Start, Fast End, Smooth S,
+  whole video on a blurred background, collage). Without a curve, the small shaky video failed, alone and in a collage.
 - It also judges the motion itself. One of seven 884×1920 clips failed for that, and our audit cannot see it.
 
 ## Proven on a real iPhone
@@ -71,6 +73,7 @@ The complete analyzer is only in iOS, but a small development app on a connected
 Update this list when the user confirms something.
 - Clips changed with Fit and Motion as a wallpaper on a real iPhone.
 - Large clips made smaller by the app (1440×2560 to 1080×1920), and 3:4 or landscape clips longer than 1920, set as a wallpaper on a real iPhone.
+- Dragging and pinching the picture in the iPhone app.
 - AirDrop to an iPhone, and import into Photos.
 - HDR video: passthrough keeps it, but the re-encoding path reads 8-bit frames and has not been checked.
 - The Windows app: its metadata passes the Mac analyzer, but its FFmpeg steps and the app itself have not been run.

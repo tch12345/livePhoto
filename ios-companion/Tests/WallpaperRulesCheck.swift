@@ -22,6 +22,21 @@ private struct Spec: Decodable {
     let cases: [Case]
 }
 
+private struct Adjustments: Decodable {
+    struct Curve: Decodable { let curve: String; let strength, duration, cover: Double; let samples: [[Double]] }
+    struct Collage: Decodable { let layout: String; let count: Int; let panels: [[CGFloat]] }
+    struct Placed: Decodable {
+        let source, panel, drawn: [CGFloat]
+        let zoom: Double
+        let offset: [Double]
+        let stays_inside: Bool
+    }
+    let canvas: [CGFloat]
+    let curves: [Curve]
+    let collage: [Collage]
+    let framing: [Placed]
+}
+
 @main
 private enum WallpaperRulesCheck {
     static func main() throws {
@@ -65,6 +80,32 @@ private enum WallpaperRulesCheck {
         expect(zip(times, times.dropFirst()).allSatisfy { $0 < $1 }, true, "smooth motion, never backwards")
         expect(SmoothMotion.enlargedSize(width: 360, height: 480), PixelSize(width: 720, height: 960), "small video, enlarged")
         expect(SmoothMotion.enlargedSize(width: 1080, height: 1920), nil, "large video, not enlarged")
+
+        // Framing, collage and motion: the same results as the other apps
+        let shared = try JSONDecoder().decode(Adjustments.self, from: Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[2])))
+        func sides(_ rect: CGRect) -> [CGFloat] { [rect.minX, rect.minY, rect.width, rect.height] }
+        expect([ClipEdit.canvas.width, ClipEdit.canvas.height], shared.canvas, "canvas")
+        for item in shared.curves {
+            let curve = SettleCurve(duration: item.duration, cover: item.cover, strength: item.strength, curve: MotionCurve(rawValue: item.curve)!)
+            for sample in item.samples {
+                expect(abs(curve.sourceTime(sample[0]) - sample[1]) < 1e-5, true, "\(item.curve) \(item.strength) at \(sample[0])")
+                expect(abs(curve.outputTime(of: sample[1]) - sample[0]) < 1e-3, true, "\(item.curve) \(item.strength), back from \(sample[1])")
+            }
+        }
+        for item in shared.collage {
+            expect(ClipEdit.panelRects(count: item.count, columns: item.layout == "columns").map(sides), item.panels, "\(item.layout) \(item.count)")
+        }
+        for item in shared.framing {
+            let framing = Framing(zoom: item.zoom, offsetX: item.offset[0], offsetY: item.offset[1])
+            let drawn = framing.drawnRect(
+                source: CGSize(width: item.source[0], height: item.source[1]),
+                panel: CGSize(width: item.panel[0], height: item.panel[1]), staysInside: item.stays_inside
+            )
+            expect(zip(sides(drawn), item.drawn).allSatisfy { abs($0 - $1) < 0.01 }, true, "framing \(item.source) zoom \(item.zoom): \(drawn)")
+        }
+        let wide = CGSize(width: 1920, height: 1080)
+        expect(Framing(zoom: 9, offsetX: 9, offsetY: 9).limited(source: wide, panel: ClipEdit.canvas, inCollage: false).zoom, 3, "largest zoom")
+        expect(Framing(zoom: 0.4).limited(source: wide, panel: ClipEdit.canvas, inCollage: true).zoom, 1, "a collage panel stays full")
 
         // Trimmer
         let trim = ClipTrim(total: 60, minLength: 0.5, maxLength: 6, fps: 30)

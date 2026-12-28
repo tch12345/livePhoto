@@ -16,7 +16,7 @@
 |---|---|---|---|
 | **macOS** | `LivePhoto Studio`（`LivePhoto-Studio-arm64.dmg`） | Rust + Tauri v2 + 原生 Swift / AVFoundation / PhotoKit | 0 丢帧无损透传、4K/24MP 封面、锁屏壁纸检测与一键适配、PhotoKit / AirDrop / Wi-Fi 双向扫码、iOS ↔ Android 互转 |
 | **Windows** | `LivePhoto Studio`（`-setup.exe` / `.msi`） | Rust + Tauri v2 + **内置 FFmpeg 9.1**（开箱即用） | 完整工作台（同 macOS）、局域网双向扫码直传、ADB USB 直推安卓相册、iCloud for Windows 同步、iOS ↔ Android 互转 |
-| **iPhone & iPad** | `LivePhoto Studio`（`LivePhoto-Receiver-ios.ipa`） | 原生 SwiftUI + AVFoundation + ImageIO + Network + PhotoKit（25 个 Clean/MVVM 模块） | **零电脑独立工作台**（相册/文件选视频 → 锁屏预览 → 一键锁屏适配 → 直存相册）+ **iPhone ↔ Android 零电脑双向直传** + **iPadOS 侧边栏/分屏/4 方向适配** + 最近记录 |
+| **iPhone & iPad** | `LivePhoto Studio`（`LivePhoto-Receiver-ios.ipa`） | 原生 SwiftUI + AVFoundation + ImageIO + Network + PhotoKit（35 个 Clean/MVVM 模块） | **零电脑独立工作台**（相册/文件选视频 → 锁屏预览 → 一键锁屏适配 → 直存相册）+ **iPhone ↔ Android 零电脑双向直传** + **iPadOS 侧边栏/分屏/4 方向适配** + 最近记录 |
 | **Android 手机 & 平板** | `LivePhoto Studio`（`LivePhoto-Bridge-android.apk`） | 原生 Kotlin + Jetpack Compose (Material 3) + CameraX + ZXing + MediaExtractor/MediaMuxer（**零 Google Play 依赖**） | **零电脑独立工作台**（零重编码裁切视频 → 三星 SEFT + Google XMP 动态照片直存相册）+ 系统相册「分享」入口 + 双向扫码/开热点共享 + **平板/折叠屏 `NavigationRail` 双栏适配** + 最近记录 |
 
 ---
@@ -71,7 +71,7 @@ livePhoto/
 │   └── device-sync/                        # macOS / Windows USB iPhone 实时检测与多通道导入
 ├── src-tauri/                              # Tauri v2 桌面壳层（命令、局域网收发 HTTP 服务、ADB 推送、最小安全权限）
 ├── ui/                                     # 零构建依赖的桌面前端（HTML / CSS / ES2022 / 本地 SVG QR / i18n）
-├── ios-companion/                          # iPhone & iPad 独立原生 App（25 个 Swift 模块，Clean/MVVM）
+├── ios-companion/                          # iPhone & iPad 独立原生 App（35 个 Swift 模块，Clean/MVVM）
 │   ├── Info.plist                          # iOS/iPadOS 16+ 权限、4 方向与分屏声明
 │   └── Sources/
 │       ├── App/                            # SwiftUI 入口与 URL Scheme 路由

@@ -18,23 +18,3 @@ enum SmoothMotion {
         return PixelSize(width: even(width), height: even(height))
     }
 }
-
-/// Maps output time to source time. The cover, the length and the sound stay in place.
-/// The same curve as `SettleCurve` in `crates/macos-bridge/swift/WallpaperEdit.swift`.
-struct SettleCurve {
-    let duration: Double
-    let cover: Double
-    let strength: Double
-
-    func sourceTime(_ time: Double) -> Double {
-        if time <= cover {
-            guard cover > 0 else { return 0 }
-            let x = max(0, time / cover)
-            return cover * ((1 - strength) * x + strength * (1 - (1 - x) * (1 - x)))
-        }
-        let rest = duration - cover
-        guard rest > 0 else { return duration }
-        let x = min(1, (time - cover) / rest)
-        return cover + rest * ((1 - strength) * x + strength * x * x)
-    }
-}

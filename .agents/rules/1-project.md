@@ -24,11 +24,11 @@ native Mac feel in English and Simplified Chinese.
 | `crates/macos-bridge/`                      | Rust wrapper around `swift/LivePhotoBridge.swift` (AVFoundation, ImageIO, PhotoKit, AirDrop). `build.rs` compiles the Swift |
 | `crates/windows-bridge/`                    | Windows FFmpeg conversion, high-res cover still, Apple MakerNote EXIF, and QuickTime Lock Screen metadata injection |
 | `crates/device-sync/`                       | Finds iPhones over USB (macOS `system_profiler` + Windows PnP); passes import and AirDrop to the bridge |
-| `ios-companion/`                            | Standalone iPhone & iPad native SwiftUI app (25 Clean/MVVM modules under `Sources/`): on-device Video → Lock Screen Live Photo Studio + iPhone ↔ Android/PC transfers + iPadOS Split View |
+| `ios-companion/`                            | Standalone iPhone & iPad native SwiftUI app (35 Clean/MVVM modules under `Sources/`): on-device Video → Lock Screen Live Photo Studio + iPhone ↔ Android/PC transfers + iPadOS Split View |
 | `android-companion/`                        | Standalone Android Phone & Tablet native Kotlin + Jetpack Compose app (Gradle Kotlin DSL): on-device lossless MediaExtractor/MediaMuxer Video → Samsung SEFT/XMP Motion Photo Studio + CameraX/ZXing QR transfers + tablet NavigationRail |
 | `packaging/`                                | `build-dmg.sh`, `build-windows.ps1`, `build-ios-ipa.sh`, `build-android-apk.sh`, `generate-icon.swift`, `Info.plist`, `*.lproj` permission text |
 | `spec/wallpaper-rules.json` | The Lock Screen limits and example clips. Rust, iPhone, Android and `ui/mock.js` are tested against it. Android does not read the frame rate yet |
-| `spec/adjustments.json` | Exact results of framing, collage and motion curves. Rust is tested against it |
+| `spec/adjustments.json` | Exact results of framing, collage and motion curves. Rust and iPhone are tested against it |
 | `tests/i18n.test.mjs`, `tests/qr.test.mjs`  | Language, text, error code, and QR SVG tests |
 | `.github/`                                  | CI, DMG build, test clip generator                                                                                              |
 
@@ -56,7 +56,6 @@ Each video has its own zoom and position (`PanelFraming`), as a share of its pan
   low fps to 30 fps and >60 fps to 60 fps), unless the user turns on "Keep original video". `needed_render` in `commands.rs` decides.
 - Repeated frames (54 or 24 pictures a second stored as 60) are left out and the real ones spaced evenly around the cover, which
   stays in place. `analyze_motion` finds them, `FrameSchedule` in `WallpaperEdit.swift` spaces them. "Keep original video" turns it off.
-  The iPhone app has one switch for settling, "Smooth motion" (`SmoothMotion.swift`), which also enlarges small videos.
   Leaving out repeats is Mac only: Windows and the iPhone app still copy the repeats, and a collage keeps them.
 - `offset` is a share of the phone screen, positive is right and down. `zoom` 1 fills the screen.
 - `motion_curve` is the shape (fast start, fast end, smooth S), `settle` its strength; 0 is linear. The maths is in `MotionCurve` in `wallpaper.rs`.
@@ -66,6 +65,14 @@ Each video has its own zoom and position (`PanelFraming`), as a share of its pan
 - `playPreview` is the only player on the stage. In the phone views it wakes from black, plays up to the main frame and fades onto it.
   `state.playId` changes at every start and stop, so an older playback ends by itself. Check it after every `await`.
 - iOS adds its own settling animation, and apps cannot control it. Never claim otherwise.
+
+### The same on every device
+The desktop and iPhone apps have the same framing, collage and motion choices. `spec/adjustments.json` holds exact results
+(curves, panel sizes, placement); Rust and iPhone are tested against it. Change a rule there first, then in every app.
+- **iPhone and iPad:** `ClipEdit.swift` has the maths, `VideoStudioEngine.swift` renders, `StudioStage.swift` draws the preview and takes the
+  touches, `StudioPlayer.swift` plays it. A curve without framing keeps the video's own shape. Videos below 960 pixels start with a curve
+  and are enlarged with one (`SmoothMotion.swift`).
+- "Keep original video" on the iPhone switches all adjustments off.
 
 ## Contracts between layers
 

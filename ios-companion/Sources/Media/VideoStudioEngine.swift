@@ -28,10 +28,29 @@ struct StudioCreationResult: Equatable, Sendable {
     let height: Int
     let fps: Double
     let frameCount: Int
-    /// The motion slows into the cover.
+    /// A motion curve changes the speed.
     let smoothMotion: Bool
     /// Measured: the cover marks a real frame of the finished movie.
     let coverOnFrame: Bool
+    let wallpaperReady: Bool
+    let wallpaperScore: Int
+}
+
+/// The two finished files of a Live Photo, measured after writing.
+struct PairedLivePhoto: Sendable {
+    let assetId: String
+    let photoURL: URL
+    let videoURL: URL
+    let previewJPEGData: Data?
+    let mode: String
+    let durationSec: Double
+    let width: Int
+    let height: Int
+    let fps: Double
+    let frameCount: Int
+    let smoothMotion: Bool
+    let coverOnFrame: Bool
+    /// Never true for a kept photo: iOS compares it with the movie, and the app cannot.
     let wallpaperReady: Bool
     let wallpaperScore: Int
 }
@@ -47,7 +66,8 @@ protocol VideoStudioProcessing: Sendable {
         durationSec: Double,
         keyframeSec: Double,
         losslessPassthrough: Bool,
-        smoothMotion: Bool,
+        edit: ClipEdit,
+        collageVideos: [URL],
         autoAdjustSize: PixelSize?,
         targetFPS: Double?,
         destinationDir: URL,
@@ -172,19 +192,103 @@ struct VideoStudioEngine: VideoStudioProcessing {
         durationSec: Double,
         keyframeSec: Double,
         losslessPassthrough: Bool,
-        smoothMotion: Bool,
+        edit: ClipEdit,
+        collageVideos: [URL],
         autoAdjustSize: PixelSize?,
         targetFPS: Double?,
         destinationDir: URL,
         onProgress: @escaping @Sendable (Double, String) -> Void
     ) async throws -> StudioCreationResult {
-        let meta = try await probeVideo(url: url)
-
         let stagingDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("lp-studio-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: stagingDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: stagingDir) }
 
+        let made = try await makePair(
+            from: url,
+            startSec: startSec,
+            durationSec: durationSec,
+            keyframeSec: keyframeSec,
+            losslessPassthrough: losslessPassthrough,
+            edit: edit,
+            collageVideos: collageVideos,
+            autoAdjustSize: autoAdjustSize,
+            targetFPS: targetFPS,
+            stagingDir: stagingDir,
+            onProgress: onProgress
+        )
+
+        // Step 4: Save natively into Photos via PHAssetCreationRequest
+        onProgress(0.88, L10n.tr("studio.create.savingPhotos"))
+        let auth = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
+        guard auth == .authorized || auth == .limited else {
+            throw CompanionError.photoLibrary(L10n.tr("error.photosAddDenied"))
+        }
+
+        try await PHPhotoLibrary.shared().performChanges {
+            let request = PHAssetCreationRequest.forAsset()
+            request.addResource(with: .photo, fileURL: made.photoURL, options: nil)
+            request.addResource(with: .pairedVideo, fileURL: made.videoURL, options: nil)
+        }
+
+        // Step 5: Persist finished pair to RecentMedia for instant Send-to-Android QR sharing
+        onProgress(0.96, L10n.tr("studio.create.caching"))
+        try FileManager.default.createDirectory(at: destinationDir, withIntermediateDirectories: true)
+        let prefix = "studio-\(UUID().uuidString.lowercased())"
+        let coverExt = made.photoURL.pathExtension.isEmpty ? "heic" : made.photoURL.pathExtension
+        let finalPhotoURL = destinationDir.appendingPathComponent("\(prefix).\(coverExt)")
+        let finalMovURL = destinationDir.appendingPathComponent("\(prefix).mov")
+        try FileManager.default.moveItem(at: made.photoURL, to: finalPhotoURL)
+        try FileManager.default.moveItem(at: made.videoURL, to: finalMovURL)
+
+        var finalThumbURL: URL?
+        if let previewJPEGData = made.previewJPEGData {
+            let thumbURL = destinationDir.appendingPathComponent("\(prefix)-thumb.jpg")
+            if (try? previewJPEGData.write(to: thumbURL, options: .atomic)) != nil {
+                finalThumbURL = thumbURL
+            }
+        }
+
+        onProgress(1.0, L10n.tr("studio.create.done"))
+
+        let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        return StudioCreationResult(
+            assetId: made.assetId,
+            title: cleanTitle.isEmpty ? url.deletingPathExtension().lastPathComponent : cleanTitle,
+            photoURL: finalPhotoURL,
+            videoURL: finalMovURL,
+            thumbnailURL: finalThumbURL,
+            previewJPEGData: made.previewJPEGData,
+            mode: made.mode,
+            durationSec: made.durationSec,
+            width: made.width,
+            height: made.height,
+            fps: made.fps,
+            frameCount: made.frameCount,
+            smoothMotion: made.smoothMotion,
+            coverOnFrame: made.coverOnFrame,
+            wallpaperReady: made.wallpaperReady,
+            wallpaperScore: made.wallpaperScore
+        )
+    }
+
+    /// Writes the HEIC and the paired MOV into `stagingDir` and reopens the movie to check it. Nothing is saved to Photos.
+    /// `photo` replaces the cover frame with a finished JPEG, for a photo that must stay as it is.
+    func makePair(
+        from url: URL,
+        startSec: Double,
+        durationSec: Double,
+        keyframeSec: Double,
+        losslessPassthrough: Bool,
+        edit: ClipEdit,
+        collageVideos: [URL] = [],
+        photo: Data? = nil,
+        autoAdjustSize: PixelSize?,
+        targetFPS: Double?,
+        stagingDir: URL,
+        onProgress: @escaping @Sendable (Double, String) -> Void = { _, _ in }
+    ) async throws -> PairedLivePhoto {
+        let meta = try await probeVideo(url: url)
         let assetId = UUID().uuidString.uppercased()
         let asset = AVURLAsset(url: url)
         let videoTracks = try await asset.loadTracks(withMediaType: .video)
@@ -220,15 +324,25 @@ struct VideoStudioEngine: VideoStudioProcessing {
         // previous IDR keyframe, which can leave the visible clip with zero keyframes and cause iOS
         // Lock Screen FRC to reject motion. Re-encode cleanly for non-zero starts unless the user
         // explicitly locked lossless passthrough.
-        let effectiveResize = losslessPassthrough ? nil : autoAdjustSize
+        let edit = losslessPassthrough ? ClipEdit() : edit
+        let framed = edit.isFramed
+        let effectiveResize = losslessPassthrough ? nil : (framed ? PixelSize(width: Int(ClipEdit.canvas.width), height: Int(ClipEdit.canvas.height)) : autoAdjustSize)
         let effectiveTargetFPS = losslessPassthrough ? nil : targetFPS
-        let settling = smoothMotion && !losslessPassthrough
+        let settling = edit.changesSpeed
         let needsCleanStartKeyframe = !losslessPassthrough && clampedStart > 0.05
         let usePassthrough = meta.isPassthroughCompatible
             && effectiveResize == nil
             && effectiveTargetFPS == nil
             && !needsCleanStartKeyframe
             && !settling
+
+        var collage: [CollageVideo] = []
+        if edit.isCollage {
+            for url in collageVideos { collage.append(try await CollageVideo(url: url)) }
+            guard collage.count == edit.panels.count - 1 else {
+                throw CompanionError.invalidMedia(L10n.tr("error.videoNotFound"))
+            }
+        }
 
         let stagedMovURL = stagingDir.appendingPathComponent("paired.mov")
         let timeRange = CMTimeRange(
@@ -280,7 +394,8 @@ struct VideoStudioEngine: VideoStudioProcessing {
                             keyframeOffsetSec: keyframeOffsetSec,
                             outputSize: outSize,
                             targetFPS: settling ? SmoothMotion.frameRate : effectiveTargetFPS,
-                            settle: settling ? SmoothMotion.strength : 0,
+                            edit: edit,
+                            collage: collage,
                             assetId: assetId,
                             outputURL: stagedMovURL
                         )
@@ -296,7 +411,9 @@ struct VideoStudioEngine: VideoStudioProcessing {
         // the colours of a wide-gamut source looks brighter or darker than the movie, and the iPhone refuses it.
         onProgress(0.70, L10n.tr("studio.create.extractingCover"))
         let stagedCoverURL: URL
-        if let encodedCover {
+        if let photo {
+            stagedCoverURL = try ImageEncoder.writeStillWithAssetId(jpegData: photo, assetId: assetId, outputDir: stagingDir)
+        } else if let encodedCover {
             stagedCoverURL = try ImageEncoder.writeStill(encodedCover, assetId: assetId, outputDir: stagingDir)
         } else {
             stagedCoverURL = try await ImageEncoder.writeVideoFrameStillWithAssetId(
@@ -312,41 +429,10 @@ struct VideoStudioEngine: VideoStudioProcessing {
         onProgress(0.76, L10n.tr("studio.create.verifying"))
         let verified = try await Self.verifyPairedMovie(at: stagedMovURL, assetId: assetId)
 
-        // Step 4: Save natively into Photos via PHAssetCreationRequest
-        onProgress(0.88, L10n.tr("studio.create.savingPhotos"))
-        let auth = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
-        guard auth == .authorized || auth == .limited else {
-            throw CompanionError.photoLibrary(L10n.tr("error.photosAddDenied"))
-        }
-
-        try await PHPhotoLibrary.shared().performChanges {
-            let request = PHAssetCreationRequest.forAsset()
-            request.addResource(with: .photo, fileURL: stagedCoverURL, options: nil)
-            request.addResource(with: .pairedVideo, fileURL: stagedMovURL, options: nil)
-        }
-
-        // Step 5: Persist finished pair to RecentMedia for instant Send-to-Android QR sharing
-        onProgress(0.96, L10n.tr("studio.create.caching"))
-        try FileManager.default.createDirectory(at: destinationDir, withIntermediateDirectories: true)
-        let prefix = "studio-\(UUID().uuidString.lowercased())"
-        let coverExt = stagedCoverURL.pathExtension.isEmpty ? "heic" : stagedCoverURL.pathExtension
-        let finalPhotoURL = destinationDir.appendingPathComponent("\(prefix).\(coverExt)")
-        let finalMovURL = destinationDir.appendingPathComponent("\(prefix).mov")
-        try FileManager.default.moveItem(at: stagedCoverURL, to: finalPhotoURL)
-        try FileManager.default.moveItem(at: stagedMovURL, to: finalMovURL)
-
-        var finalThumbURL: URL?
-        if let previewJPEGData {
-            let thumbURL = destinationDir.appendingPathComponent("\(prefix)-thumb.jpg")
-            if (try? previewJPEGData.write(to: thumbURL, options: .atomic)) != nil {
-                finalThumbURL = thumbURL
-            }
-        }
-
         // Compute honest readiness from measured output
         let measuredMeta = StudioVideoMetadata(
-            url: finalMovURL,
-            fileName: finalMovURL.lastPathComponent,
+            url: stagedMovURL,
+            fileName: stagedMovURL.lastPathComponent,
             fileSizeBytes: 0,
             durationSec: verified.durationSec,
             width: verified.width,
@@ -364,16 +450,10 @@ struct VideoStudioEngine: VideoStudioProcessing {
             durationSec: verified.durationSec,
             keyframeSec: min(keyframeOffsetSec, verified.durationSec)
         )
-
-        onProgress(1.0, L10n.tr("studio.create.done"))
-
-        let cleanTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        return StudioCreationResult(
+        return PairedLivePhoto(
             assetId: assetId,
-            title: cleanTitle.isEmpty ? meta.displayTitle : cleanTitle,
-            photoURL: finalPhotoURL,
-            videoURL: finalMovURL,
-            thumbnailURL: finalThumbURL,
+            photoURL: stagedCoverURL,
+            videoURL: stagedMovURL,
             previewJPEGData: previewJPEGData,
             mode: modeString,
             durationSec: verified.durationSec,
@@ -383,7 +463,7 @@ struct VideoStudioEngine: VideoStudioProcessing {
             frameCount: verified.frameCount,
             smoothMotion: settling,
             coverOnFrame: verified.coverOnFrame,
-            wallpaperReady: report.ready && verified.coverOnFrame
+            wallpaperReady: report.ready && verified.coverOnFrame && photo == nil
                 && (settling || SmoothMotion.enlargedSize(width: verified.width, height: verified.height) == nil),
             wallpaperScore: report.score
         )
@@ -655,11 +735,6 @@ struct VideoStudioEngine: VideoStudioProcessing {
 
     // MARK: - Single-Pass HEVC Re-encode Path (Size / FPS Auto-Fit)
 
-    private struct DecodedFrame {
-        let timeSec: Double
-        let image: CIImage
-    }
-
     private static let rec709ColorSpace: CGColorSpace = {
         let tags: [CFString: Any] = [
             kCVImageBufferColorPrimariesKey: kCVImageBufferColorPrimaries_ITU_R_709_2,
@@ -670,7 +745,7 @@ struct VideoStudioEngine: VideoStudioProcessing {
             ?? CGColorSpace(name: CGColorSpace.itur_709)!
     }()
 
-    private static func bufferColorSpace(_ buffer: CVPixelBuffer) -> CGColorSpace {
+    fileprivate static func bufferColorSpace(_ buffer: CVPixelBuffer) -> CGColorSpace {
         guard CVBufferHasAttachment(buffer, kCVImageBufferTransferFunctionKey),
               let tags = CVBufferCopyAttachments(buffer, .shouldPropagate),
               let space = CVImageBufferCreateColorSpaceFromAttachments(tags)?.takeRetainedValue() else {
@@ -697,7 +772,8 @@ struct VideoStudioEngine: VideoStudioProcessing {
         keyframeOffsetSec: Double,
         outputSize: PixelSize,
         targetFPS: Double?,
-        settle: Double,
+        edit: ClipEdit,
+        collage: [CollageVideo],
         assetId: String,
         outputURL: URL
     ) throws -> CGImage {
@@ -724,8 +800,8 @@ struct VideoStudioEngine: VideoStudioProcessing {
         let wantedCover = max(0.0, min(keyframeOffsetSec, clipLength))
         let coverOffset = sourceOffsets.last(where: { $0 <= wantedCover + 0.001 }) ?? firstOffset
 
-        let settling = settle > 0.001
-        let curve = SettleCurve(duration: clipLength, cover: coverOffset, strength: settle)
+        let settling = edit.changesSpeed
+        let curve = SettleCurve(duration: clipLength, cover: coverOffset, strength: edit.settle, curve: edit.curve)
 
         let outputOffsets: [Double]
         if let rate = targetFPS {
@@ -753,18 +829,6 @@ struct VideoStudioEngine: VideoStudioProcessing {
             let end = movieTime(max(relSec + 1.0 / 600, endSec))
             return end > start ? CMTimeRange(start: start, end: end) : nil
         }
-
-        let reader = try AVAssetReader(asset: asset)
-        reader.timeRange = timeRange
-        let pixelFormat = isHDR ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange : kCVPixelFormatType_32BGRA
-        let videoReaderOutput = AVAssetReaderTrackOutput(
-            track: videoTrack,
-            outputSettings: [kCVPixelBufferPixelFormatTypeKey as String: Int(pixelFormat)]
-        )
-        guard reader.canAdd(videoReaderOutput) else {
-            throw CompanionError.exportFailed("Could not configure video decoder")
-        }
-        reader.add(videoReaderOutput)
 
         let writer = try AVAssetWriter(outputURL: outputURL, fileType: .mov)
         writer.metadata = [LockScreenMetadata.makeContentIdentifierItem(assetId: assetId)]
@@ -841,8 +905,11 @@ struct VideoStudioEngine: VideoStudioProcessing {
         }
         writer.add(metaInput)
 
-        guard reader.startReading() else {
-            throw reader.error ?? CompanionError.exportFailed("Could not start decoding source video")
+        let source = try FrameSource(asset: asset, track: videoTrack, transform: preferredTransform, isHDR: isHDR, range: timeRange)
+        let extras = try collage.map(LoopingSource.init)
+        defer {
+            source.cancel()
+            extras.forEach { $0.cancel() }
         }
         guard writer.startWriting() else {
             throw writer.error ?? CompanionError.exportFailed("Could not start writing HEVC MOV")
@@ -877,34 +944,9 @@ struct VideoStudioEngine: VideoStudioProcessing {
         }
         metaInput.markAsFinished()
 
-        let orientation: CGImagePropertyOrientation
-        switch ((rotationDegrees(from: preferredTransform) % 360) + 360) % 360 {
-        case 90: orientation = .right
-        case 180: orientation = .down
-        case 270: orientation = .left
-        default: orientation = .up
-        }
-
         let ciContext = CIContext(options: [.cacheIntermediates: false])
         let canvasRect = CGRect(origin: .zero, size: outputSize.cgSize)
-
-        var lastReadPTS = timeRange.start
-        func readNextFrame() -> DecodedFrame? {
-            while let sample = videoReaderOutput.copyNextSampleBuffer() {
-                guard let pixelBuffer = CMSampleBufferGetImageBuffer(sample) else { continue }
-                let pts = CMSampleBufferGetOutputPresentationTimeStamp(sample)
-                if pts.isNumeric {
-                    lastReadPTS = max(lastReadPTS, pts)
-                }
-                let relSec = max(0.0, CMTimeSubtract(pts, timeRange.start).seconds)
-                let options: [CIImageOption: Any] = isHDR
-                    ? [.toneMapHDRtoSDR: true]
-                    : [.colorSpace: bufferColorSpace(pixelBuffer)]
-                let ciImage = CIImage(cvPixelBuffer: pixelBuffer, options: options).oriented(orientation)
-                return DecodedFrame(timeSec: relSec, image: ciImage)
-            }
-            return nil
-        }
+        let framed = edit.isFramed
 
         func scaledToCanvas(_ image: CIImage) -> CIImage {
             let extent = image.extent
@@ -917,12 +959,53 @@ struct VideoStudioEngine: VideoStudioProcessing {
                 .cropped(to: canvasRect)
         }
 
-        guard var currentFrame = readNextFrame() else {
-            reader.cancelReading()
-            writer.cancelWriting()
-            throw reader.error ?? CompanionError.exportFailed("Could not decode first frame")
+        /// Core Image counts y upwards, the framing counts it downwards.
+        func placed(_ image: CIImage, _ framing: Framing, in panel: CGRect, staysInside: Bool) -> CIImage {
+            let extent = image.extent
+            let spot = framing.drawnRect(source: extent.size, panel: panel.size, staysInside: staysInside)
+            return image
+                .transformed(by: CGAffineTransform(translationX: -extent.minX, y: -extent.minY))
+                .transformed(
+                    by: CGAffineTransform(scaleX: spot.width / extent.width, y: spot.height / extent.height),
+                    highQualityDownsample: true
+                )
+                .transformed(by: CGAffineTransform(
+                    translationX: panel.minX + spot.minX, y: canvasRect.height - panel.minY - spot.maxY
+                ))
         }
-        var upcomingFrame = readNextFrame()
+
+        func upright(_ panel: CGRect) -> CGRect {
+            CGRect(x: panel.minX, y: canvasRect.height - panel.maxY, width: panel.width, height: panel.height)
+        }
+
+        let panels = edit.panelRects
+
+        /// The finished picture on the canvas: one framed video, or the panels of a collage.
+        func composed(_ images: [CIImage]) -> CIImage {
+            guard framed else { return scaledToCanvas(images[0]) }
+            var picture = CIImage(color: .black).cropped(to: canvasRect)
+            if images.count > 1 {
+                for (index, image) in images.enumerated() {
+                    let area = upright(panels[index])
+                    picture = placed(image, edit.panels[index], in: panels[index], staysInside: true)
+                        .clampedToExtent().cropped(to: area)
+                        .composited(over: picture)
+                }
+                return picture.cropped(to: canvasRect)
+            }
+            let front = placed(images[0], edit.panels[0], in: panels[0], staysInside: false)
+            if front.extent.insetBy(dx: -0.5, dy: -0.5).contains(canvasRect) {
+                return front.clampedToExtent().cropped(to: canvasRect)
+            }
+            if edit.blurredBackground {
+                picture = placed(images[0], Framing(), in: panels[0], staysInside: false)
+                    .clampedToExtent()
+                    .applyingGaussianBlur(sigma: canvasRect.width * 0.05)
+                    .applyingFilter("CIExposureAdjust", parameters: [kCIInputEVKey: -0.6])
+                    .cropped(to: canvasRect)
+            }
+            return front.composited(over: picture).cropped(to: canvasRect)
+        }
 
         let coverIdx = outputOffsets.lastIndex(where: { $0 <= coverOffset + 0.0005 }) ?? 0
         var coverImage: CGImage?
@@ -937,27 +1020,17 @@ struct VideoStudioEngine: VideoStudioProcessing {
                 try autoreleasepool {
                     let targetSec = outputOffsets[nextVideoIdx]
                     let sourceSec = settling ? curve.sourceTime(targetSec) : targetSec
-                    while let next = upcomingFrame, next.timeSec <= sourceSec + 0.001 {
-                        currentFrame = next
-                        upcomingFrame = readNextFrame()
-                    }
+                    // Slow parts mix neighbouring frames; repeating one would stutter. The cover stays one real frame.
+                    let blended = settling && nextVideoIdx != coverIdx
+                    let images = try [source.picture(at: sourceSec, blended: blended)]
+                        + extras.map { try $0.picture(at: sourceSec, blended: blended) }
+                    let picture = composed(images)
                     if nextVideoIdx == coverIdx {
-                        let full = currentFrame.image
+                        // An unframed cover keeps the full size of the video.
+                        let full = framed ? picture : images[0]
                         coverImage = ciContext.createCGImage(
                             full, from: full.extent, format: .RGBA8, colorSpace: rec709ColorSpace
                         )
-                    }
-                    var picture = scaledToCanvas(currentFrame.image)
-                    // Slow parts mix neighbouring frames; repeating one would stutter. The cover stays one real frame.
-                    if settling, let next = upcomingFrame, next.timeSec > currentFrame.timeSec {
-                        let mix = min(1, (sourceSec - currentFrame.timeSec) / (next.timeSec - currentFrame.timeSec))
-                        if mix > 0.02 {
-                            let blend = CIFilter.dissolveTransition()
-                            blend.inputImage = picture
-                            blend.targetImage = scaledToCanvas(next.image)
-                            blend.time = Float(mix)
-                            picture = blend.outputImage?.cropped(to: canvasRect) ?? picture
-                        }
                     }
 
                     var outBuffer: CVPixelBuffer?
@@ -1018,7 +1091,6 @@ struct VideoStudioEngine: VideoStudioProcessing {
             }
 
             if writer.status == .failed {
-                reader.cancelReading()
                 audioPipe?.reader.cancelReading()
                 throw writer.error ?? CompanionError.exportFailed("Writer failed during HEVC encode")
             }
@@ -1028,11 +1100,11 @@ struct VideoStudioEngine: VideoStudioProcessing {
             }
         }
 
-        // Drain any remaining decoded frames to ensure reader reaches `.completed` without error
-        while videoReaderOutput.copyNextSampleBuffer() != nil {}
-        if reader.status == .failed {
+        do {
+            try source.finish()
+        } catch {
             writer.cancelWriting()
-            throw reader.error ?? CompanionError.exportFailed("Source video reader failed")
+            throw error
         }
 
         let finishSem = DispatchSemaphore(value: 0)
@@ -1221,9 +1293,148 @@ struct VideoStudioEngine: VideoStudioProcessing {
         }
     }
 
-    private static func rotationDegrees(from transform: CGAffineTransform) -> Int {
+    fileprivate static func rotationDegrees(from transform: CGAffineTransform) -> Int {
         let angle = atan2(transform.b, transform.a)
         let degrees = Int(round(angle * 180.0 / .pi))
         return ((degrees % 360) + 360) % 360
     }
+}
+
+// MARK: - Decoding for the Encoded Path
+
+private struct DecodedFrame {
+    let timeSec: Double
+    let image: CIImage
+}
+
+/// Decodes one video in order and hands out the picture on screen at a moment. Moments must not go back.
+private final class FrameSource {
+    private let reader: AVAssetReader
+    private let output: AVAssetReaderTrackOutput
+    private let start: CMTime
+    private let isHDR: Bool
+    private let orientation: CGImagePropertyOrientation
+    private var current: DecodedFrame?
+    private var upcoming: DecodedFrame?
+
+    init(asset: AVURLAsset, track: AVAssetTrack, transform: CGAffineTransform, isHDR: Bool, range: CMTimeRange) throws {
+        start = range.start
+        self.isHDR = isHDR
+        switch VideoStudioEngine.rotationDegrees(from: transform) {
+        case 90: orientation = .right
+        case 180: orientation = .down
+        case 270: orientation = .left
+        default: orientation = .up
+        }
+        reader = try AVAssetReader(asset: asset)
+        reader.timeRange = range
+        let pixelFormat = isHDR ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange : kCVPixelFormatType_32BGRA
+        output = AVAssetReaderTrackOutput(
+            track: track,
+            outputSettings: [kCVPixelBufferPixelFormatTypeKey as String: Int(pixelFormat)]
+        )
+        guard reader.canAdd(output) else { throw failure }
+        reader.add(output)
+        guard reader.startReading() else { throw failure }
+        current = read()
+        upcoming = read()
+        guard current != nil else { throw failure }
+    }
+
+    private var failure: Error {
+        reader.error ?? CompanionError.exportFailed("Source video could not be read completely")
+    }
+
+    private func read() -> DecodedFrame? {
+        while let sample = output.copyNextSampleBuffer() {
+            guard let buffer = CMSampleBufferGetImageBuffer(sample) else { continue }
+            let time = CMTimeSubtract(CMSampleBufferGetOutputPresentationTimeStamp(sample), start).seconds
+            let options: [CIImageOption: Any] = isHDR
+                ? [.toneMapHDRtoSDR: true]
+                : [.colorSpace: VideoStudioEngine.bufferColorSpace(buffer)]
+            return DecodedFrame(
+                timeSec: max(0, time),
+                image: CIImage(cvPixelBuffer: buffer, options: options).oriented(orientation)
+            )
+        }
+        return nil
+    }
+
+    /// `blended` mixes the two frames around the moment.
+    func picture(at time: Double, blended: Bool) throws -> CIImage {
+        while let next = upcoming, next.timeSec <= time + 0.001 {
+            current = next
+            upcoming = read()
+        }
+        guard reader.status != .failed, let current else { throw failure }
+        guard blended, let next = upcoming, next.timeSec > current.timeSec else { return current.image }
+        let mix = max(0, min(1, (time - current.timeSec) / (next.timeSec - current.timeSec)))
+        guard mix > 0.02 else { return current.image }
+        let blend = CIFilter.dissolveTransition()
+        blend.inputImage = current.image
+        blend.targetImage = next.image
+        blend.time = Float(mix)
+        return blend.outputImage?.cropped(to: current.image.extent) ?? current.image
+    }
+
+    /// Reads to the end. nil means "finished" or "failed" while reading; only the status tells them apart.
+    func finish() throws {
+        while upcoming != nil { upcoming = read() }
+        guard reader.status == .completed else { throw failure }
+    }
+
+    func cancel() { reader.cancelReading() }
+}
+
+/// One of the videos added to a collage.
+private struct CollageVideo: @unchecked Sendable {
+    let asset: AVURLAsset
+    let track: AVAssetTrack
+    let transform: CGAffineTransform
+    let isHDR: Bool
+    let duration: Double
+
+    init(url: URL) async throws {
+        let meta = try await VideoStudioEngine().probeVideo(url: url)
+        asset = AVURLAsset(url: url)
+        guard let track = try await asset.loadTracks(withMediaType: .video).first else {
+            throw CompanionError.invalidMedia(L10n.tr("error.noVideoTrack"))
+        }
+        self.track = track
+        transform = try await track.load(.preferredTransform)
+        isHDR = meta.isHDR
+        duration = meta.durationSec
+    }
+}
+
+/// Starts again when the video is shorter than the clip.
+private final class LoopingSource {
+    private let video: CollageVideo
+    private var source: FrameSource
+    private var round = 0
+
+    init(video: CollageVideo) throws {
+        self.video = video
+        source = try Self.open(video)
+    }
+
+    private static func open(_ video: CollageVideo) throws -> FrameSource {
+        try FrameSource(
+            asset: video.asset, track: video.track, transform: video.transform, isHDR: video.isHDR,
+            range: CMTimeRange(start: .zero, duration: CMTime(seconds: video.duration, preferredTimescale: 600))
+        )
+    }
+
+    func picture(at time: Double, blended: Bool) throws -> CIImage {
+        let length = max(0.1, video.duration)
+        let wanted = Int(time / length)
+        if wanted != round {
+            try source.finish()
+            source = try Self.open(video)
+            round = wanted
+        }
+        return try source.picture(at: time - Double(wanted) * length, blended: blended)
+    }
+
+    func cancel() { source.cancel() }
 }

@@ -124,20 +124,11 @@ struct StudioInspectorView: View {
             .font(.caption)
             .foregroundStyle(.secondary)
 
-            HStack(spacing: 0) {
-                Text(L10n.tr("studio.smooth.title"))
-                    .font(.subheadline.weight(.medium))
-                HelpTip("studio.smooth.help")
-                Spacer(minLength: 4)
-                Toggle(L10n.tr("studio.smooth.title"), isOn: $viewModel.smoothMotion)
-                    .labelsHidden()
-            }
-            .disabled(viewModel.losslessPassthrough)
-            .padding(.top, 10)
-            if viewModel.isSmallVideo && (viewModel.losslessPassthrough || !viewModel.smoothMotion) {
+            if viewModel.isSmallVideo && !viewModel.activeEdit.changesSpeed {
                 Text(L10n.tr("studio.smooth.smallHint"))
                     .font(.caption)
                     .foregroundStyle(.orange)
+                    .padding(.top, 6)
             }
         }
         .quietCard()

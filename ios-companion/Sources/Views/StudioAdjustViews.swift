@@ -1,0 +1,235 @@
+import SwiftUI
+import UIKit
+
+/// Size, position and background of the picture, or the videos of a collage.
+struct StudioFramingView: View {
+    @ObservedObject var viewModel: StudioViewModel
+    let onHold: (Bool) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            slots
+            if viewModel.edit.isCollage {
+                Picker(L10n.tr("collage.layout"), selection: Binding(get: { viewModel.edit.columns }, set: viewModel.setColumns)) {
+                    Text(L10n.tr("collage.rows")).tag(false)
+                    Text(L10n.tr("collage.columns")).tag(true)
+                }
+                .pickerStyle(.segmented)
+            }
+            sizeSlider
+            if viewModel.edit.isCollage {
+                buttons {
+                    actionButton("collage.resetPanel") { viewModel.setFraming(Framing()) }
+                        .disabled(viewModel.framing == Framing())
+                    if viewModel.activePanel > 0 {
+                        actionButton("collage.remove") { viewModel.removeCollageVideo(viewModel.activePanel) }
+                    }
+                }
+            } else {
+                buttons {
+                    actionButton("adjust.fill") { viewModel.setFraming(Framing()) }
+                    actionButton("adjust.fit") { viewModel.setFraming(Framing(zoom: viewModel.fitZoom)) }
+                }
+                HStack {
+                    Text(L10n.tr("adjust.background")).font(.subheadline)
+                    Spacer(minLength: 12)
+                    Picker(L10n.tr("adjust.background"), selection: Binding(get: { viewModel.edit.blurredBackground }, set: viewModel.setBlurredBackground)) {
+                        Text(L10n.tr("adjust.blur")).tag(true)
+                        Text(L10n.tr("adjust.black")).tag(false)
+                    }
+                    .pickerStyle(.segmented)
+                    .frame(maxWidth: 200)
+                }
+                .disabled(!viewModel.showsBackground)
+                .opacity(viewModel.showsBackground ? 1 : 0.45)
+            }
+        }
+    }
+
+    // MARK: - Collage videos
+
+    private var slots: some View {
+        HStack(spacing: 8) {
+            ForEach(0..<viewModel.edit.panels.count, id: \.self) { index in
+                Button { viewModel.selectPanel(index) } label: { filledSlot(index) }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(viewModel.panelName(index))
+                    .accessibilityAddTraits(index == viewModel.activePanel && viewModel.edit.isCollage ? .isSelected : [])
+            }
+            if viewModel.edit.panels.count < 3 {
+                Menu {
+                    Button { viewModel.pickCollageVideo(fromPhotos: true) } label: {
+                        Label(L10n.tr("studio.menu.photos"), systemImage: "photo.on.rectangle")
+                    }
+                    Button { viewModel.pickCollageVideo(fromPhotos: false) } label: {
+                        Label(L10n.tr("studio.menu.files"), systemImage: "folder")
+                    }
+                } label: {
+                    VStack(spacing: 4) {
+                        Image(systemName: "plus")
+                        Text(L10n.tr("collage.add")).font(.caption)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 60)
+                    .background(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .strokeBorder(Color.secondary.opacity(0.45), style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                    )
+                    .contentShape(Rectangle())
+                }
+            }
+        }
+    }
+
+    private func filledSlot(_ index: Int) -> some View {
+        let isActive = viewModel.edit.isCollage && index == viewModel.activePanel
+        return Color.black
+            .frame(maxWidth: .infinity)
+            .frame(height: 60)
+            .overlay {
+                if let image = viewModel.stillImage(index) {
+                    Image(uiImage: image).resizable().aspectRatio(contentMode: .fill)
+                }
+            }
+            .overlay(alignment: .bottomLeading) {
+                Text(viewModel.panelName(index))
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Color.black.opacity(0.6), in: Capsule())
+                    .padding(5)
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(isActive ? Color.accentColor : .clear, lineWidth: 2.5)
+            }
+            .contentShape(Rectangle())
+    }
+
+    // MARK: - Size
+
+    /// Logarithmic, so each step changes the size by the same proportion.
+    private var sizeSlider: some View {
+        let range = viewModel.zoomRange
+        let span = log(range.upperBound / range.lowerBound)
+        return HStack(spacing: 10) {
+            Text(L10n.tr("adjust.size")).font(.subheadline)
+            Slider(
+                value: Binding(
+                    get: { log(viewModel.framing.zoom / range.lowerBound) / span },
+                    set: { value in
+                        var next = viewModel.framing
+                        next.zoom = range.lowerBound * exp(value * span)
+                        viewModel.setFraming(next)
+                    }
+                ),
+                in: 0...1,
+                onEditingChanged: onHold
+            )
+            .accessibilityLabel(L10n.tr("adjust.size"))
+            .accessibilityValue(percent(viewModel.framing.zoom))
+            Text(percent(viewModel.framing.zoom))
+                .font(.subheadline.monospacedDigit())
+                .foregroundStyle(.secondary)
+                .frame(minWidth: 46, alignment: .trailing)
+        }
+        .frame(minHeight: 44)
+    }
+
+    private func buttons<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        HStack(spacing: 8) { content() }
+    }
+
+    private func actionButton(_ key: String, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(L10n.tr(key))
+                .font(.subheadline.weight(.medium))
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+                .frame(maxWidth: .infinity, minHeight: 32)
+        }
+        .buttonStyle(.bordered)
+        .frame(minHeight: 44)
+    }
+}
+
+/// How the speed changes on the way to the main frame.
+struct StudioMotionView: View {
+    @ObservedObject var viewModel: StudioViewModel
+    @ObservedObject var player: StudioPlayer
+    let onHold: (Bool) -> Void
+
+    private var choice: Binding<MotionCurve?> {
+        Binding(
+            get: { viewModel.edit.changesSpeed ? viewModel.edit.curve : nil },
+            set: { viewModel.chooseCurve($0) }
+        )
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Picker(L10n.tr("curve.title"), selection: choice) {
+                Text(L10n.tr("curve.linear")).tag(MotionCurve?.none)
+                Text(L10n.tr("curve.easeOut")).tag(MotionCurve?.some(.easeOut))
+                Text(L10n.tr("curve.easeIn")).tag(MotionCurve?.some(.easeIn))
+                Text(L10n.tr("curve.easeInOut")).tag(MotionCurve?.some(.easeInOut))
+            }
+            .pickerStyle(.segmented)
+
+            graph
+
+            HStack(spacing: 10) {
+                Text(L10n.tr("adjust.settle")).font(.subheadline)
+                Slider(
+                    value: Binding(get: { viewModel.edit.settle }, set: viewModel.setSettle),
+                    in: 0...ClipEdit.maxSettle,
+                    step: 0.05,
+                    onEditingChanged: { held in
+                        onHold(held)
+                        if !held { viewModel.replayMotion() }
+                    }
+                )
+                .accessibilityLabel(L10n.tr("adjust.settle"))
+                .accessibilityValue(percent(viewModel.edit.settle))
+                Text(percent(viewModel.edit.settle))
+                    .font(.subheadline.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .frame(minWidth: 46, alignment: .trailing)
+            }
+            .frame(minHeight: 44)
+        }
+    }
+
+    /// Time runs to the right, the shown moment of the video upwards. The gold line is the main frame.
+    private var graph: some View {
+        Canvas { context, size in
+            let curve = viewModel.settleCurve
+            let inset = 8.0
+            let area = CGRect(origin: .zero, size: size).insetBy(dx: inset, dy: inset)
+            func point(_ time: Double) -> CGPoint {
+                CGPoint(
+                    x: area.minX + area.width * time / curve.duration,
+                    y: area.maxY - area.height * curve.sourceTime(time) / curve.duration
+                )
+            }
+            let cover = point(curve.cover)
+            context.stroke(Path { $0.move(to: CGPoint(x: cover.x, y: area.minY)); $0.addLine(to: CGPoint(x: cover.x, y: area.maxY)) },
+                           with: .color(Color(uiColor: .systemYellow)), style: StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
+            context.stroke(Path { path in
+                path.move(to: point(0))
+                for step in 1...60 { path.addLine(to: point(curve.duration * Double(step) / 60)) }
+            }, with: .color(.accentColor), style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+            if let time = player.clipTime {
+                let dot = point(min(time, curve.duration))
+                context.fill(Path(ellipseIn: CGRect(x: dot.x - 6, y: dot.y - 6, width: 12, height: 12)), with: .color(.accentColor))
+                context.stroke(Path(ellipseIn: CGRect(x: dot.x - 6, y: dot.y - 6, width: 12, height: 12)), with: .color(.white), lineWidth: 2)
+            }
+        }
+        .frame(height: 96)
+        .background(Color(uiColor: .tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .accessibilityHidden(true)
+    }
+}
+
+private func percent(_ value: Double) -> String { "\(Int((value * 100).rounded()))%" }
