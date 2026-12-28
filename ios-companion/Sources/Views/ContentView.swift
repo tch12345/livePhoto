@@ -10,8 +10,6 @@ struct TransferView: View {
     var body: some View {
         ScrollView {
             VStack(spacing: 16) {
-                headerSection
-
                 Picker(L10n.tr("transfer.mode"), selection: $viewModel.activeTab) {
                     Text(L10n.tr("transfer.tab.android")).tag(BridgeTab.directAndroid)
                     Text(L10n.tr("transfer.tab.pc")).tag(BridgeTab.pcBridge)
@@ -33,7 +31,10 @@ struct TransferView: View {
                 } else if viewModel.isBusy {
                     busyCard
                 } else {
-                    statusBanner
+                    // Before the first transfer there is no status to report.
+                    if viewModel.status != L10n.tr("transfer.initialStatus") {
+                        statusBanner
+                    }
                     switch viewModel.activeTab {
                     case .directAndroid:
                         DirectAndroidCardsView(
@@ -86,35 +87,6 @@ struct TransferView: View {
 
     // MARK: - Subviews
 
-    private var headerSection: some View {
-        HStack(spacing: 12) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .fill(
-                        LinearGradient(
-                            colors: [Color.blue, Color.indigo],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
-                    )
-                    .frame(width: 48, height: 48)
-                Image(systemName: "arrow.left.arrow.right.circle.fill")
-                    .font(.system(size: 24, weight: .semibold))
-                    .foregroundStyle(.white)
-            }
-            .accessibilityHidden(true)
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text(L10n.tr("transfer.header.title"))
-                    .font(.title3.bold())
-                Text(L10n.tr("transfer.header.subtitle"))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-            Spacer()
-        }
-    }
-
     private var statusBanner: some View {
         VStack(spacing: 12) {
             if let preview = viewModel.previewImage {
@@ -134,23 +106,16 @@ struct TransferView: View {
                 .foregroundStyle(
                     viewModel.isSuccess
                         ? Color.green
-                        : (viewModel.isError ? Color.red : Color.blue)
+                        : (viewModel.isError ? Color.red : Color.secondary)
                 )
                 .font(.title3)
 
                 Text(viewModel.status)
-                    .font(.footnote)
-                    .foregroundStyle(
-                        viewModel.isSuccess
-                            ? Color.primary
-                            : (viewModel.isError ? Color.red : Color.secondary)
-                    )
+                    .font(.subheadline)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .padding(14)
-        .background(Color(uiColor: .secondarySystemGroupedBackground))
-        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .quietCard()
     }
 
     private var busyCard: some View {

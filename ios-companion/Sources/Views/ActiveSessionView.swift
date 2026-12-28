@@ -17,23 +17,18 @@ struct ActiveSessionView: View {
     var body: some View {
         VStack(spacing: 14) {
             HStack {
-                Label(
+                Text(
                     session.kind == .serveToAndroid
                         ? L10n.tr("session.servingAndroid")
-                        : L10n.tr("session.receivingAndroid"),
-                    systemImage: session.kind == .serveToAndroid
-                        ? "antenna.radiowaves.left.and.right"
-                        : "tray.and.arrow.down.fill"
+                        : L10n.tr("session.receivingAndroid")
                 )
                 .font(.headline)
-                .foregroundStyle(session.kind == .serveToAndroid ? Color.blue : Color.green)
                 Spacer()
-                Text(session.currentEndpoint.label)
-                    .font(.caption2.weight(.semibold))
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .background(Color.accentColor.opacity(0.14))
-                    .clipShape(Capsule())
+                if session.endpoints.count == 1 {
+                    Text(session.currentEndpoint.label)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
 
             if session.endpoints.count > 1 {
@@ -71,9 +66,7 @@ struct ActiveSessionView: View {
                         Text(session.kind == .serveToAndroid ? session.filename : L10n.tr("session.latestSaved"))
                             .font(.subheadline.weight(.semibold))
                             .lineLimit(1)
-                        Text(session.lastEventText)
-                            .font(.caption)
-                            .foregroundStyle(isSuccess ? Color.green : Color.secondary)
+                        statusText
                     }
                     Spacer()
                 }
@@ -81,20 +74,9 @@ struct ActiveSessionView: View {
                 .background(Color(uiColor: .tertiarySystemGroupedBackground))
                 .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
             } else {
-                Text(session.lastEventText)
-                    .font(.subheadline)
-                    .foregroundStyle(isSuccess ? Color.green : Color.secondary)
+                statusText
                     .multilineTextAlignment(.center)
             }
-
-            Text(status)
-                .font(.caption)
-                .foregroundStyle(
-                    isError
-                        ? Color.red
-                        : (isSuccess ? Color.green : Color.secondary)
-                )
-                .multilineTextAlignment(.center)
 
             HStack(spacing: 8) {
                 Text(session.shareURL)
@@ -106,23 +88,27 @@ struct ActiveSessionView: View {
                 Button(copiedLinkToast ? L10n.tr("session.copied") : L10n.tr("session.copyLink"), action: onCopyURL)
                     .font(.caption.weight(.semibold))
                     .buttonStyle(.bordered)
-                    .controlSize(.small)
+                    .frame(minHeight: 44)
             }
             .padding(.horizontal, 10)
-            .padding(.vertical, 8)
+            .padding(.vertical, 2)
             .background(Color(uiColor: .tertiarySystemGroupedBackground))
             .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
 
             Button(role: .destructive, action: onStop) {
-                Label(L10n.tr("session.stop"), systemImage: "stop.circle.fill")
+                Text(L10n.tr("session.stop"))
                     .frame(maxWidth: .infinity)
             }
-            .buttonStyle(.borderedProminent)
-            .tint(.red)
+            .buttonStyle(.bordered)
             .controlSize(.large)
         }
-        .padding(16)
-        .background(Color(uiColor: .secondarySystemGroupedBackground))
-        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .quietCard(padding: 16)
+    }
+
+    /// One line: the latest event, or what went wrong.
+    private var statusText: some View {
+        Text(isError ? status : session.lastEventText)
+            .font(.subheadline)
+            .foregroundStyle(isError ? Color.red : (isSuccess ? Color.green : Color.secondary))
     }
 }

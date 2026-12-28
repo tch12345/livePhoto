@@ -8,6 +8,7 @@ enum L10n {
 
     static func tr(_ key: String, _ args: CVarArg...) -> String {
         let format = tr(key)
-        return String(format: format, locale: Locale.current, arguments: args)
+        // No locale: it would write a video size as "1,080×1,920".
+        return String(format: format, arguments: args)
     }
 }

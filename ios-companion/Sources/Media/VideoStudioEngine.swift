@@ -27,6 +27,8 @@ struct StudioCreationResult: Equatable, Sendable {
     let height: Int
     let fps: Double
     let frameCount: Int
+    /// Measured: the cover marks a real frame of the finished movie.
+    let coverOnFrame: Bool
     let wallpaperReady: Bool
     let wallpaperScore: Int
 }
@@ -57,7 +59,7 @@ protocol VideoStudioProcessing: Sendable {
 /// Guarantees:
 /// - Full-resolution cover photo with Apple `MakerApple["17"]` = `assetId`
 /// - Lossless H.264/HEVC passthrough whenever possible; single-pass Rec. 709 high-bitrate HEVC
-///   encoding when scaling for the Lock Screen (`1920×1440` cap) or normalizing frame rate
+///   encoding when scaling for the Lock Screen (`WallpaperReadiness.lockScreenSize`) or normalizing frame rate
 /// - All three Apple Lock Screen metadata entries (`content.identifier`, `still-image-time` +
 ///   `live-photo-still-image-transform`, per-frame `live-photo-info`)
 /// - Reopens and verifies the finalized `.mov` before saving natively via `PHAssetCreationRequest`
@@ -361,7 +363,8 @@ struct VideoStudioEngine: VideoStudioProcessing {
             height: verified.height,
             fps: verified.fps,
             frameCount: verified.frameCount,
-            wallpaperReady: report.ready,
+            coverOnFrame: verified.coverOnFrame,
+            wallpaperReady: report.ready && verified.coverOnFrame,
             wallpaperScore: report.score
         )
     }
@@ -500,7 +503,9 @@ struct VideoStudioEngine: VideoStudioProcessing {
             ?? frames.first?.start
             ?? timeRange.start
         let stillStart = min(max(snappedStillStart, timeRange.start), max(timeRange.start, maxStillStart))
-        let stillRange = CMTimeRange(start: stillStart, duration: CMTime(value: 1, timescale: 600))
+        // The movie clock has 600 ticks a second. Rounded up, the entry would start after the cover frame.
+        let stillTick = CMTimeConvertScale(stillStart, timescale: 600, method: .roundTowardZero)
+        let stillRange = CMTimeRange(start: stillTick, duration: CMTime(value: 1, timescale: 600))
         guard metaAdaptor.append(AVTimedMetadataGroup(items: stillItems, timeRange: stillRange)) else {
             throw writer.error ?? CompanionError.exportFailed("Could not write still-image-time metadata")
         }
@@ -830,7 +835,9 @@ struct VideoStudioEngine: VideoStudioProcessing {
             ?? outputFrameRanges.first?.start
             ?? timeRange.start
         let stillStart = min(max(snappedStillStart, timeRange.start), max(timeRange.start, maxStillStart))
-        let stillRange = CMTimeRange(start: stillStart, duration: CMTime(value: 1, timescale: 600))
+        // The movie clock has 600 ticks a second. Rounded up, the entry would start after the cover frame.
+        let stillTick = CMTimeConvertScale(stillStart, timescale: 600, method: .roundTowardZero)
+        let stillRange = CMTimeRange(start: stillTick, duration: CMTime(value: 1, timescale: 600))
         guard metaAdaptor.append(AVTimedMetadataGroup(items: stillItems, timeRange: stillRange)) else {
             throw writer.error ?? CompanionError.exportFailed("Could not write still-image-time metadata")
         }
@@ -986,6 +993,7 @@ struct VideoStudioEngine: VideoStudioProcessing {
         let height: Int
         let fps: Double
         let frameCount: Int
+        let coverOnFrame: Bool
     }
 
     /// Reopens the finalized `.mov`, verifies all 3 Lock Screen metadata entries & matching asset ID,
@@ -1038,7 +1046,17 @@ struct VideoStudioEngine: VideoStudioProcessing {
         let fps = nominalFps > 0 ? Double(nominalFps) : 30.0
 
         // Count real video frames by reading the finalized file
-        let frameCount = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Int, Error>) in
+        // The still-image-time entry must cover the exact time of a frame.
+        var stillStart: CMTime?
+        for track in metaTracks {
+            let formats = try await track.load(.formatDescriptions)
+            let ids = formats.flatMap { CMMetadataFormatDescriptionGetIdentifiers($0) as? [String] ?? [] }
+            guard ids.contains(LockScreenMetadata.stillImageTimeIdentifier) else { continue }
+            stillStart = try await track.load(.segments).first { !$0.isEmpty }?.timeMapping.target.start
+        }
+        let stillRange = CMTimeRange(start: stillStart ?? .invalid, duration: CMTime(value: 1, timescale: 600))
+
+        let (frameCount, coverOnFrame) = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<(Int, Bool), Error>) in
             DispatchQueue.global(qos: .userInitiated).async {
                 do {
                     let reader = try AVAssetReader(asset: movie)
@@ -1052,13 +1070,17 @@ struct VideoStudioEngine: VideoStudioProcessing {
                         throw reader.error ?? CompanionError.writeFailed("Could not verify output video")
                     }
                     var count = 0
+                    var onFrame = false
                     while let sample = output.copyNextSampleBuffer() {
                         count += CMSampleBufferGetNumSamples(sample)
+                        onFrame = onFrame || CMTimeRangeContainsTime(
+                            stillRange, time: CMSampleBufferGetOutputPresentationTimeStamp(sample)
+                        )
                     }
                     guard reader.status == .completed, count > 0 else {
                         throw CompanionError.writeFailed(L10n.tr("error.outputBadFrameCount", count))
                     }
-                    continuation.resume(returning: count)
+                    continuation.resume(returning: (count, onFrame))
                 } catch {
                     continuation.resume(throwing: error)
                 }
@@ -1070,7 +1092,8 @@ struct VideoStudioEngine: VideoStudioProcessing {
             width: width,
             height: height,
             fps: fps,
-            frameCount: frameCount
+            frameCount: frameCount,
+            coverOnFrame: coverOnFrame
         )
     }
 

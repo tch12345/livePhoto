@@ -18,6 +18,8 @@ struct LocalServerConfig: Sendable {
 protocol LocalHTTPServing: AnyObject, Sendable {
     func start() async throws -> UInt16
     func stop()
+    /// Whether a phone is connected right now.
+    var isTransferring: Bool { get }
 }
 
 /// Factory closure creating a fresh `LocalHTTPServing` instance for each direct-transfer session.
@@ -100,6 +102,10 @@ final class LocalHTTPServer: LocalHTTPServing, @unchecked Sendable {
 
             newListener.start(queue: self.queue)
         }
+    }
+
+    var isTransferring: Bool {
+        queue.sync { !connections.isEmpty }
     }
 
     func stop() {

@@ -90,24 +90,32 @@ struct RecentView: View {
                 }
                 .frame(maxWidth: 420)
 
-                HStack(spacing: 12) {
-                    Button(action: onOpenStudio) {
-                        Label(L10n.tr("recent.empty.goStudio"), systemImage: "livephoto")
-                            .frame(minHeight: 44)
-                    }
-                    .buttonStyle(.borderedProminent)
-
-                    Button(action: onOpenTransfer) {
-                        Label(L10n.tr("recent.empty.goTransfer"), systemImage: "arrow.left.arrow.right")
-                            .frame(minHeight: 44)
-                    }
-                    .buttonStyle(.bordered)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 12) { emptyStateButtons }
+                    VStack(spacing: 10) { emptyStateButtons }
                 }
                 Spacer(minLength: 32)
             }
             .padding(24)
             .frame(maxWidth: .infinity)
         }
+    }
+
+    @ViewBuilder
+    private var emptyStateButtons: some View {
+        Button(action: onOpenStudio) {
+            Text(L10n.tr("recent.empty.goStudio"))
+                .frame(minWidth: 120, minHeight: 32)
+        }
+        .buttonStyle(.borderedProminent)
+        .frame(minHeight: 44)
+
+        Button(action: onOpenTransfer) {
+            Text(L10n.tr("recent.empty.goTransfer"))
+                .frame(minWidth: 120, minHeight: 32)
+        }
+        .buttonStyle(.bordered)
+        .frame(minHeight: 44)
     }
 
     // MARK: - Row Card
@@ -117,36 +125,32 @@ struct RecentView: View {
             thumbnailView(for: item)
 
             VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 6) {
-                    Text(item.title)
-                        .font(.subheadline.weight(.semibold))
-                        .lineLimit(1)
-                    Spacer(minLength: 4)
-                    passBadge(for: item)
-                }
+                Text(item.title)
+                    .font(.subheadline.weight(.medium))
+                    .lineLimit(1)
 
-                HStack(spacing: 6) {
-                    Label(item.kind.badgeTitle, systemImage: item.kind.symbolName)
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(badgeColor(for: item.kind))
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 2)
-                        .background(badgeColor(for: item.kind).opacity(0.14))
-                        .clipShape(Capsule())
-
-                    Text(Self.dateFormatter.string(from: item.createdAt))
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                }
+                Text("\(item.kind.badgeTitle) · \(Self.dateFormatter.string(from: item.createdAt))")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
 
                 if item.width > 0 && item.height > 0 {
-                    Text("\(item.width)×\(item.height) · \(String(format: "%.2fs", item.durationSec)) · \(Int(item.fps.rounded()))fps")
-                        .font(.caption2.monospacedDigit())
+                    Text(verbatim: "\(item.width)×\(item.height) · \(String(format: "%.2fs", item.durationSec)) · \(Int(item.fps.rounded()))fps")
+                        .font(.caption.monospacedDigit())
                         .foregroundStyle(.secondary)
                 } else if item.durationSec > 0 {
                     Text(String(format: "%.2fs", item.durationSec))
-                        .font(.caption2.monospacedDigit())
+                        .font(.caption.monospacedDigit())
                         .foregroundStyle(.secondary)
+                }
+
+                // Only a problem needs a label.
+                if !item.wallpaperReady {
+                    HStack(spacing: 4) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                        Text(L10n.tr("recent.photosOnly"))
+                    }
+                    .font(.caption)
+                    .foregroundStyle(Color.orange)
                 }
             }
 
@@ -161,8 +165,7 @@ struct RecentView: View {
                         .font(.subheadline.weight(.semibold))
                         .frame(width: 44, height: 44)
                 }
-                .buttonStyle(.bordered)
-                .tint(.green)
+                .buttonStyle(.borderless)
                 .accessibilityLabel(L10n.tr("recent.sendAndroidA11y", item.title))
             }
         }
@@ -186,35 +189,6 @@ struct RecentView: View {
                     .foregroundStyle(.secondary)
             }
             .frame(width: 58, height: 58)
-        }
-    }
-
-    private func passBadge(for item: RecentItem) -> some View {
-        let color: Color = item.wallpaperReady ? Color.green : Color.red
-        let text: String
-        if let score = item.wallpaperScore {
-            text = item.wallpaperReady
-                ? L10n.tr("verdict.badgePassScore", score)
-                : L10n.tr("verdict.badgeFailScore", score)
-        } else {
-            text = item.wallpaperReady
-                ? L10n.tr("verdict.badgePass")
-                : L10n.tr("verdict.badgeFail")
-        }
-        return Label(text, systemImage: item.wallpaperReady ? "checkmark.seal.fill" : "xmark.octagon.fill")
-            .font(.caption2.weight(.bold).monospacedDigit())
-            .foregroundStyle(color)
-            .padding(.horizontal, 7)
-            .padding(.vertical, 2.5)
-            .background(color.opacity(0.14))
-            .clipShape(Capsule())
-    }
-
-    private func badgeColor(for kind: RecentItemKind) -> Color {
-        switch kind {
-        case .created: return Color.blue
-        case .fromAndroid: return Color.green
-        case .fromPC: return Color.orange
         }
     }
 

@@ -81,7 +81,8 @@ ios-companion/
     └── Views/
         ├── RootShellView.swift            # Size-class adaptive NavigationSplitView (iPad) / TabView (iPhone)
         ├── StudioView.swift               # Two-column (regular) / vertical (compact) Studio stage & trimmer
-        ├── StudioInspectorView.swift      # Lock Screen Readiness card, Auto-Adjust diff, Create CTA & sharing
+        ├── StudioInspectorView.swift      # Result, Lock Screen checks (passed ones folded), Create bar with the verdict
+        ├── QuietViews.swift               # "?" help button and the shared card style
         ├── RecentView.swift               # Recent creations & imports with quick Android QR handoff
         ├── ContentView.swift              # TransferView hosting all 4 cross-platform transfer modes
         ├── BridgeModeCardsView.swift      # Direct Android & PC Bridge action cards + manual link input

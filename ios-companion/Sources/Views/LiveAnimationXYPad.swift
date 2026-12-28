@@ -47,26 +47,6 @@ struct LiveAnimationXYPad: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                Label(L10n.tr("xypad.title"), systemImage: "square.grid.2x2.fill")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.primary)
-                Spacer(minLength: 4)
-                Text(
-                    L10n.tr(
-                        "xypad.readout",
-                        Int((xRatio * 100.0).rounded()),
-                        durationSec
-                    )
-                )
-                .font(.caption.monospacedDigit().weight(.semibold))
-                .foregroundStyle(isInPassZone ? Color.green : Color.orange)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3)
-                .background((isInPassZone ? Color.green : Color.orange).opacity(0.14))
-                .clipShape(Capsule())
-            }
-
             GeometryReader { geo in
                 let w = max(1, geo.size.width)
                 let h = max(1, geo.size.height)
@@ -189,7 +169,7 @@ struct LiveAnimationXYPad: View {
                         }
                 )
             }
-            .frame(height: 158)
+            .frame(height: 148)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(L10n.tr("xypad.a11y"))
 
@@ -213,9 +193,11 @@ struct LiveAnimationXYPad: View {
             Text(title)
                 .font(.caption.weight(.semibold))
                 .frame(maxWidth: .infinity)
-                .frame(minHeight: 34)
+                .frame(minHeight: 32)
         }
         .buttonStyle(.bordered)
-        .tint(isSelected ? .green : .secondary)
+        .frame(minHeight: 44)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .tint(isSelected ? .blue : .secondary)
     }
 }

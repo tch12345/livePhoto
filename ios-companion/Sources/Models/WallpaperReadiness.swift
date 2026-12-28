@@ -70,17 +70,9 @@ enum WallpaperPassVerdict: String, Codable, Equatable, Sendable {
         }
     }
 
-    var iosPillLabel: String {
-        switch self {
-        case .pass: return L10n.tr("verdict.iosPass")
-        case .risk: return L10n.tr("verdict.iosRisk")
-        case .fail: return L10n.tr("verdict.iosFail")
-        }
-    }
-
     var symbolName: String {
         switch self {
-        case .pass: return "checkmark.seal.fill"
+        case .pass: return "checkmark.circle.fill"
         case .risk: return "exclamationmark.triangle.fill"
         case .fail: return "xmark.octagon.fill"
         }
@@ -158,8 +150,11 @@ struct AutoAdjustPlan: Equatable, Sendable {
 /// Pure-Foundation Lock Screen Live Wallpaper compatibility rules mirroring
 /// `crates/livephoto-core/src/wallpaper.rs`.
 enum WallpaperReadiness {
-    static let lockScreenLongSide = 1920
-    static let lockScreenShortSide = 1440
+    /// Longest side the Lock Screen can move for a picture of this shape; see `lock_screen_max_side` in wallpaper.rs.
+    static func lockScreenMaxSide(width: Int, height: Int) -> Int {
+        width * 4 < height * 3 ? 1920 : 2208
+    }
+
     static let lockScreenMinFPS: Double = 24.0
     static let lockScreenMaxFPS: Double = 60.0
     static let lockScreenTargetFPS: Double = 30.0
@@ -179,19 +174,16 @@ enum WallpaperReadiness {
         return nil
     }
 
-    /// Even-rounded aspect-preserving size that fits inside 1920×1440 (or 1440×1920), or `nil`
+    /// Even-rounded aspect-preserving size that fits `lockScreenMaxSide`, or `nil`
     /// when the source video already fits.
     static func lockScreenSize(width: Int, height: Int) -> PixelSize? {
         guard width > 0, height > 0 else { return nil }
         let longSide = max(width, height)
-        let shortSide = min(width, height)
-        if longSide <= lockScreenLongSide && shortSide <= lockScreenShortSide {
+        let limit = lockScreenMaxSide(width: width, height: height)
+        if longSide <= limit {
             return nil
         }
-        let scale = min(
-            Double(lockScreenLongSide) / Double(longSide),
-            Double(lockScreenShortSide) / Double(shortSide)
-        )
+        let scale = Double(limit) / Double(longSide)
         func even(_ side: Int) -> Int {
             max(2, Int((Double(side) * scale / 2.0).rounded()) * 2)
         }
@@ -346,7 +338,7 @@ enum WallpaperReadiness {
             ))
         }
 
-        // 6. Resolution cap (1920x1440): listed only when exceeded
+        // 6. Resolution cap (depends on the shape): listed only when exceeded
         if let scaled = lockScreenSize(width: meta.width, height: meta.height) {
             score = max(0, score - 50)
             checks.append(WallpaperCheckItem(

@@ -41,6 +41,10 @@ final class BridgeViewModel: ObservableObject {
 
     private var httpServer: (any LocalHTTPServing)?
     private var sessionTempDir: URL?
+    private var timeLimit: Task<Void, Never>?
+
+    /// Sharing ends by itself, as on the Mac and Windows, so a forgotten session does not stay open.
+    private static let sessionLimitSec: UInt64 = 600
 
     init(
         exporter: any LivePhotoExporting = LivePhotoExporter(),
@@ -136,6 +140,7 @@ final class BridgeViewModel: ObservableObject {
             let port = try await server.start()
 
             self.httpServer = server
+            startTimeLimit()
             self.sessionTempDir = workDir
             committedWorkDir = true
             self.previewImage = UIImage(data: built.previewJPEGData)
@@ -228,6 +233,7 @@ final class BridgeViewModel: ObservableObject {
             let port = try await server.start()
 
             self.httpServer = server
+            startTimeLimit()
             self.sessionTempDir = workDir
             committedWorkDir = true
             self.previewImage = UIImage(data: built.previewJPEGData)
@@ -337,6 +343,7 @@ final class BridgeViewModel: ObservableObject {
             let port = try await server.start()
 
             self.httpServer = server
+            startTimeLimit()
             UIApplication.shared.isIdleTimerDisabled = true
             self.activeSession = ActiveDirectSession(
                 kind: .receiveFromAndroid,
@@ -374,7 +381,24 @@ final class BridgeViewModel: ObservableObject {
         }
     }
 
+    private func startTimeLimit() {
+        timeLimit?.cancel()
+        timeLimit = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: Self.sessionLimitSec * 1_000_000_000)
+            // A file on its way may still finish.
+            while !Task.isCancelled, self?.httpServer?.isTransferring == true {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+            }
+            guard !Task.isCancelled, let self else { return }
+            self.stopDirectServer()
+            self.status = L10n.tr("status.serverExpired")
+            self.isError = false
+        }
+    }
+
     func stopDirectServer() {
+        timeLimit?.cancel()
+        timeLimit = nil
         httpServer?.stop()
         httpServer = nil
         activeSession = nil

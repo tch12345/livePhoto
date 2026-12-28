@@ -18,34 +18,26 @@ struct DirectAndroidCardsView: View {
             LazyVGrid(columns: columns, spacing: 14) {
                 ActionCard(
                     icon: "arrow.up.circle.fill",
-                    tint: .blue,
-                    badge: L10n.tr("transfer.card.badgeNoPc"),
                     title: L10n.tr("transfer.card.sendAndroid.title"),
                     subtitle: L10n.tr("transfer.card.sendAndroid.subtitle"),
-                    detail: L10n.tr("transfer.card.sendAndroid.detail"),
+                    helpKey: "transfer.card.sendAndroid.detail",
                     action: onSendToAndroid
                 )
 
                 ActionCard(
                     icon: "arrow.down.circle.fill",
-                    tint: .green,
-                    badge: L10n.tr("transfer.card.badgeNoPc"),
                     title: L10n.tr("transfer.card.receiveAndroid.title"),
                     subtitle: L10n.tr("transfer.card.receiveAndroid.subtitle"),
-                    detail: L10n.tr("transfer.card.receiveAndroid.detail"),
+                    helpKey: "transfer.card.receiveAndroid.detail",
                     action: onReceiveFromAndroid
                 )
             }
 
-            HStack(alignment: .top, spacing: 8) {
-                Image(systemName: "wifi")
-                    .foregroundStyle(.secondary)
-                    .font(.caption)
-                Text(L10n.tr("transfer.card.wifiTip"))
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-            }
-            .padding(.horizontal, 4)
+            Label(L10n.tr("transfer.card.wifiTip"), systemImage: "wifi")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 4)
         }
     }
 }
@@ -69,21 +61,17 @@ struct PCBridgeCardsView: View {
             LazyVGrid(columns: columns, spacing: 14) {
                 ActionCard(
                     icon: "qrcode.viewfinder",
-                    tint: .blue,
-                    badge: L10n.tr("transfer.card.pcReceive.badge"),
                     title: L10n.tr("transfer.card.pcReceive.title"),
                     subtitle: L10n.tr("transfer.card.pcReceive.subtitle"),
-                    detail: L10n.tr("transfer.card.pcReceive.detail"),
+                    helpKey: "transfer.card.pcReceive.detail",
                     action: onScanReceive
                 )
 
                 ActionCard(
                     icon: "square.and.arrow.up.fill",
-                    tint: .orange,
-                    badge: L10n.tr("transfer.card.pcSend.badge"),
                     title: L10n.tr("transfer.card.pcSend.title"),
                     subtitle: L10n.tr("transfer.card.pcSend.subtitle"),
-                    detail: L10n.tr("transfer.card.pcSend.detail"),
+                    helpKey: "transfer.card.pcSend.detail",
                     action: onScanSend
                 )
             }
@@ -98,43 +86,34 @@ struct PCBridgeCardsView: View {
                         .autocorrectionDisabled()
                         .textInputAutocapitalization(.never)
                     Button(L10n.tr("transfer.card.manualButton"), action: onManualReceive)
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(.bordered)
                 }
+                .frame(minHeight: 44)
             }
-            .padding(14)
-            .background(Color(uiColor: .secondarySystemGroupedBackground))
-            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .quietCard()
         }
     }
 }
 
 // MARK: - Reusable Action Card
 
-/// HIG-aligned grouped card button with leading badge icon, bilingual titles, and chevron disclosure.
+/// One action: icon, title and a single line. The full explanation is behind "?".
 struct ActionCard: View {
     let icon: String
-    let tint: Color
-    let badge: String
     let title: String
     let subtitle: String
-    let detail: String
+    let helpKey: String
     let action: () -> Void
 
     var body: some View {
-        Button(action: action) {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack {
+        HStack(spacing: 4) {
+            Button(action: action) {
+                HStack(spacing: 12) {
                     Image(systemName: icon)
-                        .font(.title2.weight(.semibold))
-                        .foregroundStyle(.white)
-                        .frame(width: 42, height: 42)
-                        .background(tint)
-                        .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
-
+                        .font(.title2)
+                        .foregroundStyle(Color.accentColor)
+                        .frame(width: 32)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(badge)
-                            .font(.caption2.weight(.bold))
-                            .foregroundStyle(tint)
                         Text(title)
                             .font(.headline)
                             .foregroundStyle(.primary)
@@ -142,22 +121,16 @@ struct ActionCard: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
-                    Spacer()
-                    Image(systemName: "chevron.right")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.tertiary)
-                }
-
-                Text(detail)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
                     .multilineTextAlignment(.leading)
+                    Spacer(minLength: 0)
+                }
+                .frame(minHeight: 52)
+                .contentShape(Rectangle())
             }
-            .padding(15)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color(uiColor: .secondarySystemGroupedBackground))
-            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .buttonStyle(.plain)
+
+            HelpTip(helpKey)
         }
-        .buttonStyle(.plain)
+        .quietCard(padding: 12)
     }
 }

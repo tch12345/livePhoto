@@ -47,12 +47,6 @@ struct StudioView: View {
                         } label: {
                             Label(L10n.tr("studio.menu.files"), systemImage: "folder")
                         }
-                        Divider()
-                        Button(role: .destructive) {
-                            viewModel.resetWorkspace()
-                        } label: {
-                            Label(L10n.tr("studio.menu.close"), systemImage: "xmark.circle")
-                        }
                     } label: {
                         Label(L10n.tr("studio.menu.switch"), systemImage: "video.badge.plus")
                     }
@@ -106,21 +100,10 @@ struct StudioView: View {
             VStack(spacing: 22) {
                 Spacer(minLength: horizontalSizeClass == .regular ? 36 : 16)
 
-                ZStack {
-                    Circle()
-                        .fill(
-                            LinearGradient(
-                                colors: [Color.blue.opacity(0.18), Color.indigo.opacity(0.08)],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            )
-                        )
-                        .frame(width: 96, height: 96)
-                    Image(systemName: "livephoto")
-                        .font(.system(size: 46, weight: .medium))
-                        .foregroundStyle(Color.blue)
-                }
-                .accessibilityHidden(true)
+                Image(systemName: "livephoto")
+                    .font(.system(size: 52, weight: .light))
+                    .foregroundStyle(Color.accentColor)
+                    .accessibilityHidden(true)
 
                 VStack(spacing: 8) {
                     Text(L10n.tr("studio.empty.title"))
@@ -183,32 +166,21 @@ struct StudioView: View {
                     .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                 }
 
-                VStack(alignment: .leading, spacing: 12) {
-                    featureRow(
-                        icon: "sparkles.rectangle.stack.fill",
-                        tint: .blue,
-                        title: L10n.tr("studio.feature.lossless.title"),
-                        detail: L10n.tr("studio.feature.lossless.detail")
-                    )
-                    Divider()
-                    featureRow(
-                        icon: "lock.iphone",
-                        tint: .indigo,
-                        title: L10n.tr("studio.feature.metadata.title"),
-                        detail: L10n.tr("studio.feature.metadata.detail")
-                    )
-                    Divider()
-                    featureRow(
-                        icon: "qrcode",
-                        tint: .green,
-                        title: L10n.tr("studio.feature.android.title"),
-                        detail: L10n.tr("studio.feature.android.detail")
-                    )
+                DisclosureGroup {
+                    VStack(alignment: .leading, spacing: 12) {
+                        featureRow(icon: "sparkles", title: "studio.feature.lossless.title", detail: "studio.feature.lossless.detail")
+                        featureRow(icon: "lock.iphone", title: "studio.feature.metadata.title", detail: "studio.feature.metadata.detail")
+                        featureRow(icon: "qrcode", title: "studio.feature.android.title", detail: "studio.feature.android.detail")
+                    }
+                    .padding(.top, 10)
+                } label: {
+                    Text(L10n.tr("studio.empty.more"))
+                        .font(.subheadline)
+                        .foregroundStyle(Color.primary)
+                        .frame(minHeight: 32)
                 }
-                .padding(16)
-                .frame(maxWidth: 480)
-                .background(Color(uiColor: .secondarySystemGroupedBackground))
-                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .quietCard()
+                .frame(maxWidth: 420)
 
                 Spacer(minLength: 24)
             }
@@ -218,21 +190,18 @@ struct StudioView: View {
         }
     }
 
-    private func featureRow(icon: String, tint: Color, title: String, detail: String) -> some View {
-        HStack(alignment: .top, spacing: 12) {
+    private func featureRow(icon: String, title: String, detail: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
             Image(systemName: icon)
-                .font(.title3)
-                .foregroundStyle(tint)
-                .frame(width: 28, alignment: .center)
-                .padding(.top, 2)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(title)
-                    .font(.subheadline.weight(.semibold))
-                Text(detail)
+                .foregroundStyle(.secondary)
+                .frame(width: 24)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(L10n.tr(title))
+                    .font(.subheadline.weight(.medium))
+                Text(L10n.tr(detail))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
-            Spacer(minLength: 0)
         }
     }
 
@@ -249,47 +218,61 @@ struct StudioView: View {
                 : min(350, max(230, geo.size.height * 0.40))
 
             if useTwoColumns {
-                HStack(alignment: .top, spacing: 18) {
+                HStack(alignment: .top, spacing: 16) {
                     ScrollView {
-                        VStack(spacing: 16) {
+                        VStack(spacing: 12) {
                             stageViewportCard(meta: meta, maxStageHeight: previewMaxHeight)
                             timelineTrimmerCard(meta: meta)
                         }
                         .padding(.vertical, 16)
                         .padding(.leading, 20)
-                        .padding(.trailing, 2)
                     }
                     .frame(maxWidth: .infinity)
 
-                    ScrollView {
-                        StudioInspectorView(
-                            viewModel: viewModel,
-                            recentStore: recentStore,
-                            onSendToAndroid: onSendToAndroid
-                        )
-                        .padding(.vertical, 16)
-                        .padding(.trailing, 20)
-                        .padding(.leading, 2)
+                    scrollsToResult {
+                        inspector
+                            .padding(.vertical, 16)
+                            .padding(.trailing, 20)
                     }
+                    .safeAreaInset(edge: .bottom, spacing: 0) { createBar }
                     .frame(width: inspectorWidth)
                 }
             } else {
-                ScrollView {
-                    VStack(spacing: 16) {
+                scrollsToResult {
+                    VStack(spacing: 12) {
                         stageViewportCard(meta: meta, maxStageHeight: previewMaxHeight)
                         timelineTrimmerCard(meta: meta)
-                        StudioInspectorView(
-                            viewModel: viewModel,
-                            recentStore: recentStore,
-                            onSendToAndroid: onSendToAndroid
-                        )
+                        inspector
                     }
                     .frame(maxWidth: 680)
                     .padding(.horizontal, 16)
                     .padding(.vertical, 12)
                     .frame(maxWidth: .infinity)
                 }
+                .safeAreaInset(edge: .bottom, spacing: 0) { createBar }
             }
+        }
+    }
+
+    private var inspector: some View {
+        StudioInspectorView(viewModel: viewModel, onSendToAndroid: onSendToAndroid)
+    }
+
+    private var createBar: some View {
+        StudioCreateBar(viewModel: viewModel, recentStore: recentStore)
+    }
+
+    /// Brings the finished Live Photo, or an error, into view.
+    private func scrollsToResult<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        let content = content()
+        return ScrollViewReader { proxy in
+            ScrollView { content }
+                .onChange(of: viewModel.lastResult?.photoURL) { newValue in
+                    guard newValue != nil else { return }
+                    withAnimation(reduceMotion ? nil : .default) {
+                        proxy.scrollTo(StudioInspectorView.resultID, anchor: .top)
+                    }
+                }
         }
     }
 
@@ -309,9 +292,9 @@ struct StudioView: View {
                 } label: {
                     Image(systemName: "arrow.up.left.and.arrow.down.right")
                         .font(.subheadline.weight(.semibold))
-                        .frame(width: 34, height: 32)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
-                .buttonStyle(.bordered)
                 .accessibilityLabel(L10n.tr("studio.fullscreen.open"))
             }
 
@@ -324,11 +307,7 @@ struct StudioView: View {
                         .fill(Color.black)
 
                     if let image = viewModel.previewImage {
-                        Image(uiImage: image)
-                            .resizable()
-                            .aspectRatio(contentMode: viewModel.previewMode == .lockScreen ? .fill : .fit)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .clipped()
+                        previewPicture(image)
                     } else {
                         VStack(spacing: 8) {
                             ProgressView()
@@ -385,25 +364,24 @@ struct StudioView: View {
                     : L10n.tr("studio.preview.a11yOriginal", formatTime(viewModel.keyframeSec))
             )
 
-            // Video technical metadata strip
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    metaChip(icon: "aspectratio", text: "\(meta.width)×\(meta.height)")
-                    metaChip(icon: "speedometer", text: L10n.tr("studio.meta.fps", meta.fps))
-                    metaChip(icon: "film", text: meta.codec.uppercased())
-                    metaChip(icon: "clock", text: formatTime(meta.durationSec))
-                    if meta.isHDR {
-                        metaChip(icon: "sun.max.fill", text: "HDR", tint: .orange)
-                    }
-                    if meta.hasAudio {
-                        metaChip(icon: "speaker.wave.2.fill", text: L10n.tr("studio.meta.audio"))
-                    }
-                }
-            }
+            Text(videoLine(meta))
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .center)
         }
-        .padding(15)
-        .background(Color(uiColor: .secondarySystemGroupedBackground))
-        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .quietCard()
+    }
+
+    /// Drawn as an overlay: a picture that fills its frame is larger than the frame, and as an
+    /// ordinary child it would make the whole page wider than the screen.
+    private func previewPicture(_ image: UIImage) -> some View {
+        Color.clear
+            .overlay {
+                Image(uiImage: image)
+                    .resizable()
+                    .aspectRatio(contentMode: viewModel.previewMode == .lockScreen ? .fill : .fit)
+            }
+            .clipped()
     }
 
     private var lockScreenClockOverlay: some View {
@@ -459,32 +437,18 @@ struct StudioView: View {
     }
 
     private func fullscreenInspectSheet(meta: StudioVideoMetadata) -> some View {
-        let verdict = viewModel.readiness?.verdict ?? .pass
-        let verdictColor: Color = verdict == .pass ? .green : (verdict == .risk ? .orange : .red)
-
-        return ZStack {
+        ZStack {
             Color.black.ignoresSafeArea()
 
             VStack(spacing: 14) {
                 HStack(spacing: 12) {
                     if let report = viewModel.readiness {
-                        Label("\(verdict.label) · \(report.score)", systemImage: verdict.symbolName)
-                            .font(.caption.weight(.bold).monospacedDigit())
-                            .foregroundStyle(verdictColor)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .background(verdictColor.opacity(0.18))
-                            .clipShape(Capsule())
+                        Label("\(report.verdict.label) · \(report.score)", systemImage: report.verdict.symbolName)
+                            .font(.subheadline.monospacedDigit())
+                            .foregroundStyle(report.verdict.color)
                     }
 
                     Spacer(minLength: 8)
-
-                    Picker(L10n.tr("studio.preview.mode"), selection: $viewModel.previewMode) {
-                        Text(L10n.tr("studio.preview.original")).tag(StudioPreviewMode.original)
-                        Text(L10n.tr("studio.preview.lockScreen")).tag(StudioPreviewMode.lockScreen)
-                    }
-                    .pickerStyle(.segmented)
-                    .frame(maxWidth: 240)
 
                     Button {
                         isShowingFullscreen = false
@@ -492,11 +456,20 @@ struct StudioView: View {
                         Image(systemName: "xmark.circle.fill")
                             .font(.title2)
                             .foregroundStyle(Color.white.opacity(0.85))
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
                     }
                     .accessibilityLabel(L10n.tr("studio.fullscreen.close"))
                 }
                 .padding(.horizontal, 18)
-                .padding(.top, 10)
+
+                Picker(L10n.tr("studio.preview.mode"), selection: $viewModel.previewMode) {
+                    Text(L10n.tr("studio.preview.original")).tag(StudioPreviewMode.original)
+                    Text(L10n.tr("studio.preview.lockScreen")).tag(StudioPreviewMode.lockScreen)
+                }
+                .pickerStyle(.segmented)
+                .frame(maxWidth: 320)
+                .padding(.horizontal, 18)
 
                 Spacer(minLength: 4)
 
@@ -505,11 +478,7 @@ struct StudioView: View {
                         .fill(Color.black)
 
                     if let image = viewModel.previewImage {
-                        Image(uiImage: image)
-                            .resizable()
-                            .aspectRatio(contentMode: viewModel.previewMode == .lockScreen ? .fill : .fit)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .clipped()
+                        previewPicture(image)
                     } else {
                         ProgressView().tint(.white)
                     }
@@ -540,40 +509,26 @@ struct StudioView: View {
         .preferredColorScheme(.dark)
     }
 
-    private func metaChip(icon: String, text: String, tint: Color = .secondary) -> some View {
-        HStack(spacing: 4) {
-            Image(systemName: icon)
-                .font(.caption2)
-                .foregroundStyle(tint)
-            Text(text)
-                .font(.caption2.weight(.semibold).monospacedDigit())
-                .foregroundStyle(.primary)
-        }
-        .padding(.horizontal, 9)
-        .padding(.vertical, 5)
-        .background(Color(uiColor: .tertiarySystemGroupedBackground))
-        .clipShape(Capsule())
+    private func videoLine(_ meta: StudioVideoMetadata) -> String {
+        var parts = [
+            "\(meta.width)×\(meta.height)",
+            L10n.tr("studio.meta.fps", meta.fps),
+            meta.codec.uppercased(),
+            formatTime(meta.durationSec)
+        ]
+        if meta.isHDR { parts.append("HDR") }
+        if meta.hasAudio { parts.append(L10n.tr("studio.meta.audio")) }
+        return parts.joined(separator: " · ")
     }
 
     // MARK: - Timeline Trimmer Card
 
     private func timelineTrimmerCard(meta: StudioVideoMetadata) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                Label(L10n.tr("studio.timeline.title"), systemImage: "timeline.selection")
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 0) {
+                Text(L10n.tr("studio.timeline.title"))
                     .font(.headline)
-                Spacer()
-                Text(
-                    viewModel.isDurationIdeal
-                        ? L10n.tr("studio.timeline.idealBadge")
-                        : L10n.tr("studio.timeline.suggestedBadge")
-                )
-                .font(.caption2.weight(.bold))
-                .foregroundStyle(viewModel.isDurationIdeal ? Color.green : Color.orange)
-                .padding(.horizontal, 9)
-                .padding(.vertical, 4)
-                .background((viewModel.isDurationIdeal ? Color.green : Color.orange).opacity(0.14))
-                .clipShape(Capsule())
+                HelpTip("xypad.help")
             }
 
             // 2D X-Y Live Animation Pad (one-finger Duration + Cover Frame control)
@@ -590,8 +545,6 @@ struct StudioView: View {
                     viewModel.updateDurationAndKeyframe(duration: nextDur, keyframeOffset: nextOffset)
                 }
             )
-
-            Divider()
 
             // 1. Start slider
             VStack(alignment: .leading, spacing: 4) {
@@ -624,7 +577,7 @@ struct StudioView: View {
                     Spacer()
                     Text(String(format: "%.2fs", viewModel.durationSec))
                         .font(.system(.subheadline, design: .monospaced).weight(.semibold))
-                        .foregroundStyle(viewModel.isDurationIdeal ? Color.green : Color.orange)
+                        .foregroundStyle(viewModel.isDurationIdeal ? Color.secondary : Color.orange)
                 }
                 Slider(
                     value: Binding(
@@ -633,7 +586,7 @@ struct StudioView: View {
                     ),
                     in: viewModel.minClipDurationSec...max(viewModel.minClipDurationSec + 0.05, viewModel.maxClipDurationSec)
                 )
-                .tint(viewModel.isDurationIdeal ? .green : .orange)
+                .tint(viewModel.isDurationIdeal ? .blue : .orange)
                 .disabled(meta.durationSec <= 0.55)
                 .accessibilityLabel(L10n.tr("studio.timeline.durationA11y"))
                 .accessibilityValue(L10n.tr("studio.timeline.durationSeconds", viewModel.durationSec))
@@ -642,13 +595,12 @@ struct StudioView: View {
             // 3. Cover Frame slider
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
-                    Label(L10n.tr("studio.timeline.cover"), systemImage: "star.fill")
+                    Text(L10n.tr("studio.timeline.cover"))
                         .font(.subheadline.weight(.medium))
-                        .foregroundStyle(Color.orange)
                     Spacer()
                     Text("\(formatTime(viewModel.keyframeSec)) (+\(String(format: "%.2fs", max(0, viewModel.keyframeSec - viewModel.startSec))))")
-                        .font(.system(.caption, design: .monospaced).weight(.semibold))
-                        .foregroundStyle(Color.orange)
+                        .font(.system(.subheadline, design: .monospaced).weight(.semibold))
+                        .foregroundStyle(.secondary)
                 }
                 Slider(
                     value: Binding(
@@ -657,14 +609,12 @@ struct StudioView: View {
                     ),
                     in: viewModel.startSec...max(viewModel.startSec + 0.05, viewModel.startSec + viewModel.durationSec)
                 )
-                .tint(.orange)
+                .tint(Color(uiColor: .systemYellow))
                 .accessibilityLabel(L10n.tr("studio.timeline.coverA11y"))
                 .accessibilityValue(formatTime(viewModel.keyframeSec))
             }
         }
-        .padding(16)
-        .background(Color(uiColor: .secondarySystemGroupedBackground))
-        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .quietCard()
     }
 
     // MARK: - Formatting Helpers
