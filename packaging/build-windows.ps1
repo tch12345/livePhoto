@@ -1,5 +1,7 @@
 # Builds the Windows app and its installers into dist\windows with FFmpeg bundled.
 # The installers need the Tauri CLI: cargo install tauri-cli --version "^2" --locked
+# -FfmpegOnly fetches FFmpeg and stops, for the tests.
+param([switch]$FfmpegOnly)
 $ErrorActionPreference = "Stop"
 
 $RepoRoot = Split-Path -Parent $PSScriptRoot
@@ -74,7 +76,7 @@ function Ensure-BundledFfmpeg {
 }
 
 Ensure-BundledFfmpeg
-
+if ($FfmpegOnly) { exit 0 }
 if (Test-Path $DistDir) { Remove-Item -Recurse -Force $DistDir }
 New-Item -ItemType Directory -Force -Path $DistDir | Out-Null
 

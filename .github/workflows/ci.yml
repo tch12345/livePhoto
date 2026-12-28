@@ -86,3 +86,34 @@ jobs:
           gradle-version: 8.13
       - run: gradle --no-daemon testDebugUnitTest
         working-directory: android-companion
+
+  windows:
+    name: Windows conversion with FFmpeg
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Cache bundled FFmpeg
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: src-tauri/binaries
+          key: ffmpeg-win64-9.1-b9bbbb3acece000c
+      - run: ./packaging/build-windows.ps1 -FfmpegOnly
+        shell: pwsh
+      # Without FFmpeg and a clip these tests skip themselves and still report a pass.
+      - name: Real conversions
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:PATH = "$PWD\src-tauri\binaries;$env:PATH"
+          $clip = Join-Path $env:RUNNER_TEMP 'clip.mov'
+          ffmpeg -v error -f lavfi -i testsrc2=size=1080x1920:rate=30:duration=4 -f lavfi -i sine=duration=4 -pix_fmt yuv420p -c:v libx264 -c:a aac $clip
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:LP_BLACKBOX_VIDEO = $clip
+          $env:LP_BLACKBOX_OUT = Join-Path $env:RUNNER_TEMP 'out'
+          cargo test --locked -p windows-bridge
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not (Test-Path (Join-Path $env:LP_BLACKBOX_OUT 'windows\collage3'))) { throw 'The conversions were skipped' }
