@@ -329,12 +329,20 @@ struct VideoStudioEngine: VideoStudioProcessing {
         let effectiveResize = losslessPassthrough ? nil : (framed ? PixelSize(width: Int(ClipEdit.canvas.width), height: Int(ClipEdit.canvas.height)) : autoAdjustSize)
         let effectiveTargetFPS = losslessPassthrough ? nil : targetFPS
         let settling = edit.changesSpeed
+        // Repeated frames make the motion stutter, so an encoded clip leaves them out. A clip that cannot be measured is
+        // converted as it is, and the videos of a collage share one set of frame times.
+        var repeatedTimes: [Double] = []
+        if !losslessPassthrough, !edit.isCollage {
+            let reading = try? await MotionMeter.measure(url: url, startSec: clampedStart, durationSec: clampedDuration)
+            repeatedTimes = reading?.repeatedTimes ?? []
+        }
         let needsCleanStartKeyframe = !losslessPassthrough && clampedStart > 0.05
         let usePassthrough = meta.isPassthroughCompatible
             && effectiveResize == nil
             && effectiveTargetFPS == nil
             && !needsCleanStartKeyframe
             && !settling
+            && repeatedTimes.isEmpty
 
         var collage: [CollageVideo] = []
         if edit.isCollage {
@@ -344,6 +352,7 @@ struct VideoStudioEngine: VideoStudioProcessing {
             }
         }
 
+        let leftOut = repeatedTimes
         let stagedMovURL = stagingDir.appendingPathComponent("paired.mov")
         let timeRange = CMTimeRange(
             start: CMTime(seconds: clampedStart, preferredTimescale: 600),
@@ -396,6 +405,7 @@ struct VideoStudioEngine: VideoStudioProcessing {
                             targetFPS: settling ? SmoothMotion.frameRate : effectiveTargetFPS,
                             edit: edit,
                             collage: collage,
+                            repeatedTimes: leftOut,
                             assetId: assetId,
                             outputURL: stagedMovURL
                         )
@@ -774,6 +784,7 @@ struct VideoStudioEngine: VideoStudioProcessing {
         targetFPS: Double?,
         edit: ClipEdit,
         collage: [CollageVideo],
+        repeatedTimes: [Double],
         assetId: String,
         outputURL: URL
     ) throws -> CGImage {
@@ -789,18 +800,27 @@ struct VideoStudioEngine: VideoStudioProcessing {
             nominalFrameRate: nominalFrameRate
         )
         let sourceOffsets = sourceFrames.map { max(0.0, CMTimeSubtract($0.start, timeRange.start).seconds) }
-        guard let firstOffset = sourceOffsets.first else {
+        let kept = sourceOffsets.filter { offset in !repeatedTimes.contains { abs($0 - offset) < 0.001 } }
+        guard let firstOffset = kept.first else {
             throw CompanionError.exportFailed(L10n.tr("error.noVideoFrames"))
         }
 
         let clipLength = max(0.5, timeRange.duration.seconds)
-        let sourceFPS = nominalFrameRate > 0 ? Double(nominalFrameRate) : 30.0
-        let encodeFPS = targetFPS ?? sourceFPS
 
         let wantedCover = max(0.0, min(keyframeOffsetSec, clipLength))
-        let coverOffset = sourceOffsets.last(where: { $0 <= wantedCover + 0.001 }) ?? firstOffset
+        let coverOffset = kept.last(where: { $0 <= wantedCover + 0.001 }) ?? firstOffset
+        let schedule = kept.count < sourceOffsets.count ? FrameSchedule(kept: kept, cover: coverOffset, length: clipLength) : nil
 
         let settling = edit.changesSpeed
+        var targetFPS = targetFPS
+        var sourceFPS = nominalFrameRate > 0 ? Double(nominalFrameRate) : 30.0
+        if schedule != nil {
+            sourceFPS = Double(kept.count) / clipLength
+            if !settling { targetFPS = sourceFPS < 23.5 ? 30 : sourceFPS > 60.5 ? 60 : nil }
+        }
+        let encodeFPS = targetFPS ?? sourceFPS
+        // Filling up a slow video by repeating frames would stutter, so frames in between are mixed.
+        let blending = settling || encodeFPS > sourceFPS + 0.5
         let curve = SettleCurve(duration: clipLength, cover: coverOffset, strength: edit.settle, curve: edit.curve)
 
         let outputOffsets: [Double]
@@ -811,7 +831,7 @@ struct VideoStudioEngine: VideoStudioProcessing {
             let postTimes = (0..<after).map { coverOffset + (clipLength - coverOffset) * Double($0) / Double(after) }
             outputOffsets = preTimes + postTimes
         } else {
-            outputOffsets = sourceOffsets
+            outputOffsets = schedule?.times ?? sourceOffsets
         }
         guard !outputOffsets.isEmpty else {
             throw CompanionError.exportFailed("No output frames computed")
@@ -905,7 +925,7 @@ struct VideoStudioEngine: VideoStudioProcessing {
         }
         writer.add(metaInput)
 
-        let source = try FrameSource(asset: asset, track: videoTrack, transform: preferredTransform, isHDR: isHDR, range: timeRange)
+        let source = try FrameSource(asset: asset, track: videoTrack, transform: preferredTransform, isHDR: isHDR, range: timeRange, schedule: schedule)
         let extras = try collage.map(LoopingSource.init)
         defer {
             source.cancel()
@@ -1021,7 +1041,7 @@ struct VideoStudioEngine: VideoStudioProcessing {
                     let targetSec = outputOffsets[nextVideoIdx]
                     let sourceSec = settling ? curve.sourceTime(targetSec) : targetSec
                     // Slow parts mix neighbouring frames; repeating one would stutter. The cover stays one real frame.
-                    let blended = settling && nextVideoIdx != coverIdx
+                    let blended = blending && nextVideoIdx != coverIdx
                     let images = try [source.picture(at: sourceSec, blended: blended)]
                         + extras.map { try $0.picture(at: sourceSec, blended: blended) }
                     let picture = composed(images)
@@ -1316,8 +1336,14 @@ private final class FrameSource {
     private let orientation: CGImagePropertyOrientation
     private var current: DecodedFrame?
     private var upcoming: DecodedFrame?
+    private let schedule: FrameSchedule?
 
-    init(asset: AVURLAsset, track: AVAssetTrack, transform: CGAffineTransform, isHDR: Bool, range: CMTimeRange) throws {
+    /// With a `schedule`, repeated frames are skipped and the others get their new times.
+    init(
+        asset: AVURLAsset, track: AVAssetTrack, transform: CGAffineTransform, isHDR: Bool, range: CMTimeRange,
+        schedule: FrameSchedule? = nil
+    ) throws {
+        self.schedule = schedule
         start = range.start
         self.isHDR = isHDR
         switch VideoStudioEngine.rotationDegrees(from: transform) {
@@ -1348,12 +1374,16 @@ private final class FrameSource {
     private func read() -> DecodedFrame? {
         while let sample = output.copyNextSampleBuffer() {
             guard let buffer = CMSampleBufferGetImageBuffer(sample) else { continue }
-            let time = CMTimeSubtract(CMSampleBufferGetOutputPresentationTimeStamp(sample), start).seconds
+            var time = max(0, CMTimeSubtract(CMSampleBufferGetOutputPresentationTimeStamp(sample), start).seconds)
+            if let schedule {
+                guard let newTime = schedule.newTime(of: time) else { continue }
+                time = newTime
+            }
             let options: [CIImageOption: Any] = isHDR
                 ? [.toneMapHDRtoSDR: true]
                 : [.colorSpace: VideoStudioEngine.bufferColorSpace(buffer)]
             return DecodedFrame(
-                timeSec: max(0, time),
+                timeSec: time,
                 image: CIImage(cvPixelBuffer: buffer, options: options).oriented(orientation)
             )
         }

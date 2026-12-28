@@ -90,6 +90,7 @@ enum WallpaperCheckID: String, Codable, Equatable, Sendable {
     case leadin
     case aspect
     case size
+    case motion
 }
 
 /// Individual check item presented in the Lock Screen Readiness Inspector.
@@ -116,6 +117,24 @@ struct WallpaperReadinessReport: Equatable, Sendable {
         if !ready { return .fail }
         if score < 85 || checks.contains(where: { $0.status == .warn }) { return .risk }
         return .pass
+    }
+
+    /// The report with the measured smoothness. `repaired` clips are exported without their repeated frames.
+    func adding(_ motion: FrameMotion, repaired: Bool) -> WallpaperReadinessReport {
+        let status = (repaired ? motion.smoothed?.status : nil) ?? motion.status
+        let detail: String
+        switch status {
+        case .pass: detail = L10n.tr("check.motion.pass.detail", motion.totalFrames)
+        case .warn: detail = L10n.tr("check.motion.warn.detail", motion.frozenFrames, motion.jumps)
+        case .fail: detail = L10n.tr("check.motion.fail.detail", motion.frozenFrames, motion.jumps)
+        }
+        let item = WallpaperCheckItem(id: .motion, status: status, title: L10n.tr("check.motion.title"), detail: detail)
+        return WallpaperReadinessReport(
+            ready: ready && status != .fail, score: score,
+            recommendedStartSec: recommendedStartSec, recommendedDurationSec: recommendedDurationSec,
+            recommendedKeyframeSec: recommendedKeyframeSec,
+            outputWidth: outputWidth, outputHeight: outputHeight, outputFPS: outputFPS, checks: checks + [item]
+        )
     }
 }
 

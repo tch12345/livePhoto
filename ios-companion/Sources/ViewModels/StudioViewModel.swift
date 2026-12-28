@@ -44,6 +44,8 @@ final class StudioViewModel: ObservableObject {
     @Published private(set) var activePanel = 0
     @Published var autoAdjustBannerVisible: Bool = false
 
+    /// How evenly the chosen clip moves, or nil while it is not measured.
+    @Published private(set) var motion: FrameMotion?
     @Published var previewImage: UIImage?
     @Published var isProbing: Bool = false
     @Published var isUpdatingPreview: Bool = false
@@ -63,6 +65,7 @@ final class StudioViewModel: ObservableObject {
     private var picksForCollage = false
     private var collageTask: Task<Void, Never>?
     private var previewTask: Task<Void, Never>?
+    private var motionTask: Task<Void, Never>?
     private var workingCopyURL: URL?
     private var isScrubbing = false
     private var isReadingLive = false
@@ -92,13 +95,15 @@ final class StudioViewModel: ObservableObject {
 
     var readiness: WallpaperReadinessReport? {
         guard let meta = plannedMetadata else { return nil }
-        return WallpaperReadiness.evaluateUnedited(
+        let report = WallpaperReadiness.evaluateUnedited(
             meta: meta,
             startSec: startSec,
             durationSec: durationSec,
             keyframeSec: keyframeSec,
             keepOriginal: losslessPassthrough
         )
+        guard let motion else { return report }
+        return report.adding(motion, repaired: !losslessPassthrough && !activeEdit.isCollage)
     }
 
     var autoAdjustPlan: AutoAdjustPlan? {
@@ -133,7 +138,7 @@ final class StudioViewModel: ObservableObject {
         guard let meta = metadata else { return false }
         if !meta.isPassthroughCompatible { return true }
         if losslessPassthrough { return false }
-        if edit.isEdited { return true }
+        if edit.isEdited || motion?.repeated.isEmpty == false { return true }
         return WallpaperReadiness.lockScreenSize(width: meta.width, height: meta.height) != nil
             || WallpaperReadiness.lockScreenFPS(meta.fps) != nil
     }
@@ -169,6 +174,8 @@ final class StudioViewModel: ObservableObject {
 
     func loadPickedVideo(from copiedTempURL: URL, displayTitle: String?) async {
         previewTask?.cancel()
+        motionTask?.cancel()
+        motion = nil
         player.unload()
         clearCollage()
         edit = ClipEdit()
@@ -203,6 +210,7 @@ final class StudioViewModel: ObservableObject {
             keyframeSec = min(probed.durationSec, startSec + durationSec * 0.75)
             losslessPassthrough = false
             edit.settle = isSmallVideo ? SmoothMotion.strength : 0
+            measureMotion()
 
             await extractPreviewNow(at: keyframeSec)
         } catch {
@@ -218,6 +226,8 @@ final class StudioViewModel: ObservableObject {
 
     func resetWorkspace() {
         previewTask?.cancel()
+        motionTask?.cancel()
+        motion = nil
         player.unload()
         clearCollage()
         edit = ClipEdit()
@@ -423,6 +433,7 @@ final class StudioViewModel: ObservableObject {
         let length = (span.length * 1_000_000).rounded() / 1_000_000
         startSec = span.start
         durationSec = length
+        measureMotion()
         keyframeSec = max(span.start, min(part == .window ? keyframeSec + moved : keyframeSec, span.start + length))
         lastResult = nil
         // A finger on a handle wants to see where the clip starts or ends.
@@ -460,8 +471,23 @@ final class StudioViewModel: ObservableObject {
         }
         let clampedOffset = max(0.0, min(newOffset, durationSec))
         keyframeSec = startSec + clampedOffset
+        measureMotion()
         lastResult = nil
         schedulePreviewExtraction(at: keyframeSec)
+    }
+
+    /// Reads the chosen clip once the finger rests. The last result stays until then, so nothing flickers.
+    private func measureMotion() {
+        motionTask?.cancel()
+        guard let url = metadata?.url else { return }
+        let (start, length) = (startSec, durationSec)
+        motionTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            guard !Task.isCancelled else { return }
+            let reading = try? await MotionMeter.measure(url: url, startSec: start, durationSec: length)
+            guard !Task.isCancelled, let self, self.metadata?.url == url else { return }
+            self.motion = reading?.motion
+        }
     }
 
     private func schedulePreviewExtraction(at timeSec: Double) {
@@ -513,6 +539,7 @@ final class StudioViewModel: ObservableObject {
         durationSec = plan.targetDurationSec
         keyframeSec = plan.targetKeyframeSec
         losslessPassthrough = false
+        measureMotion()
         autoAdjustBannerVisible = true
         lastResult = nil
 

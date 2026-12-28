@@ -289,3 +289,7 @@
 "session.fitLockScreen" = "适配锁屏";
 "session.fitLockScreenHelp" = "开启：视频会编码一次，以便在锁屏上播放动态；照片使用视频中的一帧，较长的视频会缩短到 3 秒。关闭：照片和视频保持原样，但设为墙纸时可能没有动态效果。";
 "status.savedPhotosOnly" = "已保存。可能只能在“照片”中播放，设为墙纸时没有动态。";
+"check.motion.title" = "画面流畅";
+"check.motion.pass.detail" = "%d 帧";
+"check.motion.warn.detail" = "%d 个静止帧，%d 次突变，可能卡顿";
+"check.motion.fail.detail" = "%d 个静止帧，%d 次突变，请换一段";

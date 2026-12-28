@@ -37,6 +37,19 @@ private struct Adjustments: Decodable {
     let framing: [Placed]
 }
 
+private struct Repairs: Decodable {
+    struct Change: Decodable { let mean, peak: Double }
+    struct Smoothed: Decodable { let status: String; let fps: Double }
+    struct Motion: Decodable { let name: String; let fps: Double; let changes: String; let repeated: [Int]; let status: String; let smoothed: Smoothed? }
+    struct Received: Decodable { let total, cover, fps, start, length, used_cover: Double }
+    struct Small: Decodable { let width, height: Int; let enlarged: [Int]? }
+    let moved, copied: Change
+    let motion: [Motion]
+    let received: [Received]
+    let small: [Small]
+    let small_strength: Double
+}
+
 @main
 private enum WallpaperRulesCheck {
     static func main() throws {
@@ -106,6 +119,28 @@ private enum WallpaperRulesCheck {
         let wide = CGSize(width: 1920, height: 1080)
         expect(Framing(zoom: 9, offsetX: 9, offsetY: 9).limited(source: wide, panel: ClipEdit.canvas, inCollage: false).zoom, 3, "largest zoom")
         expect(Framing(zoom: 0.4).limited(source: wide, panel: ClipEdit.canvas, inCollage: true).zoom, 1, "a collage panel stays full")
+
+        // Uneven frames, received and small videos: the same repairs as the other apps
+        let repairs = try JSONDecoder().decode(Repairs.self, from: Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[3])))
+        for item in repairs.motion {
+            let changes = item.changes.map { $0 == "1" ? repairs.moved : repairs.copied }.map { FrameChange(mean: $0.mean, peak: $0.peak) }
+            let motion = FrameMotion(changes: changes, fps: item.fps)
+            expect(motion.repeated, item.repeated, "motion, \(item.name)")
+            expect(motion.status.rawValue, item.status, "motion status, \(item.name)")
+            expect(motion.smoothed?.status.rawValue, item.smoothed?.status, "smoothed status, \(item.name)")
+            expect(abs((motion.smoothed?.fps ?? 0) - (item.smoothed?.fps ?? 0)) < 0.05, true, "smoothed fps, \(item.name)")
+        }
+        for item in repairs.received {
+            let clip = LockScreenClip(total: item.total, cover: item.cover, fps: item.fps)
+            expect([clip.start, clip.length, clip.cover].map { ($0 * 1e6).rounded() }, [item.start, item.length, item.used_cover].map { ($0 * 1e6).rounded() }, "received \(item.total) s")
+        }
+        for item in repairs.small {
+            expect(SmoothMotion.enlargedSize(width: item.width, height: item.height).map { [$0.width, $0.height] }, item.enlarged, "small \(item.width)")
+        }
+        expect(SmoothMotion.strength, repairs.small_strength, "strength for small videos")
+        let schedule = FrameSchedule(kept: [0, 0.1, 0.3, 0.4], cover: 0.3, length: 0.5)
+        expect(schedule.times.map { ($0 * 1000).rounded() }, [0, 150, 300, 400], "frames are spaced evenly around the cover")
+        expect(schedule.newTime(of: 0.2), nil, "a repeated frame is left out")
 
         // Received from Android: what the Lock Screen can play
         for (total, cover, fps) in [(2.37, 1.6, 30.0), (10, 9.9, 30), (6, 0, 30), (4, 2, 60), (1.6, 0.2, 24)] {
