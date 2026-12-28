@@ -27,9 +27,9 @@ native Mac feel in English and Simplified Chinese.
 | `ios-companion/`                            | Standalone iPhone & iPad native SwiftUI app (35 Clean/MVVM modules under `Sources/`): on-device Video → Lock Screen Live Photo Studio + iPhone ↔ Android/PC transfers + iPadOS Split View |
 | `android-companion/`                        | Standalone Android Phone & Tablet native Kotlin + Jetpack Compose app (Gradle Kotlin DSL): on-device lossless MediaExtractor/MediaMuxer Video → Samsung SEFT/XMP Motion Photo Studio + CameraX/ZXing QR transfers + tablet NavigationRail |
 | `packaging/`                                | `build-dmg.sh`, `build-windows.ps1`, `build-ios-ipa.sh`, `build-android-apk.sh`, `generate-icon.swift`, `Info.plist`, `*.lproj` permission text |
-| `spec/wallpaper-rules.json` | The Lock Screen limits and example clips. Rust, iPhone, Android and `ui/mock.js` are tested against it. Android does not read the frame rate yet |
+| `spec/wallpaper-rules.json` | The Lock Screen limits and example clips. Rust, iPhone, Android and `ui/mock.js` are tested against it. On Android a kept original that is too large only warns |
 | `spec/adjustments.json` | Exact results of framing, collage and motion curves. Rust, iPhone and Android are tested against it |
-| `spec/clip-repair.json` | Expected results for repeated frames, received Android videos and small videos. Rust and iPhone are tested against it |
+| `spec/clip-repair.json` | Expected results for repeated frames, received Android videos and small videos. Rust, iPhone and Android are tested against it (Android: all but `received`) |
 | `tests/i18n.test.mjs`, `tests/qr.test.mjs`  | Language, text, error code, and QR SVG tests |
 | `.github/`                                  | CI, DMG build, test clip generator                                                                                              |
 
@@ -57,7 +57,7 @@ Each video has its own zoom and position (`PanelFraming`), as a share of its pan
   low fps to 30 fps and >60 fps to 60 fps), unless the user turns on "Keep original video". `needed_render` in `commands.rs` decides.
 - Repeated frames (54 or 24 pictures a second stored as 60) are left out and the real ones spaced evenly around the cover, which
   stays in place. `analyze_motion` finds them, `FrameSchedule` in `WallpaperEdit.swift` spaces them. "Keep original video" turns it off.
-  The Mac, Windows (`Repair` in `crates/windows-bridge`) and iPhone apps (`FrameMotion.swift`, `MotionMeter.swift`) do this; Android does not yet. A collage keeps its repeats.
+  The Mac, Windows (`Repair` in `crates/windows-bridge`), iPhone (`FrameMotion.swift`, `MotionMeter.swift`) and Android apps (the same names in Kotlin) do this. A collage keeps its repeats.
 - A curve without framing keeps the video's own shape (`motion_size`); only framing or a collage makes a clip phone-shaped (`ClipEdit::is_framed`).
   Videos below 960 pixels start with a curve and are enlarged with one. A received Android photo is cut and slowed the same way (`received_clip`).
 - `offset` is a share of the phone screen, positive is right and down. `zoom` 1 fills the screen.
@@ -76,7 +76,8 @@ The desktop, iPhone and Android apps have the same framing, collage and motion c
   touches, `StudioPlayer.swift` plays it. A curve without framing keeps the video's own shape. Videos below 960 pixels start with a curve
   and are enlarged with one (`SmoothMotion.swift`).
 - **Android:** `domain/ClipEdit.kt` has the maths, `media/EditRenderer.kt` renders an edited clip once with MediaCodec and OpenGL. The
-  "Original" choice keeps the lossless copy. No curve and no enlarging by itself for small videos.
+  same videos are encoded or enlarged as on the iPhone; all others, or with "Keep original video", are copied.
+  Its screens copy the iPhone design: change both together.
 - "Keep original video" on the iPhone switches all adjustments off.
 
 ## Contracts between layers
