@@ -38,6 +38,8 @@ Each of these cost time once. Do not undo the fixes.
 | **Audit names** | Found in macOS 27.3: `settlingEffectInvalidTimeRange`, `…LivePhotoKeyFrameTimeOutOfBoundFailure`, `…FRCGatingFailure`, `…MetadataIntegrityFailure`, `…VideoQualityGatingFailure`. Size, duration, frame rate and date have no Apple name, so they are `app…` checks. The names are Apple's, the thresholds are ours. Never invent a `settlingEffect…` name |
 | **QuickTime video inside an Android photo** | `prepare_mp4_bytes` must return an error rather than fall back to the `.mov` (brand `qt  `): the photo would not move |
 | **Apple's analyzer on the Mac is not complete** | In macOS 27.3 `+[VCPSettlingEffectAnalyzer getSettlingEffectTimeRange:]` always returns an invalid range, so it answers `settlingEffectInvalidTimeRange` even for an iPhone's own photo. The real algorithm is only in iOS. Never call the audit "the same as Apple" |
+| **Cover in other colours than the movie** | The iPhone app took the cover from a BT.2020 source as it was, but encoded the movie in Rec. 709. The iPhone refused all of them ("Interpolation is gated (brightness)"). The cover of an encoded movie must come from the same decoded frame, in the same colours |
+| **Metadata on a finer clock than the frames** | The iPhone app wrote `live-photo-info` at 60000 units a second and the frames at 600. A difference of 1/60000 s gave `settlingEffectMetadataIntegrityFailure`. Round both to the 600 clock first |
 
 ## Lock Screen metadata
 Apple does not document this. It was worked out on 24 December 2026 from Apple's own analyzer in macOS 27.3,
@@ -55,6 +57,9 @@ The complete analyzer is only in iOS, but a small development app on a connected
   than 3:4: 38 of 44 failed `settlingEffectFRCGatingFailure`. 3:4, square and landscape up to 2208: all passed.
 - It plays about 13 frames before the main frame (0.41 s at 30 fps).
 - With the limits above, 12 of 12 clips passed: 1080×1920, 1920×1080, 2208×1242, and 884×1920 framed with settling.
+- Shaky movement fails `settlingEffectFRCGatingFailure` ("deformation"). A shaky 360×480 clip passed at 0 of 10 cover positions as it was, 2 of 10
+  enlarged to 720×960, 2 of 12 slowed only, and 20 of 20 enlarged and slowed (settling 0.4 and 0.8). The iPhone app does both with "Smooth motion"
+  (`SmoothMotion.swift`), on by itself below 960 pixels. In its own final output one of 7 positions still failed. Small size alone is not the cause: a calm clip passed at 360×480.
 - It also judges the motion itself. One of seven 884×1920 clips failed for that, and our audit cannot see it.
 
 ## Proven on a real iPhone

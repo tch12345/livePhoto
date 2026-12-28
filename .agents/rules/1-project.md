@@ -54,7 +54,8 @@ A collage stacks two or three videos; a shorter one starts again. On the Mac see
   low fps to 30 fps and >60 fps to 60 fps), unless the user turns on "Keep original video". `needed_render` in `commands.rs` decides.
 - Repeated frames (54 or 24 pictures a second stored as 60) are left out and the real ones spaced evenly around the cover, which
   stays in place. `analyze_motion` finds them, `FrameSchedule` in `WallpaperEdit.swift` spaces them. "Keep original video" turns it off.
-  Mac only: Windows and the iPhone app still copy the repeats, and a collage keeps them.
+  The iPhone app has one switch for settling, "Smooth motion" (`SmoothMotion.swift`), which also enlarges small videos.
+  Leaving out repeats is Mac only: Windows and the iPhone app still copy the repeats, and a collage keeps them.
 - `offset` is a share of the phone screen, positive is right and down. `zoom` 1 fills the screen.
 - Settling keeps the clip length, the cover time and the sound. Only the picture speed changes.
 - The preview must match the export. `PHONE_SHAPE` and `settleRate` in `app.js` copy `ClipEdit::CANVAS` and `SettleCurve`.

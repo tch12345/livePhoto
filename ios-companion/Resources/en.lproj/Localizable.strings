@@ -113,6 +113,10 @@
 "studio.mode.title" = "Keep original video";
 "studio.mode.reencodeHint" = "Encoded once to fit the Lock Screen";
 "studio.mode.passthroughHint" = "Copied as it is, with no quality loss";
+"studio.smooth.title" = "Smooth motion";
+"studio.smooth.help" = "Slows gently into the main frame, so your iPhone can play the motion on the Lock Screen. Turn it on if the iPhone says “Motion Not Available”. The video is encoded once, and small videos are enlarged. It helps most videos, but not every one.";
+"studio.smooth.smallHint" = "Small video: motion may not work on the Lock Screen";
+"studio.smooth.retryHint" = "If it says “Motion Not Available”, turn on Smooth motion and create it again.";
 "studio.create.button" = "Create Live Photo";
 "studio.create.preparing" = "Preparing…";
 "studio.create.extractingCover" = "Saving the main frame…";

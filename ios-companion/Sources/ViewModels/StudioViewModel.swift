@@ -22,6 +22,8 @@ final class StudioViewModel: ObservableObject {
     @Published var keyframeSec: Double = 1.88
     @Published var previewMode: StudioPreviewMode = .lockScreen
     @Published var losslessPassthrough: Bool = false
+    /// Slows into the cover frame. On by itself for small videos, which the Lock Screen otherwise refuses.
+    @Published var smoothMotion: Bool = false
     @Published var autoAdjustBannerVisible: Bool = false
 
     @Published var previewImage: UIImage?
@@ -95,8 +97,15 @@ final class StudioViewModel: ObservableObject {
         guard let meta = metadata else { return false }
         if !meta.isPassthroughCompatible { return true }
         if losslessPassthrough { return false }
+        if smoothMotion { return true }
         return WallpaperReadiness.lockScreenSize(width: meta.width, height: meta.height) != nil
             || WallpaperReadiness.lockScreenFPS(meta.fps) != nil
+    }
+
+    /// Too small for the Lock Screen unless the motion is smoothed.
+    var isSmallVideo: Bool {
+        guard let meta = metadata else { return false }
+        return SmoothMotion.enlargedSize(width: meta.width, height: meta.height) != nil
     }
 
     // MARK: - Load Picked Video
@@ -133,6 +142,7 @@ final class StudioViewModel: ObservableObject {
             durationSec = min(initialDur, probed.durationSec)
             keyframeSec = min(probed.durationSec, startSec + durationSec * 0.75)
             losslessPassthrough = false
+            smoothMotion = isSmallVideo
 
             await extractPreviewNow(at: keyframeSec)
         } catch {
@@ -269,6 +279,7 @@ final class StudioViewModel: ObservableObject {
                 durationSec: durationSec,
                 keyframeSec: keyframeSec,
                 losslessPassthrough: losslessPassthrough,
+                smoothMotion: smoothMotion,
                 autoAdjustSize: resize,
                 targetFPS: targetFPS,
                 destinationDir: destinationDir,

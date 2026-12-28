@@ -113,6 +113,10 @@
 "studio.mode.title" = "保留原始视频";
 "studio.mode.reencodeHint" = "将编码一次以适配锁屏";
 "studio.mode.passthroughHint" = "原样复制，画质无损";
+"studio.smooth.title" = "平滑动态";
+"studio.smooth.help" = "画面会缓缓放慢到主画面，让 iPhone 能在锁屏上播放动态。如果 iPhone 提示“动态效果不可用”，请打开此项。视频会编码一次，较小的视频会放大。对大多数视频有效，但并非全部。";
+"studio.smooth.smallHint" = "视频较小：锁屏上可能无法播放动态";
+"studio.smooth.retryHint" = "如果提示“动态效果不可用”，请打开“平滑动态”后重新制作。";
 "studio.create.button" = "生成实况照片";
 "studio.create.preparing" = "正在准备…";
 "studio.create.extractingCover" = "正在保存主画面…";

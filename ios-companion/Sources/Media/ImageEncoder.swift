@@ -149,7 +149,11 @@ enum ImageEncoder {
         generator.requestedTimeToleranceAfter = .zero
         let targetTime = CMTime(seconds: max(0.0, timeSec), preferredTimescale: 600)
         let cgImage = try await generator.image(at: targetTime).image
+        return try writeStill(cgImage, assetId: assetId, outputDir: outputDir)
+    }
 
+    /// Writes a decoded frame as the HEIC/JPEG cover still carrying Apple MakerNote `"17"` = `assetId`.
+    static func writeStill(_ cgImage: CGImage, assetId: String, outputDir: URL) throws -> URL {
         let heicURL = outputDir.appendingPathComponent("cover.heic")
         let props: [CFString: Any] = [
             kCGImageDestinationLossyCompressionQuality: 0.96,

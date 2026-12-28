@@ -18,7 +18,7 @@ When your change makes one of them wrong, update it in the same change.
 3. Only a real iPhone can prove a wallpaper works. Until someone has tested one, say "not tested on iPhone".
 
 ## Conversion
-4. H.264/HEVC is passed through, never re-encoded. Re-encode only when passthrough is impossible, the user changed the picture, the video is too large for the Lock Screen (`lock_screen_size`), or repeated frames make it stutter (`analyze_motion`), and tell the user when it happens.
+4. H.264/HEVC is passed through, never re-encoded. Re-encode only when passthrough is impossible, the user changed the picture, the video is too small (iPhone app) or too large for the Lock Screen (`lock_screen_size`), or repeated frames make it stutter (`analyze_motion`), and tell the user when it happens.
 5. A partial file is an error, never a success. Keep the reader status check, the audio error check and `verifyPairedMovie`.
 6. The HEIC and MOV must share one asset ID, and the cover must be the same frame as `still-image-time`. Keep all three Lock Screen metadata entries (see `3-traps.md`).
 7. Any change to conversion needs a real end-to-end run that reopens the output and checks frame count, duration, asset ID and orientation.

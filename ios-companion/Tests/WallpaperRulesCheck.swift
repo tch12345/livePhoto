@@ -57,6 +57,15 @@ private enum WallpaperRulesCheck {
             expect(Rules.lockScreenSize(width: item.width, height: item.height).map { [$0.width, $0.height] }, item.resized, "\(item.name), size")
             expect(Rules.lockScreenFPS(item.fps), item.adjusted_fps, "\(item.name), fps")
         }
+        // Smooth motion: the cover and the length stay in place, the picture slows down before the cover.
+        let curve = SettleCurve(duration: 2, cover: 1.5, strength: SmoothMotion.strength)
+        expect([0, 1.5, 2].map { (curve.sourceTime($0) * 1000).rounded() }, [0, 1500, 2000], "smooth motion, fixed points")
+        expect(curve.sourceTime(1.5) - curve.sourceTime(1.4) < 0.07, true, "smooth motion, slow before the cover")
+        let times = (0...120).map { curve.sourceTime(Double($0) / 60) }
+        expect(zip(times, times.dropFirst()).allSatisfy { $0 < $1 }, true, "smooth motion, never backwards")
+        expect(SmoothMotion.enlargedSize(width: 360, height: 480), PixelSize(width: 720, height: 960), "small video, enlarged")
+        expect(SmoothMotion.enlargedSize(width: 1080, height: 1920), nil, "large video, not enlarged")
+
         print("\(spec.cases.count) clips checked, \(failures) differences")
         exit(failures == 0 ? 0 : 1)
     }

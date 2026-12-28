@@ -7,5 +7,6 @@ trap 'rm -rf "$OUT"' EXIT
 xcrun swiftc -parse-as-library -o "$OUT/check" \
   ios-companion/Sources/Models/WallpaperReadiness.swift \
   ios-companion/Sources/Models/L10n.swift \
+  ios-companion/Sources/Models/SmoothMotion.swift \
   ios-companion/Tests/WallpaperRulesCheck.swift
 "$OUT/check" spec/wallpaper-rules.json

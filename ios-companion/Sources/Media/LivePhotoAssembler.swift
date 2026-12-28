@@ -127,6 +127,7 @@ struct LivePhotoAssembler: LivePhotoAssembling {
         let audioTracks = (try? await asset.loadTracks(withMediaType: .audio)) ?? []
         let audioTrack = audioTracks.first
 
+        let sourceClock = try await videoTrack.load(.naturalTimeScale)
         let (preferredTransform, naturalSize, nominalFrameRate, videoFormatDescs) = try await videoTrack.load(
             .preferredTransform,
             .naturalSize,
@@ -161,6 +162,7 @@ struct LivePhotoAssembler: LivePhotoAssembling {
                         preferredTransform: preferredTransform,
                         naturalSize: naturalSize,
                         nominalFrameRate: nominalFrameRate,
+                        sourceClock: sourceClock,
                         videoFormatDesc: videoFormatDescs.first,
                         audioFormatDesc: audioFormatDescs.first,
                         timeRange: timeRange,
@@ -194,6 +196,7 @@ struct LivePhotoAssembler: LivePhotoAssembling {
         preferredTransform: CGAffineTransform,
         naturalSize: CGSize,
         nominalFrameRate: Float,
+        sourceClock: CMTimeScale,
         videoFormatDesc: CMFormatDescription?,
         audioFormatDesc: CMFormatDescription?,
         timeRange: CMTimeRange,
@@ -253,6 +256,8 @@ struct LivePhotoAssembler: LivePhotoAssembling {
             sourceFormatHint: canPassthrough ? videoFormatDesc : nil
         )
         videoWriterInput.expectsMediaDataInRealTime = false
+        // The clock of the source holds every frame exactly, see `VideoStudioEngine`.
+        videoWriterInput.mediaTimeScale = max(600, sourceClock)
         videoWriterInput.transform = preferredTransform
         guard writer.canAdd(videoWriterInput) else {
             throw CompanionError.exportFailed("Could not add video writer input")
@@ -282,6 +287,7 @@ struct LivePhotoAssembler: LivePhotoAssembling {
             if let infoFormat = try? LockScreenMetadata.createLivePhotoInfoFormat(frameSize: naturalSize) {
                 let infoIn = AVAssetWriterInput(mediaType: .metadata, outputSettings: nil, sourceFormatHint: infoFormat)
                 infoIn.expectsMediaDataInRealTime = false
+                infoIn.mediaTimeScale = max(600, sourceClock)
                 if writer.canAdd(infoIn) {
                     writer.add(infoIn)
                     infoWriterInput = infoIn

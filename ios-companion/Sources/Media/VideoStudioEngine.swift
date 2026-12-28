@@ -1,6 +1,7 @@
 @preconcurrency import AVFoundation
 import CoreGraphics
 import CoreImage
+import CoreImage.CIFilterBuiltins
 import CoreMedia
 import CoreVideo
 import Foundation
@@ -27,6 +28,8 @@ struct StudioCreationResult: Equatable, Sendable {
     let height: Int
     let fps: Double
     let frameCount: Int
+    /// The motion slows into the cover.
+    let smoothMotion: Bool
     /// Measured: the cover marks a real frame of the finished movie.
     let coverOnFrame: Bool
     let wallpaperReady: Bool
@@ -44,6 +47,7 @@ protocol VideoStudioProcessing: Sendable {
         durationSec: Double,
         keyframeSec: Double,
         losslessPassthrough: Bool,
+        smoothMotion: Bool,
         autoAdjustSize: PixelSize?,
         targetFPS: Double?,
         destinationDir: URL,
@@ -168,6 +172,7 @@ struct VideoStudioEngine: VideoStudioProcessing {
         durationSec: Double,
         keyframeSec: Double,
         losslessPassthrough: Bool,
+        smoothMotion: Bool,
         autoAdjustSize: PixelSize?,
         targetFPS: Double?,
         destinationDir: URL,
@@ -188,6 +193,7 @@ struct VideoStudioEngine: VideoStudioProcessing {
         }
         let audioTrack = (try? await asset.loadTracks(withMediaType: .audio))?.first
 
+        let sourceClock = try await videoTrack.load(.naturalTimeScale)
         let (preferredTransform, naturalSize, nominalFrameRate, videoFormatDescs, trackTimeRange, trackSegments) = try await videoTrack.load(
             .preferredTransform,
             .naturalSize,
@@ -209,28 +215,20 @@ struct VideoStudioEngine: VideoStudioProcessing {
         let clampedKeyframe = max(clampedStart, min(keyframeSec, clampedStart + clampedDuration))
         let keyframeOffsetSec = max(0.0, min(clampedKeyframe - clampedStart, clampedDuration))
 
-        // Step 1: Full-resolution cover still (keeps original 4K sharpness even when video scales for Lock Screen)
-        onProgress(0.18, L10n.tr("studio.create.extractingCover"))
-        let stagedCoverURL = try await ImageEncoder.writeVideoFrameStillWithAssetId(
-            asset: asset,
-            timeSec: clampedKeyframe,
-            assetId: assetId,
-            outputDir: stagingDir
-        )
-        let previewJPEGData = ImageEncoder.makePreviewJPEG(from: stagedCoverURL, maxPixelSize: 900)
-
-        // Step 2: Decide lossless passthrough vs single-pass HEVC re-encode.
+        // Step 1: Decide lossless passthrough vs single-pass HEVC re-encode.
         // Cutting at a non-zero start time with passthrough copies hidden pre-roll frames from the
         // previous IDR keyframe, which can leave the visible clip with zero keyframes and cause iOS
         // Lock Screen FRC to reject motion. Re-encode cleanly for non-zero starts unless the user
         // explicitly locked lossless passthrough.
         let effectiveResize = losslessPassthrough ? nil : autoAdjustSize
         let effectiveTargetFPS = losslessPassthrough ? nil : targetFPS
+        let settling = smoothMotion && !losslessPassthrough
         let needsCleanStartKeyframe = !losslessPassthrough && clampedStart > 0.05
         let usePassthrough = meta.isPassthroughCompatible
             && effectiveResize == nil
             && effectiveTargetFPS == nil
             && !needsCleanStartKeyframe
+            && !settling
 
         let stagedMovURL = stagingDir.appendingPathComponent("paired.mov")
         let timeRange = CMTimeRange(
@@ -244,7 +242,8 @@ struct VideoStudioEngine: VideoStudioProcessing {
             onProgress(0.45, L10n.tr("studio.create.encoding"))
         }
 
-        let modeString: String = try await withCheckedThrowingContinuation { continuation in
+        // Step 2: Write the movie. An encoded one also returns its cover frame in full resolution.
+        let (modeString, encodedCover): (String, CGImage?) = try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
                 do {
                     if usePassthrough {
@@ -255,6 +254,7 @@ struct VideoStudioEngine: VideoStudioProcessing {
                             preferredTransform: preferredTransform,
                             naturalSize: naturalSize,
                             nominalFrameRate: nominalFrameRate,
+                            sourceClock: sourceClock,
                             trackEnd: trackEnd,
                             videoFormatDesc: videoFormatDescs.first,
                             audioFormatDesc: audioFormatDescs.first,
@@ -263,10 +263,11 @@ struct VideoStudioEngine: VideoStudioProcessing {
                             assetId: assetId,
                             outputURL: stagedMovURL
                         )
-                        continuation.resume(returning: "passthrough")
+                        continuation.resume(returning: ("passthrough", nil))
                     } else {
-                        let outSize = effectiveResize ?? PixelSize(width: meta.width, height: meta.height)
-                        try Self.writeEncodedPairedMovie(
+                        let enlarged = settling ? SmoothMotion.enlargedSize(width: meta.width, height: meta.height) : nil
+                        let outSize = effectiveResize ?? enlarged ?? PixelSize(width: meta.width, height: meta.height)
+                        let cover = try Self.writeEncodedPairedMovie(
                             asset: asset,
                             videoTrack: videoTrack,
                             audioTrack: audioTrack,
@@ -278,17 +279,34 @@ struct VideoStudioEngine: VideoStudioProcessing {
                             timeRange: timeRange,
                             keyframeOffsetSec: keyframeOffsetSec,
                             outputSize: outSize,
-                            targetFPS: effectiveTargetFPS,
+                            targetFPS: settling ? SmoothMotion.frameRate : effectiveTargetFPS,
+                            settle: settling ? SmoothMotion.strength : 0,
                             assetId: assetId,
                             outputURL: stagedMovURL
                         )
-                        continuation.resume(returning: "hevc")
+                        continuation.resume(returning: ("hevc", cover))
                     }
                 } catch {
                     continuation.resume(throwing: error)
                 }
             }
         }
+
+        // The cover of an encoded movie comes from the same decoded frame and has the same colours. A cover in
+        // the colours of a wide-gamut source looks brighter or darker than the movie, and the iPhone refuses it.
+        onProgress(0.70, L10n.tr("studio.create.extractingCover"))
+        let stagedCoverURL: URL
+        if let encodedCover {
+            stagedCoverURL = try ImageEncoder.writeStill(encodedCover, assetId: assetId, outputDir: stagingDir)
+        } else {
+            stagedCoverURL = try await ImageEncoder.writeVideoFrameStillWithAssetId(
+                asset: asset,
+                timeSec: clampedKeyframe,
+                assetId: assetId,
+                outputDir: stagingDir
+            )
+        }
+        let previewJPEGData = ImageEncoder.makePreviewJPEG(from: stagedCoverURL, maxPixelSize: 900)
 
         // Step 3: Reopen and verify the finalized MOV (all 3 Lock Screen metadata entries + real frame count)
         onProgress(0.76, L10n.tr("studio.create.verifying"))
@@ -363,8 +381,10 @@ struct VideoStudioEngine: VideoStudioProcessing {
             height: verified.height,
             fps: verified.fps,
             frameCount: verified.frameCount,
+            smoothMotion: settling,
             coverOnFrame: verified.coverOnFrame,
-            wallpaperReady: report.ready && verified.coverOnFrame,
+            wallpaperReady: report.ready && verified.coverOnFrame
+                && (settling || SmoothMotion.enlargedSize(width: verified.width, height: verified.height) == nil),
             wallpaperScore: report.score
         )
     }
@@ -388,6 +408,7 @@ struct VideoStudioEngine: VideoStudioProcessing {
         preferredTransform: CGAffineTransform,
         naturalSize: CGSize,
         nominalFrameRate: Float,
+        sourceClock: CMTimeScale,
         trackEnd: CMTime,
         videoFormatDesc: CMFormatDescription?,
         audioFormatDesc: CMFormatDescription?,
@@ -430,6 +451,8 @@ struct VideoStudioEngine: VideoStudioProcessing {
             sourceFormatHint: videoFormatDesc
         )
         videoWriterInput.expectsMediaDataInRealTime = false
+        // 600 units a second cannot hold 29.97 fps exactly; a frame and its entry were then rounded apart.
+        videoWriterInput.mediaTimeScale = max(600, sourceClock)
         videoWriterInput.transform = preferredTransform
         guard writer.canAdd(videoWriterInput) else {
             throw CompanionError.exportFailed("Could not add video track")
@@ -455,6 +478,7 @@ struct VideoStudioEngine: VideoStudioProcessing {
         let infoFormat = try LockScreenMetadata.createLivePhotoInfoFormat(frameSize: naturalSize)
         let infoWriterInput = AVAssetWriterInput(mediaType: .metadata, outputSettings: nil, sourceFormatHint: infoFormat)
         infoWriterInput.expectsMediaDataInRealTime = false
+        infoWriterInput.mediaTimeScale = max(600, sourceClock)
         let infoAdaptor = AVAssetWriterInputMetadataAdaptor(assetWriterInput: infoWriterInput)
         guard writer.canAdd(infoWriterInput) else {
             throw CompanionError.exportFailed("Could not add live-photo-info track")
@@ -673,9 +697,10 @@ struct VideoStudioEngine: VideoStudioProcessing {
         keyframeOffsetSec: Double,
         outputSize: PixelSize,
         targetFPS: Double?,
+        settle: Double,
         assetId: String,
         outputURL: URL
-    ) throws {
+    ) throws -> CGImage {
         if FileManager.default.fileExists(atPath: outputURL.path) {
             try FileManager.default.removeItem(at: outputURL)
         }
@@ -699,6 +724,9 @@ struct VideoStudioEngine: VideoStudioProcessing {
         let wantedCover = max(0.0, min(keyframeOffsetSec, clipLength))
         let coverOffset = sourceOffsets.last(where: { $0 <= wantedCover + 0.001 }) ?? firstOffset
 
+        let settling = settle > 0.001
+        let curve = SettleCurve(duration: clipLength, cover: coverOffset, strength: settle)
+
         let outputOffsets: [Double]
         if let rate = targetFPS {
             let before = Int((coverOffset * rate).rounded())
@@ -713,10 +741,16 @@ struct VideoStudioEngine: VideoStudioProcessing {
             throw CompanionError.exportFailed("No output frames computed")
         }
 
+        // The movie counts 600 units a second. Every time is rounded to that clock here, so a frame, its
+        // live-photo-info entry and the cover agree exactly. A difference of 1/60000 s was refused by iOS.
+        func movieTime(_ offset: Double) -> CMTime {
+            CMTimeAdd(timeRange.start, CMTime(value: CMTimeValue((offset * 600).rounded()), timescale: 600))
+        }
+
         let outputFrameRanges: [CMTimeRange] = outputOffsets.enumerated().compactMap { idx, relSec in
-            let start = CMTimeAdd(timeRange.start, CMTime(seconds: relSec, preferredTimescale: 60000))
+            let start = movieTime(relSec)
             let endSec = idx + 1 < outputOffsets.count ? outputOffsets[idx + 1] : clipLength
-            let end = CMTimeAdd(timeRange.start, CMTime(seconds: max(relSec + 0.001, endSec), preferredTimescale: 60000))
+            let end = movieTime(max(relSec + 1.0 / 600, endSec))
             return end > start ? CMTimeRange(start: start, end: end) : nil
         }
 
@@ -829,7 +863,7 @@ struct VideoStudioEngine: VideoStudioProcessing {
             ),
         ]
         let maxStillStart = CMTimeSubtract(timeRange.end, CMTime(value: 2, timescale: 600))
-        let rawStillStart = CMTimeAdd(timeRange.start, CMTime(seconds: coverOffset, preferredTimescale: 60000))
+        let rawStillStart = movieTime(coverOffset)
         let tolerance = CMTime(value: 1, timescale: 1000)
         let snappedStillStart = outputFrameRanges.last(where: { CMTimeCompare($0.start, CMTimeAdd(rawStillStart, tolerance)) <= 0 })?.start
             ?? outputFrameRanges.first?.start
@@ -872,6 +906,17 @@ struct VideoStudioEngine: VideoStudioProcessing {
             return nil
         }
 
+        func scaledToCanvas(_ image: CIImage) -> CIImage {
+            let extent = image.extent
+            let sx = canvasRect.width / max(1, extent.width)
+            let sy = canvasRect.height / max(1, extent.height)
+            return image
+                .transformed(by: CGAffineTransform(translationX: -extent.minX, y: -extent.minY))
+                .transformed(by: CGAffineTransform(scaleX: sx, y: sy), highQualityDownsample: true)
+                .clampedToExtent()
+                .cropped(to: canvasRect)
+        }
+
         guard var currentFrame = readNextFrame() else {
             reader.cancelReading()
             writer.cancelWriting()
@@ -879,6 +924,8 @@ struct VideoStudioEngine: VideoStudioProcessing {
         }
         var upcomingFrame = readNextFrame()
 
+        let coverIdx = outputOffsets.lastIndex(where: { $0 <= coverOffset + 0.0005 }) ?? 0
+        var coverImage: CGImage?
         var nextVideoIdx = 0
         var nextInfoIdx = 0
         var audioDone = (audioPipe == nil)
@@ -889,17 +936,29 @@ struct VideoStudioEngine: VideoStudioProcessing {
             if nextVideoIdx < outputOffsets.count && videoInput.isReadyForMoreMediaData {
                 try autoreleasepool {
                     let targetSec = outputOffsets[nextVideoIdx]
-                    while let next = upcomingFrame, next.timeSec <= targetSec + 0.001 {
+                    let sourceSec = settling ? curve.sourceTime(targetSec) : targetSec
+                    while let next = upcomingFrame, next.timeSec <= sourceSec + 0.001 {
                         currentFrame = next
                         upcomingFrame = readNextFrame()
                     }
-                    let srcExtent = currentFrame.image.extent
-                    let sx = canvasRect.width / max(1, srcExtent.width)
-                    let sy = canvasRect.height / max(1, srcExtent.height)
-                    let scaled = currentFrame.image
-                        .transformed(by: CGAffineTransform(translationX: -srcExtent.minX, y: -srcExtent.minY))
-                        .transformed(by: CGAffineTransform(scaleX: sx, y: sy), highQualityDownsample: true)
-                        .cropped(to: canvasRect)
+                    if nextVideoIdx == coverIdx {
+                        let full = currentFrame.image
+                        coverImage = ciContext.createCGImage(
+                            full, from: full.extent, format: .RGBA8, colorSpace: rec709ColorSpace
+                        )
+                    }
+                    var picture = scaledToCanvas(currentFrame.image)
+                    // Slow parts mix neighbouring frames; repeating one would stutter. The cover stays one real frame.
+                    if settling, let next = upcomingFrame, next.timeSec > currentFrame.timeSec {
+                        let mix = min(1, (sourceSec - currentFrame.timeSec) / (next.timeSec - currentFrame.timeSec))
+                        if mix > 0.02 {
+                            let blend = CIFilter.dissolveTransition()
+                            blend.inputImage = picture
+                            blend.targetImage = scaledToCanvas(next.image)
+                            blend.time = Float(mix)
+                            picture = blend.outputImage?.cropped(to: canvasRect) ?? picture
+                        }
+                    }
 
                     var outBuffer: CVPixelBuffer?
                     guard let pool = pixelAdaptor.pixelBufferPool,
@@ -910,9 +969,9 @@ struct VideoStudioEngine: VideoStudioProcessing {
                     CVBufferSetAttachment(buffer, kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_709_2, .shouldPropagate)
                     CVBufferSetAttachment(buffer, kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_ITU_R_709_2, .shouldPropagate)
                     CVBufferSetAttachment(buffer, kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_709_2, .shouldPropagate)
-                    ciContext.render(scaled, to: buffer, bounds: canvasRect, colorSpace: rec709ColorSpace)
+                    ciContext.render(picture, to: buffer, bounds: canvasRect, colorSpace: rec709ColorSpace)
 
-                    let presentation = CMTimeAdd(timeRange.start, CMTime(seconds: targetSec, preferredTimescale: 60000))
+                    let presentation = movieTime(targetSec)
                     guard pixelAdaptor.append(buffer, withPresentationTime: presentation) else {
                         throw writer.error ?? CompanionError.exportFailed("Could not append encoded video frame")
                     }
@@ -983,6 +1042,10 @@ struct VideoStudioEngine: VideoStudioProcessing {
         guard writer.status == .completed else {
             throw writer.error ?? CompanionError.exportFailed("Writer failed to finalize HEVC MOV")
         }
+        guard let coverImage else {
+            throw CompanionError.exportFailed("Could not render the cover frame")
+        }
+        return coverImage
     }
 
     // MARK: - Frame Verification & Post-Write Measurement

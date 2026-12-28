@@ -123,6 +123,22 @@ struct StudioInspectorView: View {
             )
             .font(.caption)
             .foregroundStyle(.secondary)
+
+            HStack(spacing: 0) {
+                Text(L10n.tr("studio.smooth.title"))
+                    .font(.subheadline.weight(.medium))
+                HelpTip("studio.smooth.help")
+                Spacer(minLength: 4)
+                Toggle(L10n.tr("studio.smooth.title"), isOn: $viewModel.smoothMotion)
+                    .labelsHidden()
+            }
+            .disabled(viewModel.losslessPassthrough)
+            .padding(.top, 10)
+            if viewModel.isSmallVideo && (viewModel.losslessPassthrough || !viewModel.smoothMotion) {
+                Text(L10n.tr("studio.smooth.smallHint"))
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+            }
         }
         .quietCard()
     }
@@ -158,6 +174,13 @@ struct StudioInspectorView: View {
                 }
             }
 
+            // The iPhone also judges the movement itself, which the app cannot measure.
+            if !result.smoothMotion {
+                Text(L10n.tr("studio.smooth.retryHint"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 10) { resultButtons(result) }
                 VStack(spacing: 8) { resultButtons(result) }
@@ -172,7 +195,10 @@ struct StudioInspectorView: View {
                     appleFlagRow("settlingEffectInvalidTimeRange", failed: !result.coverOnFrame)
                     appleFlagRow("appResolutionLimit", failed: resFail)
                     appleFlagRow("appDurationRange", failed: durFail)
-                    appleFlagRow("settlingEffectFRCGatingFailure", failed: !result.wallpaperReady && result.coverOnFrame && !durFail && !resFail)
+                    // Only a likely failure is listed: whether the movement passes is known only to the iPhone.
+                    if !result.wallpaperReady && result.coverOnFrame && !durFail && !resFail {
+                        appleFlagRow("settlingEffectFRCGatingFailure", failed: true)
+                    }
                 }
                 .padding(.top, 6)
             } label: {
