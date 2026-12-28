@@ -104,7 +104,7 @@ These are the user's real files. Do not delete or edit them while testing.
 
 - Use the colour variables at the top of `styles/base.css`, never fixed colours. Check light and dark.
 - Blue is the accent, gold marks the cover frame, green means good, orange is a warning, red is an error.
-- The icon shows video frames becoming a photo. The sidebar symbol matches it. Edit `generate-icon.swift`, never the PNGs.
+- The icon shows video frames becoming a photo. The sidebar symbol matches it. Edit `generate-icon.swift`, never the PNGs, and run it for Android too (`--android`): Android once kept an old logo.
 - The Create button must stay visible, and messages must not cover controls.
 - **Quiet by default**, the same on every screen of the desktop, iPhone and iPad apps:
   1. One short line per thing. A longer explanation goes behind `?` (`data-help` in HTML, `HelpTip` in SwiftUI).

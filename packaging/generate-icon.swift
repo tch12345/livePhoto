@@ -1,12 +1,15 @@
 // Draws the LivePhoto Studio icon: video frames sliding into one finished portrait photo.
 // Usage: swift generate-icon.swift <output folder>
-// Writes icon.png, 32x32.png, 128x128.png, 128x128@2x.png and icon.icns, the names Tauri expects.
+//        swift generate-icon.swift --android android-companion/app/src/main/res
+// Writes icon.png, 32x32.png, 128x128.png, 128x128@2x.png and icon.icns, the names Tauri expects. The iPhone app uses icon.png.
+// With --android it writes the front layer of the Android icon. Its blue background is ic_launcher_background.xml.
 import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
-guard CommandLine.arguments.count == 2 else { fatalError("usage: generate-icon.swift <output folder>") }
-let out = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
+let forAndroid = CommandLine.arguments.count == 3 && CommandLine.arguments[1] == "--android"
+guard CommandLine.arguments.count == 2 || forAndroid else { fatalError("usage: generate-icon.swift [--android] <output folder>") }
+let out = URL(fileURLWithPath: CommandLine.arguments.last!, isDirectory: true)
 let srgb = CGColorSpace(name: CGColorSpace.sRGB)!
 
 func color(_ hex: UInt32, _ alpha: CGFloat = 1) -> CGColor {
@@ -31,25 +34,29 @@ func fill(_ ctx: CGContext, _ path: CGPath, top: CGColor, bottom: CGColor) {
 }
 
 /// All coordinates are on a 1024 grid with the origin at the top left.
-func render(_ pixels: Int) -> CGImage {
+/// The front layer for Android has no plate: Android shows the middle 72 of 108 units, which is where the plate would be.
+func render(_ pixels: Int, androidFront: Bool = false) -> CGImage {
     let ctx = CGContext(data: nil, width: pixels, height: pixels, bitsPerComponent: 8, bytesPerRow: 0,
                         space: srgb, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
-    let scale = CGFloat(pixels) / 1024
-    ctx.translateBy(x: 0, y: CGFloat(pixels))
+    let scale = androidFront ? CGFloat(pixels) / 108 * 72 / 824 : CGFloat(pixels) / 1024
+    let margin = androidFront ? CGFloat(pixels) / 6 - 100 * scale : 0
+    ctx.translateBy(x: margin, y: CGFloat(pixels) - margin)
     ctx.scaleBy(x: scale, y: -scale)
     let small = pixels <= 32
 
     // Base plate, on Apple's 824-point macOS icon grid.
-    let plate = rounded(CGRect(x: 100, y: 100, width: 824, height: 824), 186)
-    ctx.saveGState()
-    ctx.setShadow(offset: CGSize(width: 0, height: -10 * scale), blur: 22 * scale, color: color(0x000000, 0.28))
-    ctx.addPath(plate)
-    ctx.setFillColor(color(0x007AFF))
-    ctx.fillPath()
-    ctx.restoreGState()
-    fill(ctx, plate, top: color(0x47B0FF), bottom: color(0x0059DB))
-    ctx.addPath(plate)
-    ctx.clip()
+    if !androidFront {
+        let plate = rounded(CGRect(x: 100, y: 100, width: 824, height: 824), 186)
+        ctx.saveGState()
+        ctx.setShadow(offset: CGSize(width: 0, height: -10 * scale), blur: 22 * scale, color: color(0x000000, 0.28))
+        ctx.addPath(plate)
+        ctx.setFillColor(color(0x007AFF))
+        ctx.fillPath()
+        ctx.restoreGState()
+        fill(ctx, plate, top: color(0x47B0FF), bottom: color(0x0059DB))
+        ctx.addPath(plate)
+        ctx.clip()
+    }
 
     // Earlier video frames, fading out to the left. Tiny sizes keep only one.
     let photo = small ? CGRect(x: 400, y: 212, width: 400, height: 600)
@@ -109,6 +116,13 @@ func write(_ image: CGImage, _ url: URL) {
 }
 
 let files = FileManager.default
+if forAndroid {
+    let folder = out.appendingPathComponent("mipmap-xxxhdpi")
+    try files.createDirectory(at: folder, withIntermediateDirectories: true)
+    write(render(432, androidFront: true), folder.appendingPathComponent("ic_launcher_foreground.png"))
+    print("wrote the Android icon to \(folder.path)")
+    exit(0)
+}
 let iconset = files.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).iconset")
 try files.createDirectory(at: out, withIntermediateDirectories: true)
 try files.createDirectory(at: iconset, withIntermediateDirectories: true)
