@@ -198,10 +198,10 @@ pub async fn send_via_bluetooth(
         #[cfg(not(target_os = "windows"))]
         {
             let _ = (image_path, video_path, keyframe_offset_sec, paths, settings, cache_use);
-            return Err(CommandError::new(
+            Err(CommandError::new(
                 "bluetooth_unsupported",
                 "Bluetooth OBEX file transfer is Windows-to-Android only; use AirDrop or Wi-Fi QR on macOS",
-            ));
+            ))
         }
 
         #[cfg(target_os = "windows")]
@@ -1120,10 +1120,15 @@ pub async fn get_cache_summary(state: State<'_, AppState>) -> Result<CacheSummar
 pub async fn clear_cache(state: State<'_, AppState>) -> Result<CacheSummary, CommandError> {
     let (paths, cache_use, open_video) =
         (state.paths.clone(), state.cache_use.clone(), state.open_video.clone());
+    let upload = state.upload.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let _clearing = cache_use
             .try_write()
             .map_err(|_| CommandError::new("cache_busy", "A conversion or import is running"))?;
+        // Files from a phone arrive in the cache folder.
+        if upload.lock().map_err(CommandError::internal)?.as_ref().is_some_and(transfer::UploadSession::is_busy) {
+            return Err(CommandError::new("cache_busy", "A phone is sending files"));
+        }
         let open_video = open_video.lock().map_err(CommandError::internal)?.clone();
         Ok(paths.clear_cache(open_video.as_deref())?)
     })
@@ -1180,15 +1185,17 @@ mod tests {
             ((1440, 2560), false, (1080, 1920)),
             ((2160, 3840), false, (1080, 1920)),
             ((3840, 2160), true, (1080, 1920)),
-            ((3840, 2160), false, (1920, 1080)),
+            ((3840, 2160), false, (2208, 1242)),
             ((1440, 1440), false, (1440, 1440)),
-            ((2880, 2160), false, (1920, 1440)),
+            ((2880, 2160), false, (2208, 1656)),
             // The shape of iPhone and iPad photos, and iPad screens
-            ((3024, 4032), false, (1440, 1920)),
-            ((4032, 3024), true, (1440, 1920)),
+            ((3024, 4032), false, (1656, 2208)),
+            ((4032, 3024), true, (1656, 2208)),
             ((1440, 1920), false, (1440, 1920)),
             ((1668, 2388), false, (1342, 1920)),
-            ((2064, 2752), false, (1440, 1920)),
+            ((2064, 2752), false, (1656, 2208)),
+            // The largest size that is copied, not made smaller
+            ((2208, 2208), false, (2208, 2208)),
         ] {
             let name = format!("{width}x{height}{}", if rotated { " rotated" } else { "" });
             let folder = dir.join(&name);
@@ -1218,5 +1225,81 @@ mod tests {
             assert!(evaluate_wallpaper_readiness(&movie, 0.0, movie.duration_sec, 1.0).ready, "{name}");
         }
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn audit(path: &str) -> LivePhotoAuditReport {
+        tauri::async_runtime::block_on(audit_live_photo(path.into())).unwrap()
+    }
+
+    /// Whatever moment is chosen as the cover, the finished file must mark a real frame, carry a date and
+    /// become a real MP4 for Android.
+    #[test]
+    fn blackbox_exports_pass_the_audit_and_become_android_photos() {
+        let Ok(clip) = std::env::var("LP_BLACKBOX_VIDEO") else {
+            eprintln!("Skipping blackbox_exports (LP_BLACKBOX_VIDEO not set)");
+            return;
+        };
+        let dir = std::env::temp_dir().join(format!("lp-audit-{}", std::process::id()));
+        // The last two covers lie between two frames of the 30 fps clip.
+        for (index, (start, cover, passthrough)) in
+            [(0.0, 1.8, true), (0.75, 2.55, true), (0.4, 2.013, false)].into_iter().enumerate()
+        {
+            let out = dir.join(index.to_string()).to_string_lossy().into_owned();
+            let made = platform::convert_video_to_live_photo(&clip, &out, start, 2.5, cover, passthrough).unwrap();
+            let report = audit(&made.pvt_path);
+            assert!(report.can_enable_settling, "{}", report.apple_status_dump);
+            assert!((-1_700_000..=0).contains(&report.timing_delta_ns.unwrap()), "{:?}", report.timing_delta_ns);
+            let status = |id: &str| report.flags.iter().find(|f| f.id == id).unwrap().status;
+            assert_eq!(status("timestamp_integrity"), livephoto_core::CheckStatus::Pass);
+            assert_eq!(status("video_quality_gating"), livephoto_core::CheckStatus::Pass);
+
+            let photo = transfer::build_android_motion_photo_bytes(
+                Path::new(&made.image_path), Path::new(&made.video_path), made.keyframe_offset_sec).unwrap();
+            let video = extract_android_motion_photo(&photo).unwrap().video_bytes;
+            assert_ne!(&video[8..12], b"qt  ", "Android shows a QuickTime file as a still");
+            let mp4 = dir.join(format!("{index}.mp4"));
+            fs::write(&mp4, &video).unwrap();
+            let copy = platform::probe_video(&mp4.to_string_lossy()).unwrap();
+            assert_eq!((copy.width, copy.height, copy.has_audio), (made.width, made.height, true));
+            assert!((copy.duration_sec - made.duration_sec).abs() < 0.1, "{} s", copy.duration_sec);
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn blackbox_collage_stacks_and_repeats_videos() {
+        let Ok(clip) = std::env::var("LP_BLACKBOX_VIDEO") else {
+            eprintln!("Skipping blackbox_collage (LP_BLACKBOX_VIDEO not set)");
+            return;
+        };
+        let dir = std::env::temp_dir().join(format!("lp-collage-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        // Shorter than the clip, so it has to start again once. That jump is only a warning.
+        let short = platform::convert_video_to_live_photo(
+            &clip, &dir.join("short").to_string_lossy(), 1.0, 1.5, 1.8, false).unwrap().video_path;
+        for (name, settle, extras) in [("two", 0.0, vec![short.clone()]), ("three", 0.5, vec![short, clip.clone()])] {
+            let request = ConversionRequest {
+                video_path: clip.clone(),
+                start_sec: 0.5,
+                duration_sec: 2.5,
+                keyframe_sec: 2.4,
+                lossless_passthrough: true,
+                output_dir: None,
+                edit: Some(ClipEdit { settle, collage_videos: extras, ..ClipEdit::UNCHANGED }),
+            };
+            let staging = dir.join(name);
+            let made = convert_into_staging(&request, &staging).unwrap();
+            assert_eq!((made.width, made.height), ClipEdit::CANVAS);
+            assert!((made.duration_sec - 2.5).abs() < 0.05, "{name}: {} s", made.duration_sec);
+            let report = audit(&made.pvt_path);
+            assert!(report.can_enable_settling, "{name}: {}", report.apple_status_dump);
+        }
+        let missing = ClipEdit { collage_videos: vec!["/nowhere/gone.mov".into()], ..ClipEdit::UNCHANGED };
+        let error = platform::render_wallpaper_edit(
+            &clip, &dir.join("x.mov").to_string_lossy(), 0.0, 2.0, 1.0, &missing, ClipEdit::CANVAS).unwrap_err();
+        assert!(error.to_string().starts_with("file_missing"), "{error}");
+        if std::env::var_os("LP_KEEP_COLLAGE").is_none() {
+            let _ = fs::remove_dir_all(&dir);
+        }
     }
 }
