@@ -18,8 +18,10 @@ struct LiveAnimationXYPad: View {
     let fps: Double
     let onDragChanged: (Double, Double) -> Void
     let onApplyPreset: (Double, Double) -> Void
+    let onHold: (Bool) -> Void
 
     @State private var wasInPassZone = false
+    @GestureState private var isHeld = false
 
     private var safeMinDur: Double { max(0.5, minDurationSec) }
     private var safeMaxDur: Double { max(safeMinDur + 0.1, min(3.5, maxDurationSec)) }
@@ -149,8 +151,9 @@ struct LiveAnimationXYPad: View {
                         .position(x: handleX, y: handleY)
                 }
                 .contentShape(Rectangle())
-                .gesture(
+                .highPriorityGesture(
                     DragGesture(minimumDistance: 0)
+                        .updating($isHeld) { _, held, _ in held = true }
                         .onChanged { value in
                             let nx = min(1.0, max(0.0, Double((value.location.x - pad) / innerW)))
                             let ny = min(1.0, max(0.0, 1.0 - Double((value.location.y - pad) / innerH)))
@@ -170,6 +173,8 @@ struct LiveAnimationXYPad: View {
                 )
             }
             .frame(height: 148)
+            .onChange(of: isHeld) { onHold($0) }
+            .onDisappear { onHold(false) }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(L10n.tr("xypad.a11y"))
 

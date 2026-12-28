@@ -39,10 +39,8 @@
 
 "studio.timeline.title" = "时间轴";
 "studio.timeline.start" = "起点";
-"studio.timeline.startA11y" = "实况起点时间";
-"studio.timeline.duration" = "时长";
-"studio.timeline.durationA11y" = "实况片段时长";
-"studio.timeline.durationSeconds" = "%.2f 秒";
+"studio.timeline.end" = "结束";
+"studio.timeline.clipA11y" = "片段范围";
 "studio.timeline.cover" = "主画面";
 "studio.timeline.coverA11y" = "封面静态照片帧";
 
@@ -54,7 +52,7 @@
 "xypad.preset.snappy" = "轻快 1.8s";
 "xypad.preset.balanced" = "标准 2.5s";
 "xypad.preset.cinema" = "舒缓 3.0s";
-"xypad.help" = "拖动圆点：向右让主画面更靠后，向上让片段更长。绿色区域最适合锁屏（1.5–3.0 秒）。动画会停在主画面。";
+"xypad.help" = "拖动蓝色手柄可更改起点或结束，拖动中间的部分可移动整个片段。在绿色面板上拖动圆点：向右让主画面更靠后，向上让片段更长。绿色区域最适合锁屏（1.5–3.0 秒）。动画会停在主画面。";
 
 /* Studio Readiness & Pass Indicator */
 "verdict.pass" = "可用作锁屏壁纸";

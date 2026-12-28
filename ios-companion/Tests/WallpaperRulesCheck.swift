@@ -66,6 +66,27 @@ private enum WallpaperRulesCheck {
         expect(SmoothMotion.enlargedSize(width: 360, height: 480), PixelSize(width: 720, height: 960), "small video, enlarged")
         expect(SmoothMotion.enlargedSize(width: 1080, height: 1920), nil, "large video, not enlarged")
 
+        // Trimmer
+        let trim = ClipTrim(total: 60, minLength: 0.5, maxLength: 6, fps: 30)
+        let clip = ClipTrim.Span(start: 10, end: 12.5)
+        for width in [CGFloat(230), 280, 600] { // the strip on a small iPhone, a large one and an iPad
+            let view = trim.closeUp(of: clip)
+            let startX = width * CGFloat((clip.start - view.start) / view.length), endX = width * CGFloat((clip.end - view.start) / view.length)
+            let touched = stride(from: CGFloat(-22), through: width + 22, by: 1).map { ClipTrim.part(at: $0, startX: startX, endX: endX) }
+            for part in [ClipTrim.Part.start, .end, .window] {
+                expect(touched.filter { $0 == part }.count >= 44, true, "trimmer, \(part) is 44 points wide at \(width)")
+            }
+        }
+        expect(trim.moved(clip, .window, by: 3), ClipTrim.Span(start: 13, end: 15.5), "trimmer, whole clip moves")
+        expect(trim.moved(clip, .window, by: 999).end, 60, "trimmer, stops at the end")
+        expect(trim.moved(clip, .window, by: -999).start, 0, "trimmer, stops at the start")
+        expect(trim.moved(clip, .start, by: 9), ClipTrim.Span(start: 12, end: 12.5), "trimmer, shortest clip")
+        expect(trim.moved(clip, .end, by: 9), ClipTrim.Span(start: 10, end: 16), "trimmer, longest clip")
+        expect(trim.moved(clip, .start, by: 0.04).start, 301.0 / 30, "trimmer, lands on a frame")
+        expect(trim.closeUp(of: ClipTrim.Span(start: 0, end: 2.5)).start, 0, "trimmer, close-up at the start")
+        expect(ClipTrim.timeText(59.999), "01:00.00", "trimmer, time")
+        expect([4.2, 64.2].map(ClipTrim.shortText), ["4.20s", "01:04.20"], "trimmer, short time")
+
         print("\(spec.cases.count) clips checked, \(failures) differences")
         exit(failures == 0 ? 0 : 1)
     }

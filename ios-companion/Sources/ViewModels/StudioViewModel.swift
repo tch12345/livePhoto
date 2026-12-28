@@ -43,6 +43,9 @@ final class StudioViewModel: ObservableObject {
     private let engine: any VideoStudioProcessing
     private var previewTask: Task<Void, Never>?
     private var workingCopyURL: URL?
+    private var isScrubbing = false
+    private var isReadingLive = false
+    private var wantedLiveSec: Double?
 
     init(engine: any VideoStudioProcessing = VideoStudioEngine()) {
         self.engine = engine
@@ -82,10 +85,6 @@ final class StudioViewModel: ObservableObject {
 
     var maxClipDurationSec: Double {
         min(6.0, totalDurationSec)
-    }
-
-    var maxStartSec: Double {
-        max(0.0, totalDurationSec - durationSec)
     }
 
     var isDurationIdeal: Bool {
@@ -171,28 +170,32 @@ final class StudioViewModel: ObservableObject {
 
     // MARK: - Timeline Sliders & Debounced Preview
 
-    func updateStart(_ newStart: Double) {
+    /// The main frame stays where it is as long as the clip still contains it, and moves with the whole clip.
+    func updateRange(_ span: ClipTrim.Span, moving part: ClipTrim.Part) {
         guard let meta = metadata else { return }
-        let clamped = max(0.0, min(newStart, max(0.0, meta.durationSec - durationSec)))
-        let delta = clamped - startSec
-        startSec = clamped
-        keyframeSec = max(clamped, min(keyframeSec + delta, clamped + durationSec))
+        let moved = span.start - startSec
+        // Sums of frame times are off by a hair, which would turn 1.5 s into "shorter than 1.5 s".
+        let length = (span.length * 1_000_000).rounded() / 1_000_000
+        startSec = span.start
+        durationSec = length
+        keyframeSec = max(span.start, min(part == .window ? keyframeSec + moved : keyframeSec, span.start + length))
         lastResult = nil
-        schedulePreviewExtraction(at: keyframeSec)
+        // A finger on a handle wants to see where the clip starts or ends.
+        switch part {
+        case .start where isScrubbing: schedulePreviewExtraction(at: span.start)
+        case .end where isScrubbing: schedulePreviewExtraction(at: max(span.start, span.end - 1.5 / max(1, meta.fps)))
+        default: schedulePreviewExtraction(at: keyframeSec)
+        }
     }
 
-    func updateDuration(_ newDuration: Double) {
-        guard let meta = metadata else { return }
-        let prevDur = max(0.1, durationSec)
-        let relRatio = max(0.15, min(0.85, (keyframeSec - startSec) / prevDur))
-        let clampedDur = max(minClipDurationSec, min(newDuration, maxClipDurationSec))
-        durationSec = clampedDur
-        if startSec + durationSec > meta.durationSec {
-            startSec = max(0.0, meta.durationSec - durationSec)
+    /// While a finger is down the preview follows it; afterwards it shows the main frame again.
+    func setScrubbing(_ active: Bool) {
+        guard active != isScrubbing else { return }
+        isScrubbing = active
+        if !active {
+            wantedLiveSec = nil
+            schedulePreviewExtraction(at: keyframeSec)
         }
-        keyframeSec = max(startSec, min(startSec + durationSec * relRatio, startSec + durationSec))
-        lastResult = nil
-        schedulePreviewExtraction(at: keyframeSec)
     }
 
     func updateKeyframe(_ newKeyframe: Double) {
@@ -218,10 +221,29 @@ final class StudioViewModel: ObservableObject {
 
     private func schedulePreviewExtraction(at timeSec: Double) {
         previewTask?.cancel()
+        if isScrubbing {
+            showLive(timeSec)
+            return
+        }
         previewTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 85_000_000)
             guard !Task.isCancelled, let self else { return }
             await self.extractPreviewNow(at: timeSec)
+        }
+    }
+
+    /// Reads one small frame at a time and always continues with the newest position, so the picture keeps moving.
+    private func showLive(_ timeSec: Double) {
+        wantedLiveSec = timeSec
+        guard !isReadingLive, let url = metadata?.url else { return }
+        isReadingLive = true
+        Task {
+            while let next = wantedLiveSec, metadata?.url == url {
+                wantedLiveSec = nil
+                let image = try? await engine.extractFramePreview(url: url, timeSec: next, maxSize: 640)
+                if let image, isScrubbing, metadata?.url == url { previewImage = image }
+            }
+            isReadingLive = false
         }
     }
 

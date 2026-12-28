@@ -39,10 +39,8 @@
 
 "studio.timeline.title" = "Timeline";
 "studio.timeline.start" = "Start";
-"studio.timeline.startA11y" = "Clip start time";
-"studio.timeline.duration" = "Length";
-"studio.timeline.durationA11y" = "Clip duration";
-"studio.timeline.durationSeconds" = "%.2f seconds";
+"studio.timeline.end" = "End";
+"studio.timeline.clipA11y" = "Clip range";
 "studio.timeline.cover" = "Main Frame";
 "studio.timeline.coverA11y" = "Cover still frame";
 
@@ -54,7 +52,7 @@
 "xypad.preset.snappy" = "Short 1.8s";
 "xypad.preset.balanced" = "Medium 2.5s";
 "xypad.preset.cinema" = "Long 3.0s";
-"xypad.help" = "Drag the dot: right for a later main frame, up for a longer clip. The green area is best for the Lock Screen (1.5–3.0s). The motion stops at the main frame.";
+"xypad.help" = "Drag a blue handle to change the start or end, or the bar between them to move the whole clip. On the green pad, drag the dot: right for a later main frame, up for a longer clip. The green area is best for the Lock Screen (1.5–3.0s). The motion stops at the main frame.";
 
 /* Studio Readiness & Pass Indicator */
 "verdict.pass" = "Ready for Lock Screen";

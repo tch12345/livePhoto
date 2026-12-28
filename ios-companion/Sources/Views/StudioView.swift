@@ -14,6 +14,8 @@ struct StudioView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isShowingFullscreen = false
+    /// The page must not scroll away under a finger that is trimming.
+    @State private var isHoldingTimeline = false
 
     var body: some View {
         Group {
@@ -227,6 +229,7 @@ struct StudioView: View {
                         .padding(.vertical, 16)
                         .padding(.leading, 20)
                     }
+                    .scrollDisabled(isHoldingTimeline)
                     .frame(maxWidth: .infinity)
 
                     scrollsToResult {
@@ -267,6 +270,7 @@ struct StudioView: View {
         let content = content()
         return ScrollViewReader { proxy in
             ScrollView { content }
+                .scrollDisabled(isHoldingTimeline)
                 .onChange(of: viewModel.lastResult?.photoURL) { newValue in
                     guard newValue != nil else { return }
                     withAnimation(reduceMotion ? nil : .default) {
@@ -531,68 +535,22 @@ struct StudioView: View {
                 HelpTip("xypad.help")
             }
 
-            // 2D X-Y Live Animation Pad (one-finger Duration + Cover Frame control)
-            LiveAnimationXYPad(
-                durationSec: viewModel.durationSec,
-                minDurationSec: viewModel.minClipDurationSec,
-                maxDurationSec: min(3.5, viewModel.maxClipDurationSec),
-                keyframeOffsetSec: max(0, viewModel.keyframeSec - viewModel.startSec),
-                fps: meta.fps,
-                onDragChanged: { nextDur, nextOffset in
-                    viewModel.updateDurationAndKeyframe(duration: nextDur, keyframeOffset: nextOffset)
-                },
-                onApplyPreset: { nextDur, nextOffset in
-                    viewModel.updateDurationAndKeyframe(duration: nextDur, keyframeOffset: nextOffset)
-                }
+            // 1. Start and end, right below the picture so the live frame stays in sight
+            ClipTrimmer(
+                trim: ClipTrim(
+                    total: viewModel.totalDurationSec,
+                    minLength: viewModel.minClipDurationSec,
+                    maxLength: viewModel.maxClipDurationSec,
+                    fps: meta.fps
+                ),
+                span: ClipTrim.Span(start: viewModel.startSec, end: viewModel.startSec + viewModel.durationSec),
+                coverSec: viewModel.keyframeSec,
+                isIdeal: viewModel.isDurationIdeal,
+                onChange: { viewModel.updateRange($0, moving: $1) },
+                onHold: holdTimeline
             )
 
-            // 1. Start slider
-            VStack(alignment: .leading, spacing: 4) {
-                HStack {
-                    Text(L10n.tr("studio.timeline.start"))
-                        .font(.subheadline.weight(.medium))
-                    Spacer()
-                    Text(formatTime(viewModel.startSec))
-                        .font(.system(.subheadline, design: .monospaced).weight(.semibold))
-                        .foregroundStyle(.secondary)
-                }
-                Slider(
-                    value: Binding(
-                        get: { viewModel.startSec },
-                        set: { viewModel.updateStart($0) }
-                    ),
-                    in: 0...max(0.01, viewModel.maxStartSec)
-                )
-                .tint(.blue)
-                .disabled(viewModel.maxStartSec < 0.02)
-                .accessibilityLabel(L10n.tr("studio.timeline.startA11y"))
-                .accessibilityValue(formatTime(viewModel.startSec))
-            }
-
-            // 2. Duration slider
-            VStack(alignment: .leading, spacing: 4) {
-                HStack {
-                    Text(L10n.tr("studio.timeline.duration"))
-                        .font(.subheadline.weight(.medium))
-                    Spacer()
-                    Text(String(format: "%.2fs", viewModel.durationSec))
-                        .font(.system(.subheadline, design: .monospaced).weight(.semibold))
-                        .foregroundStyle(viewModel.isDurationIdeal ? Color.secondary : Color.orange)
-                }
-                Slider(
-                    value: Binding(
-                        get: { viewModel.durationSec },
-                        set: { viewModel.updateDuration($0) }
-                    ),
-                    in: viewModel.minClipDurationSec...max(viewModel.minClipDurationSec + 0.05, viewModel.maxClipDurationSec)
-                )
-                .tint(viewModel.isDurationIdeal ? .blue : .orange)
-                .disabled(meta.durationSec <= 0.55)
-                .accessibilityLabel(L10n.tr("studio.timeline.durationA11y"))
-                .accessibilityValue(L10n.tr("studio.timeline.durationSeconds", viewModel.durationSec))
-            }
-
-            // 3. Cover Frame slider
+            // 2. Cover Frame slider
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
                     Text(L10n.tr("studio.timeline.cover"))
@@ -607,23 +565,42 @@ struct StudioView: View {
                         get: { viewModel.keyframeSec },
                         set: { viewModel.updateKeyframe($0) }
                     ),
-                    in: viewModel.startSec...max(viewModel.startSec + 0.05, viewModel.startSec + viewModel.durationSec)
+                    in: viewModel.startSec...max(viewModel.startSec + 0.05, viewModel.startSec + viewModel.durationSec),
+                    onEditingChanged: holdTimeline
                 )
                 .tint(Color(uiColor: .systemYellow))
                 .accessibilityLabel(L10n.tr("studio.timeline.coverA11y"))
                 .accessibilityValue(formatTime(viewModel.keyframeSec))
             }
+
+            // 3. 2D X-Y Live Animation Pad (one-finger Duration + Cover Frame control)
+            LiveAnimationXYPad(
+                durationSec: viewModel.durationSec,
+                minDurationSec: viewModel.minClipDurationSec,
+                maxDurationSec: min(3.5, viewModel.maxClipDurationSec),
+                keyframeOffsetSec: max(0, viewModel.keyframeSec - viewModel.startSec),
+                fps: meta.fps,
+                onDragChanged: { nextDur, nextOffset in
+                    viewModel.updateDurationAndKeyframe(duration: nextDur, keyframeOffset: nextOffset)
+                },
+                onApplyPreset: { nextDur, nextOffset in
+                    viewModel.updateDurationAndKeyframe(duration: nextDur, keyframeOffset: nextOffset)
+                },
+                onHold: holdTimeline
+            )
         }
         .quietCard()
+    }
+
+    private func holdTimeline(_ isHeld: Bool) {
+        isHoldingTimeline = isHeld
+        viewModel.setScrubbing(isHeld)
     }
 
     // MARK: - Formatting Helpers
 
     private func formatTime(_ seconds: Double) -> String {
-        let clamped = max(0, seconds)
-        let mins = Int(clamped) / 60
-        let secs = clamped - Double(mins * 60)
-        return String(format: "%02d:%05.2f", mins, secs)
+        ClipTrim.timeText(seconds)
     }
 
     private static var lockScreenTimeString: String {
