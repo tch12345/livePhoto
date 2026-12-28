@@ -135,7 +135,7 @@ bash packaging/build-ios-ipa.sh
 详细说明见 [`ios-companion/README.md`](ios-companion/README.md)。
 
 ### 4. Android 手机 & 平板原生 App（`.apk`）
-- 环境要求：JDK 17、Android SDK（API 35）、Gradle 8.11.1+
+- 环境要求：JDK 17、Android SDK（API 35）、Gradle 8.13+
 ```bash
 bash packaging/build-android-apk.sh
 # 自动运行全部 JUnit 单元测试并输出已签名的 dist/LivePhoto-Bridge-android.apk

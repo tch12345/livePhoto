@@ -15,6 +15,9 @@
 /dist/
 /build/
 .build/
+/android-companion/.gradle/
+/android-companion/build/
+/android-companion/app/build/
 src-tauri/binaries/*.exe
 src-tauri/binaries/FFMPEG-LICENSE.txt
 
