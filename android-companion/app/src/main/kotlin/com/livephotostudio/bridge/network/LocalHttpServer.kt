@@ -11,11 +11,13 @@ import java.io.OutputStream
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.SocketTimeoutException
 import java.nio.charset.StandardCharsets
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -30,6 +32,8 @@ class LocalHttpServer(
     private val mode: Mode,
     private val cacheDir: File,
     private val onDownload: () -> Unit = {},
+    private val timeLimitMs: Long = SESSION_LIMIT_MS,
+    private val onExpired: () -> Unit = {},
     private val onUploadReceived: (tempFile: File, filename: String) -> Pair<Boolean, String> = { _, _ -> true to "OK" },
 ) {
     sealed class Mode {
@@ -43,10 +47,13 @@ class LocalHttpServer(
     }
 
     companion object {
+        /** Sharing ends by itself, as on the Mac and Windows, so a forgotten session does not stay open. */
+        const val SESSION_LIMIT_MS = 600_000L
         private const val MAX_HEADER_BYTES = 32 * 1024
         private const val MAX_UPLOAD_BYTES = 500L * 1024L * 1024L // 500 MB
         private const val STREAM_BUFFER_BYTES = 64 * 1024
         private const val SOCKET_TIMEOUT_MS = 30_000
+        private const val ACCEPT_POLL_MS = 500
     }
 
     val token: String = UUID.randomUUID().toString().replace("-", "")
@@ -67,16 +74,25 @@ class LocalHttpServer(
         val socket = ServerSocket().apply {
             reuseAddress = true
             bind(InetSocketAddress("0.0.0.0", 0))
+            // accept() must return now and then to notice the time limit.
+            soTimeout = ACCEPT_POLL_MS
         }
         serverSocket = socket
         val pool = Executors.newCachedThreadPool()
         workerPool = pool
 
+        val deadline = System.nanoTime() + timeLimitMs * 1_000_000L
         val thread = Thread({
             while (running.get() && !socket.isClosed) {
+                if (System.nanoTime() >= deadline) {
+                    expire(socket, pool)
+                    break
+                }
                 try {
                     val client = socket.accept()
                     pool.execute { handleClient(client) }
+                } catch (_: SocketTimeoutException) {
+                    continue
                 } catch (_: IOException) {
                     if (!running.get() || socket.isClosed) break
                 }
@@ -86,6 +102,21 @@ class LocalHttpServer(
         thread.start()
 
         return socket.localPort
+    }
+
+    /** Takes no new phones, lets a running transfer finish, then reports the end. */
+    private fun expire(socket: ServerSocket, pool: ExecutorService) {
+        try {
+            socket.close()
+        } catch (_: IOException) {
+        }
+        pool.shutdown()
+        try {
+            while (!pool.awaitTermination(1, TimeUnit.SECONDS)) Unit
+        } catch (_: InterruptedException) {
+            return
+        }
+        if (running.get()) onExpired()
     }
 
     fun stop() {

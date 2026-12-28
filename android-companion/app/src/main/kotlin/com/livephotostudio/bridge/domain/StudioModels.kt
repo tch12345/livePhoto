@@ -209,7 +209,7 @@ fun recommendedTrimWindow(durationMs: Long, startMs: Long = 0L): StudioTrimPlan 
 
 /**
  * Evaluates both Android Gallery (Samsung SEFT + Google XMP) readiness and cross-platform
- * iPhone Lock Screen transfer readiness (1.5–3.0s duration, >=0.45s cover lead-in, <=1920x1440).
+ * iPhone Lock Screen transfer readiness (1.5–3.0s duration, >=0.45s cover lead-in, size).
  */
 fun evaluateStudioReadiness(
     video: StudioVideoInfo,
@@ -246,10 +246,9 @@ fun evaluateStudioReadiness(
     }
     checks.add(StudioReadinessCheck(StudioCheckId.COVER_LEADIN, leadinStatus))
 
-    // 3. Cross-platform iPhone Lock Screen resolution cap (<= 1920x1440)
+    // 3. Cross-platform iPhone Lock Screen resolution cap: 1920 for pictures narrower than 3:4, otherwise 2208
     val longSide = maxOf(video.displayWidth, video.displayHeight)
-    val shortSide = minOf(video.displayWidth, video.displayHeight)
-    val withinIphoneCap = (longSide == 0 && shortSide == 0) || (longSide <= 1920 && shortSide <= 1440)
+    val withinIphoneCap = longSide <= if (video.displayWidth * 4 < video.displayHeight * 3) 1920 else 2208
     val resStatus = if (withinIphoneCap) {
         StudioCheckStatus.PASS
     } else {

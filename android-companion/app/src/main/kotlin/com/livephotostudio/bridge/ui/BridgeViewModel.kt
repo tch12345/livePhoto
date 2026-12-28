@@ -636,6 +636,7 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
                         title = title,
                     ),
                     cacheDir = appContext.cacheDir,
+                    onExpired = ::onHostSessionExpired,
                     onDownload = {
                         _uiState.update { state ->
                             val session = state.hostSession ?: return@update state
@@ -702,6 +703,7 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
                 val server = LocalHttpServer(
                     mode = LocalHttpServer.Mode.ReceiveMotionPhoto,
                     cacheDir = appContext.cacheDir,
+                    onExpired = ::onHostSessionExpired,
                     onUploadReceived = { tempFile, filename ->
                         try {
                             val saved = runBlocking {
@@ -830,6 +832,13 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
                 QrCodeBitmap.generate(updated.shareUrl)
             }
             _uiState.update { it.copy(hostSession = updated, hostQrBitmap = qrBitmap) }
+        }
+    }
+
+    private fun onHostSessionExpired() {
+        viewModelScope.launch {
+            stopHostServer()
+            showError(appContext.getString(R.string.status_host_expired))
         }
     }
 

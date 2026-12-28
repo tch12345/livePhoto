@@ -45,7 +45,7 @@
     <string name="studio_check_leadin_pass">Cover lead-in OK (&gt;=0.45s before cover)</string>
     <string name="studio_check_leadin_warn">Cover lead-in tight (move cover later for iPhone)</string>
     <string name="studio_check_leadin_fail">Cover too close to start (&lt;0.25s; tap Optimal 2.5s)</string>
-    <string name="studio_check_iphone_res_pass">Resolution fits iPhone Lock Screen (&lt;=1920×1440)</string>
+    <string name="studio_check_iphone_res_pass">Size fits iPhone Lock Screen (tall &lt;=1920, others &lt;=2208)</string>
     <string name="studio_check_iphone_res_warn">4K+ plays on Android; iPhone Lock Screen resizes on transfer</string>
     <string name="studio_check_android_pass">Samsung SEFT + Google XMP dual metadata</string>
     <string name="studio_check_android_fail">Clip too short for Android Motion Photo</string>
@@ -147,6 +147,7 @@
     <string name="status_saved_gallery">Saved to %1$s (%2$s)</string>
     <string name="status_uploaded_ok">Sent %1$s successfully</string>
     <string name="status_dismiss">Dismiss</string>
+    <string name="status_host_expired">Sharing stopped after 10 minutes. Start it again to continue.</string>
     <string name="error_no_network">No Wi-Fi or Hotspot LAN IPv4 address found. Connect to Wi-Fi or enable Hotspot and retry.</string>
     <string name="error_invalid_url">Invalid LAN transfer URL. Please scan a LivePhoto Studio / Receiver QR code.</string>
     <string name="error_no_file_selected">Please pick a Motion Photo or video first.</string>

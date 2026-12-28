@@ -4,14 +4,19 @@ import com.livephotostudio.bridge.codec.MotionPhotoCodec
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import java.io.IOException
 import java.net.HttpURLConnection
+import java.net.Socket
 import java.net.URL
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
@@ -106,5 +111,21 @@ class LocalHttpServerTest {
         } finally {
             server.stop()
         }
+    }
+
+    @Test
+    fun sharingEndsByItselfAfterTheTimeLimit() {
+        val expired = CountDownLatch(1)
+        val server = LocalHttpServer(
+            mode = LocalHttpServer.Mode.ReceiveMotionPhoto,
+            cacheDir = tempFolder.newFolder("limit"),
+            timeLimitMs = 700,
+            onExpired = { expired.countDown() },
+        )
+        val port = server.start()
+        Socket("127.0.0.1", port).close()
+        assertTrue("never expired", expired.await(5, TimeUnit.SECONDS))
+        assertThrows(IOException::class.java) { Socket("127.0.0.1", port).close() }
+        server.stop()
     }
 }
