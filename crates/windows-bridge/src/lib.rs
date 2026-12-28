@@ -7,7 +7,7 @@ use std::process::Command;
 
 use livephoto_core::{
     ClipEdit, CollageLayout, ConversionResult, DeviceVideoItem, EditedClip, ImportOutcome,
-    FrameChange, MotionAnalysis, MotionCurve, PanelFraming, PermissionStatus, PulledVideo, VideoMetadata,
+    analyze_motion, FrameChange, MotionAnalysis, MotionCurve, PanelFraming, PermissionStatus, PulledVideo, VideoMetadata,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -287,11 +287,35 @@ pub fn analyze_clip_motion(
     start_sec: f64,
     duration_sec: f64,
 ) -> Result<MotionAnalysis, BridgeError> {
+    Ok(measure_motion(video_path, start_sec, duration_sec)?.0)
+}
+
+/// Times, from the start of the clip, of frames that only repeat the one before. Leaving them out and
+/// spacing the others evenly makes the motion smoother.
+pub fn find_repeated_frames(video_path: &str, start_sec: f64, duration_sec: f64) -> Result<Vec<f64>, BridgeError> {
+    let (_, repeated, times) = measure_motion(video_path, start_sec, duration_sec)?;
+    Ok(repeated.into_iter().filter_map(|frame| times.get(frame).copied()).collect())
+}
+
+/// When the source frames of a clip are shown, from its start. FFmpeg seeks to the same rounded start.
+fn clip_times(video_path: &str, start_sec: f64, duration_sec: f64) -> Result<Vec<f64>, BridgeError> {
+    let start = (start_sec.max(0.0) * 1000.0).round() / 1000.0;
+    let shown = frame_times(video_path)?.shown;
+    Ok(shown.into_iter().map(|time| time - start).filter(|time| (-0.0005..duration_sec - 0.0005).contains(time)).collect())
+}
+
+/// The judged motion, the frames that repeat the one before, and when every frame is shown.
+fn measure_motion(
+    video_path: &str,
+    start_sec: f64,
+    duration_sec: f64,
+) -> Result<(MotionAnalysis, Vec<usize>, Vec<f64>), BridgeError> {
     if !Path::new(video_path).exists() {
         return Err(BridgeError::native("file_missing", video_path));
     }
+    let duration = duration_sec.clamp(0.2, 6.0);
     let start_str = format!("{:.3}", start_sec.max(0.0));
-    let dur_str = format!("{:.3}", duration_sec.clamp(0.2, 6.0));
+    let dur_str = format!("{duration:.3}");
     let raw = run_command_checked(
         "ffmpeg",
         &[
@@ -304,20 +328,31 @@ pub fn analyze_clip_motion(
             "-t",
             &dur_str,
             "-vf",
-            "scale=80:45,format=gray",
+            "scale=80:45:flags=area,format=gray",
+            "-fps_mode",
+            "passthrough",
             "-f",
             "rawvideo",
             "-",
         ],
         "frame_failed",
     )?;
-    Ok(classify_motion_frames(&raw, 80 * 45))
+    let changes = frame_changes(&raw, 80 * 45);
+    let times = clip_times(video_path, start_sec, duration)?;
+    let shown_for = times.last().zip(times.first()).map_or(0.0, |(last, first)| last - first);
+    let (mut analysis, mut repeated) = analyze_motion(&changes, changes.len() as f64 / shown_for.max(0.001));
+    // Frames are left out by their number, so both lists must describe the same frames.
+    if times.len() != changes.len() + 1 {
+        analysis.smoothed = None;
+        repeated.clear();
+    }
+    Ok((analysis, repeated, times))
 }
 
-/// Compares each 80x45 grayscale frame with the one before it; the shared rules judge the result.
-fn classify_motion_frames(raw_gray: &[u8], frame_bytes: usize) -> MotionAnalysis {
+/// Compares each 80x45 grayscale frame with the one before it.
+fn frame_changes(raw_gray: &[u8], frame_bytes: usize) -> Vec<FrameChange> {
     let frames: Vec<&[u8]> = raw_gray.chunks_exact(frame_bytes.max(1)).collect();
-    let changes: Vec<FrameChange> = frames
+    frames
         .windows(2)
         .map(|pair| {
             let moved = || pair[0].iter().zip(pair[1]).map(|(&a, &b)| a.abs_diff(b));
@@ -326,14 +361,7 @@ fn classify_motion_frames(raw_gray: &[u8], frame_bytes: usize) -> MotionAnalysis
                 peak: f64::from(moved().max().unwrap_or(0)),
             }
         })
-        .collect();
-    // This app cannot leave repeated frames out on Windows yet, so it must not promise that.
-    MotionAnalysis { smoothed: None, ..livephoto_core::analyze_motion(&changes, 0.0).0 }
-}
-
-/// Always empty: only the Mac renderer can leave repeated frames out.
-pub fn find_repeated_frames(_video_path: &str, _start_sec: f64, _duration_sec: f64) -> Result<Vec<f64>, BridgeError> {
-    Ok(Vec::new())
+        .collect()
 }
 
 /// A small JPEG data URL of an image file, no longer than `max_size` pixels on its long side.
@@ -559,6 +587,7 @@ fn edit_filter(
     duration: f64,
     cover: f64,
     edit: &ClipEdit,
+    repair: Option<&Repair>,
 ) -> String {
     let (width, height) = (f64::from(cw), f64::from(ch));
     let (source_w, source_h) = (f64::from(source.0.max(1)), f64::from(source.1.max(1)));
@@ -575,18 +604,56 @@ fn edit_filter(
         "drawbox=color=black:t=fill"
     };
     let timing = if edit.changes_speed() {
-        format!(",{},fps=60", settle_filter(duration, cover, edit.settle, edit.motion_curve))
-    } else if let Some(target_fps) = livephoto_core::lock_screen_fps(source_fps) {
-        format!(",fps={}", target_fps.round() as u32)
+        format!(",{},{}", settle_filter(duration, cover, edit.settle, edit.motion_curve), blended(60))
+    } else if let Some(target_fps) = livephoto_core::lock_screen_fps(source_fps + if repair.is_some() { 0.5 } else { 0.0 }) {
+        let rate = target_fps.round() as u32;
+        // Filling up a slow video by repeating frames would stutter, so frames in between are mixed.
+        if target_fps > source_fps { format!(",{}", blended(rate)) } else { format!(",fps={rate}") }
+    } else if let Some(repair) = repair {
+        format!(",fps={:.6}", repair.fps)
     } else {
         String::new()
     };
     format!(
-        "[0:v]format=yuv420p,split=2[bg][fg];\
+        "[0:v]{}format=yuv420p,split=2[bg][fg];\
          [bg]scale={cw}:{ch}:force_original_aspect_ratio=increase,crop={cw}:{ch},{background}[b];\
          [fg]scale={front_w}:{front_h}[f];\
-         [b][f]overlay={x}:{y},setsar=1{timing}[out]"
+         [b][f]overlay={x}:{y},setsar=1{timing}[out]",
+        repair.map(|repair| format!("{},", repair.filter)).unwrap_or_default(),
     )
+}
+
+/// Raises the frame rate by mixing neighbouring frames. A moment close to a real frame shows that frame.
+fn blended(rate: u32) -> String {
+    format!("framerate=fps={rate}:scene=100")
+}
+
+/// Repeated frames taken out of a clip and the others spaced evenly.
+struct Repair {
+    filter: String,
+    fps: f64,
+    /// When the main frame is shown afterwards.
+    cover: f64,
+}
+
+impl Repair {
+    /// `None` when nothing is left out.
+    fn new(times: &[f64], repeated: &[f64], wanted_cover: f64, length: f64) -> Option<Self> {
+        let left_out = |time: &f64| repeated.iter().any(|repeat| (repeat - time).abs() < 0.001);
+        let numbers: Vec<String> =
+            (0..times.len()).filter(|&frame| left_out(&times[frame])).map(|frame| format!("eq(n,{frame})")).collect();
+        let kept: Vec<f64> = times.iter().copied().filter(|time| !left_out(time)).collect();
+        if numbers.is_empty() || kept.is_empty() {
+            return None;
+        }
+        let main = kept.iter().rposition(|&time| time <= wanted_cover + 0.001).unwrap_or(0);
+        let step = length / kept.len() as f64;
+        Some(Self {
+            filter: format!("select='not({})',setpts='N*{step:.9}/TB'", numbers.join("+")),
+            fps: 1.0 / step,
+            cover: main as f64 * step,
+        })
+    }
 }
 
 /// `MotionCurve::source_time` maps output time to source time. FFmpeg needs the opposite: when to show each source frame.
@@ -678,7 +745,7 @@ fn collage_filter(
     let stack = if columns { "hstack" } else { "vstack" };
 
     let timing = if edit.changes_speed() {
-        format!(",{},fps=60", settle_filter(duration, cover, edit.settle, edit.motion_curve))
+        format!(",{},{}", settle_filter(duration, cover, edit.settle, edit.motion_curve), blended(60))
     } else if let Some(target_fps) = livephoto_core::lock_screen_fps(source_fps) {
         format!(",fps={}", target_fps.round() as u32)
     } else {
@@ -703,16 +770,26 @@ pub fn render_wallpaper_edit(
     keyframe_sec: f64,
     edit: &ClipEdit,
     (width, height): (u32, u32),
-    _repeated_frames: &[f64],
+    repeated_frames: &[f64],
 ) -> Result<EditedClip, BridgeError> {
     let source = probe_video(video_path)?;
     let start = start_sec.max(0.0);
     let length = duration_sec.min(source.duration_sec - start).max(0.5);
     let start_str = format!("{start:.3}");
     let dur_str = format!("{length:.3}");
-    // Slow down into a real frame, not a moment between two.
-    let cover = (((keyframe_sec - start).clamp(0.0, length) + 0.001) * source.fps).floor() / source.fps;
     let sanitized = edit.sanitized();
+    let wanted_cover = (keyframe_sec - start).clamp(0.0, length);
+    let repair = if repeated_frames.is_empty() || !sanitized.collage_videos.is_empty() {
+        None
+    } else {
+        Repair::new(&clip_times(video_path, start, length)?, repeated_frames, wanted_cover, length)
+    };
+    let source_fps = repair.as_ref().map_or(source.fps, |repair| repair.fps);
+    // Slow down into a real frame, not a moment between two.
+    let cover = repair.as_ref().map_or_else(
+        || ((wanted_cover + 0.001) * source.fps).floor() / source.fps,
+        |repair| repair.cover,
+    );
 
     if !sanitized.collage_videos.is_empty() {
         for extra in &sanitized.collage_videos {
@@ -772,10 +849,11 @@ pub fn render_wallpaper_edit(
         let filter = edit_filter(
             (source.width, source.height),
             (width, height),
-            source.fps,
+            source_fps,
             length,
             cover,
             &sanitized,
+            repair.as_ref(),
         );
 
         run_command_checked(
@@ -844,7 +922,7 @@ pub fn write_high_res_cover(
     if let Some(clip_edit) = edit {
         let canvas = livephoto_core::high_res_cover_canvas(source.width, source.height);
         let static_edit = ClipEdit { settle: 0.0, ..clip_edit.sanitized() };
-        let filter = edit_filter((source.width, source.height), canvas, 30.0, 1.0, 0.5, &static_edit);
+        let filter = edit_filter((source.width, source.height), canvas, 30.0, 1.0, 0.5, &static_edit, None);
         run_command_checked(
             "ffmpeg",
             &[
@@ -1323,24 +1401,41 @@ mod tests {
     fn size_and_position_match_the_preview() {
         // 1920x1080 filling 884x1920 is 3413 wide. At half size it is 1706x960, moved 88 right and 192 up.
         for blurred in [true, false] {
-            let filter = edit_filter((1920, 1080), ClipEdit::CANVAS, 30.0, 2.5, 1.8, &edit(0.5, blurred, 0.0));
+            let filter = edit_filter((1920, 1080), ClipEdit::CANVAS, 30.0, 2.5, 1.8, &edit(0.5, blurred, 0.0), None);
             assert!(filter.contains("[fg]scale=1706:960[f]"), "{filter}");
             assert!(filter.contains("overlay=-323:288"), "{filter}");
             assert_eq!(filter.contains("gblur"), blurred);
             assert!(!filter.contains("setpts"), "no settling was asked for");
             assert!(!filter.contains("fps="), "30 fps needs no frame-rate change");
         }
-        let full = edit_filter((1920, 1080), ClipEdit::CANVAS, 30.0, 2.5, 1.8, &edit(1.0, true, 0.6));
+        let full = edit_filter((1920, 1080), ClipEdit::CANVAS, 30.0, 2.5, 1.8, &edit(1.0, true, 0.6), None);
         assert!(full.contains("[fg]scale=3414:1920[f]"), "{full}");
         assert!(full.contains("setpts=") && full.contains("fps=60"), "{full}");
         // Only made smaller: the whole picture, nothing cut off.
-        let smaller = edit_filter((1440, 2560), (1080, 1920), 30.0, 2.5, 1.8, &ClipEdit::UNCHANGED);
+        let smaller = edit_filter((1440, 2560), (1080, 1920), 30.0, 2.5, 1.8, &ClipEdit::UNCHANGED, None);
         assert!(smaller.contains("[fg]scale=1080:1920[f]") && smaller.contains("overlay=0:0"), "{smaller}");
         // Low fps (< 24) raises to 30 fps; high fps (> 60) normalizes to 60 fps.
-        let boosted = edit_filter((1920, 1080), (1920, 1080), 23.976, 2.5, 1.8, &ClipEdit::UNCHANGED);
-        assert!(boosted.contains(",fps=30[out]") && !boosted.contains("setpts"), "{boosted}");
-        let capped = edit_filter((1080, 1920), (1080, 1920), 120.0, 2.5, 1.8, &ClipEdit::UNCHANGED);
+        let boosted = edit_filter((1920, 1080), (1920, 1080), 23.976, 2.5, 1.8, &ClipEdit::UNCHANGED, None);
+        assert!(boosted.contains(",framerate=fps=30:scene=100[out]") && !boosted.contains("setpts"), "{boosted}");
+        let capped = edit_filter((1080, 1920), (1080, 1920), 120.0, 2.5, 1.8, &ClipEdit::UNCHANGED, None);
         assert!(capped.contains(",fps=60[out]") && !capped.contains("setpts"), "{capped}");
+    }
+
+    #[test]
+    fn repeated_frames_are_left_out_and_the_rest_spaced_evenly() {
+        // 30 fps in which every fifth frame is a copy: 24 real pictures a second.
+        let times: Vec<f64> = (0..75).map(|frame| f64::from(frame) / 30.0).collect();
+        let repeated: Vec<f64> = times.iter().copied().skip(5).step_by(5).collect();
+        let repair = Repair::new(&times, &repeated, 1.9, 2.5).unwrap();
+        assert!((repair.fps - 24.4).abs() < 1e-9, "{}", repair.fps);
+        assert!((repair.cover - 1.9).abs() < 0.05, "{}", repair.cover);
+        assert!(repair.filter.starts_with("select='not(eq(n,5)+eq(n,10)+"), "{}", repair.filter);
+        let filter = edit_filter((1080, 1920), (1080, 1920), repair.fps, 2.5, repair.cover, &ClipEdit::UNCHANGED, Some(&repair));
+        assert!(filter.starts_with("[0:v]select=") && filter.ends_with(",fps=24.400000[out]"), "{filter}");
+        // 15 pictures a second are too few and are filled up to 30 by mixing.
+        let filter = edit_filter((1080, 1920), (1080, 1920), 15.2, 2.5, 1.8, &ClipEdit::UNCHANGED, Some(&repair));
+        assert!(filter.contains("framerate=fps=30"), "{filter}");
+        assert!(Repair::new(&times, &[], 1.9, 2.5).is_none());
     }
 
     #[test]
@@ -1388,12 +1483,13 @@ mod tests {
     #[test]
     fn classifies_frozen_and_jumpy_frames_for_lock_screen_motion() {
         let frame_size = 16;
+        let judged = |raw: &[u8]| analyze_motion(&frame_changes(raw, frame_size), 30.0).0;
         // 1. Smooth continuous motion: luminance steps by 2 per frame -> Pass
         let mut smooth = Vec::new();
         for i in 0..30u8 {
             smooth.extend(std::iter::repeat_n(i.saturating_mul(2), frame_size));
         }
-        let s = classify_motion_frames(&smooth, frame_size);
+        let s = judged(&smooth);
         assert_eq!(s.status, CheckStatus::Pass);
         assert_eq!((s.total_frames, s.frozen_frames, s.jump_spikes), (30, 0, 0));
 
@@ -1403,7 +1499,7 @@ mod tests {
             let val = if i < 16 { 40 } else { 40 + (i - 15) * 2 };
             frozen.extend(std::iter::repeat_n(val, frame_size));
         }
-        let f = classify_motion_frames(&frozen, frame_size);
+        let f = judged(&frozen);
         assert_eq!(f.status, CheckStatus::Fail);
         assert!(f.frozen_frames >= 15);
 
@@ -1417,12 +1513,49 @@ mod tests {
             };
             jumpy.extend(std::iter::repeat_n(val, frame_size));
         }
-        let j = classify_motion_frames(&jumpy, frame_size);
+        let j = judged(&jumpy);
         assert_eq!(j.status, CheckStatus::Fail);
         assert_eq!(j.jump_spikes, 2);
     }
 
     /// Needs FFmpeg and a clip, so it skips itself without them.
+    /// Copies in the source must be gone, the rest must move evenly, and the cover, length and sound must stay.
+    #[test]
+    fn blackbox_ffmpeg_leaves_out_repeated_frames() {
+        if std::env::var_os("LP_BLACKBOX_VIDEO").is_none()
+            || hidden_command(find_tool("ffmpeg")).arg("-version").output().is_err()
+        {
+            eprintln!("Skipping blackbox_ffmpeg_repair (LP_BLACKBOX_VIDEO not set or FFmpeg not installed)");
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("lp-ffmpeg-repair-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        // Real pictures a second stored at a higher rate; the finished rate; the motion curve.
+        for (real, stored, wanted, settle) in
+            [(24, 30, 24.0, 0.0), (54, 60, 54.0, 0.0), (24, 60, 24.0, 0.0), (15, 30, 30.0, 0.0), (24, 30, 60.0, 0.5)]
+        {
+            let name = format!("{real} in {stored}, curve {settle}");
+            let source = dir.join(format!("{real}-{stored}-{settle}.mp4")).to_string_lossy().into_owned();
+            let picture = format!("testsrc2=size=720x1280:rate={real}:duration=4,fps={stored}");
+            run_command_checked("ffmpeg", &["-y", "-v", "error", "-f", "lavfi", "-i", &picture, "-f", "lavfi", "-i",
+                "sine=duration=4", "-pix_fmt", "yuv420p", "-c:v", "libx264", "-c:a", "aac", &source], "write_failed").unwrap();
+            let before = analyze_clip_motion(&source, 0.5, 2.5).unwrap();
+            assert!(before.frozen_frames >= 5 && before.smoothed.is_some(), "{name}: {before:?}");
+            let repeated = find_repeated_frames(&source, 0.5, 2.5).unwrap();
+            let movie = dir.join("repaired.mov").to_string_lossy().into_owned();
+            let change = ClipEdit { settle, ..ClipEdit::UNCHANGED };
+            let clip = render_wallpaper_edit(&source, &movie, 0.5, 2.5, 2.4, &change, (720, 1280), &repeated).unwrap();
+            let made = probe_video(&movie).unwrap();
+            assert!((made.fps - wanted).abs() < 1.0, "{name}: {} fps", made.fps);
+            assert!((clip.duration_sec - 2.5).abs() < 0.06, "{name}: {} s", clip.duration_sec);
+            assert!((clip.keyframe_sec - 1.9).abs() < 0.1, "{name}: main frame at {}", clip.keyframe_sec);
+            assert!(made.has_audio, "{name}");
+            let after = analyze_clip_motion(&movie, 0.0, 2.5).unwrap();
+            assert!(after.frozen_frames <= 2, "{name}: {after:?}");
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn blackbox_ffmpeg_makes_complete_live_photos() {
         let Ok(video) = std::env::var("LP_BLACKBOX_VIDEO") else {
