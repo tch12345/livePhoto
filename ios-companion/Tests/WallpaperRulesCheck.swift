@@ -132,6 +132,8 @@ private enum WallpaperRulesCheck {
                 expect(touched.filter { $0 == part }.count >= 44, true, "trimmer, \(part) is 44 points wide at \(width)")
             }
         }
+        expect(trim.hasOverview, true, "trimmer, a long video has the whole-video bar")
+        expect(ClipTrim(total: 1, minLength: 0.5, maxLength: 1, fps: 30).hasOverview, false, "trimmer, a tiny video needs none")
         expect(trim.moved(clip, .window, by: 3), ClipTrim.Span(start: 13, end: 15.5), "trimmer, whole clip moves")
         expect(trim.moved(clip, .window, by: 999).end, 60, "trimmer, stops at the end")
         expect(trim.moved(clip, .window, by: -999).start, 0, "trimmer, stops at the start")

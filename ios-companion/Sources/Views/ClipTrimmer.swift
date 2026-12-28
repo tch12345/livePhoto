@@ -34,7 +34,7 @@ struct ClipTrimmer: View {
         VStack(spacing: 6) {
             range
             strip
-            if trim.closeUp(of: span).length < trim.total - 0.05 { wholeVideo }
+            if trim.hasOverview { wholeVideo }
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 8) {
                     edge(.start, L10n.tr("studio.timeline.start"))

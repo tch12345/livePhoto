@@ -75,6 +75,10 @@ struct ClipTrim {
         return Span(start: start, end: start + width)
     }
 
+    /// Whether the bar with the whole video is shown. It depends on the video only: a bar that comes and goes with the
+    /// length moves the page under the finger.
+    var hasOverview: Bool { closeUp(of: Span(start: 0, end: minLength)).length < total - 0.05 }
+
     /// `view` moved just far enough to keep the clip visible, or widened when the clip no longer fits.
     static func following(_ span: Span, in view: Span) -> Span {
         if span.length >= view.length { return span }
