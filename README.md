@@ -26,7 +26,7 @@
 ### 1. 苹果原生规格：无损直通 + 满血封面 + iOS 17+ 锁屏壁纸合规
 - **无损透传封装（Passthrough Remux）**：对 H.264 / HEVC 原始码流不二次压缩（macOS / iOS 使用 `AVAssetReader` + `AVAssetWriter` `outputSettings: nil`，Windows 使用 FFmpeg `-c copy`），实现 **0 丢帧、100% 原始画质**。
 - **原厂同款高像素静态封面 + 锁屏安全视频配对**：
-  - 视频遵循 iPhone 锁屏动态分辨率上限（最大 `1920×1440` / 竖屏 `1440×1920` / 16:9 `1920×1080`），同时封面静图保留源画质（支持 4K / 12MP `3024×4032` / 24MP `4284×5712` / 48MP），与 iPhone 相机原生实况结构一致。
+  - 视频遵循 iPhone 锁屏动态分辨率上限（在 iPhone 17 Pro Max 上用苹果自己的分析器实测：竖长视频最高 `1920`，例如 9:16 `1080×1920`；3:4 `1656×2208`；横屏最长 `2208`），同时封面静图保留源画质（支持 4K / 12MP `3024×4032` / 24MP `4284×5712` / 48MP），与 iPhone 相机原生实况结构一致。
 - **完整锁屏三项元数据**：
   - 静态封面写入 Apple MakerNote `MakerApple["17"]` 共享资产 UUID；
   - 动态 `.mov` 同步写入 `com.apple.quicktime.content.identifier`、`com.apple.quicktime.still-image-time`、`live-photo-still-image-transform` 以及逐帧 v3 `live-photo-info`（含 `dims` + `cfgv`）；

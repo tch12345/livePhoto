@@ -14,12 +14,14 @@ The checks to run before finishing are in `/AGENTS.md` under "Done means".
 2. Use `data-i18n="key"` in HTML or `t('key')` in JS. Never write a sentence directly in HTML, JS, Rust or Swift.
 3. If `app.js` draws it, make sure `renderAll()` redraws it, so switching language works.
 
+4. Keep it to one short line. Put a longer explanation in its own key and show it with `<button class="help-tip" data-help="key">?</button>`.
+
 To add a language, follow `docs/i18n.md`.
 
 ## Add a command
 1. Write it in `commands.rs`, returning `Result<_, CommandError>`. Use `spawn_blocking` if it touches files, video or the bridge.
 2. Register it in `src-tauri/src/lib.rs`.
-3. Call it with `invokeCommand` in `app.js`, and add a mock case with the same shape.
+3. Call it with `invokeCommand` in `app.js`, and add a mock case with the same shape in `mock.js`.
 
 ## Add an error
 Return a new `code` from Swift (`BridgeFailure`, `jsonError`) or Rust (`CommandError`), then add `problem.<code>` to every language.
@@ -27,7 +29,7 @@ Return a new `code` from Swift (`BridgeFailure`, `jsonError`) or Rust (`CommandE
 ## Add a wallpaper check
 1. Add it in `wallpaper.rs` with a test. Warn lowers the score; Fail also blocks "ready".
 2. Add `check.<id>.<status>.label` and `.detail` to every language.
-3. Copy the rule into `mockEvaluateWallpaper` in `app.js`.
+3. Copy the rule into `mockEvaluateWallpaper` in `mock.js`.
 
 ## Change conversion
 1. Read `.agents/skills/apple-live-photo/SKILL.md`, then `3-traps.md`: the code differs from the skill on purpose.

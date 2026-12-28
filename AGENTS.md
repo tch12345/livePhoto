@@ -25,7 +25,7 @@ When your change makes one of them wrong, update it in the same change.
 
 ## Architecture
 8. Wallpaper rules live only in `crates/livephoto-core/src/wallpaper.rs`. Do not copy thresholds into commands or the UI (the browser mock is the only exception).
-9. When a command changes, update `commands.rs`, the handler list in `src-tauri/src/lib.rs`, and both the call and the mock in `ui/app.js` together.
+9. When a command changes, update `commands.rs`, the handler list in `src-tauri/src/lib.rs`, and the call in `ui/app.js` and the mock in `ui/mock.js` together.
 10. Slow work runs in `spawn_blocking`. Never call the blocking Swift bridge functions from the main thread; AirDrop would deadlock.
 11. Mock data must never appear inside the real Tauri app. Show the real error instead.
 12. Only offer file types that AVFoundation can actually open.

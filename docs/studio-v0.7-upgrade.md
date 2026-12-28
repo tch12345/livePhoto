@@ -49,12 +49,17 @@ attributes = {
 - **Measured Frame & Motion Verification** (`crates/windows-bridge/src/lib.rs` + `src-tauri/src/commands.rs` `audit_live_photo`):
   - Combines the binary QuickTime/EXIF atom inspection with exact rational `ffprobe` packet PTS (`pts * time_base`) and FFmpeg grayscale motion smoothness scanning.
   - On macOS, reopens the binary atoms via `livephoto-core::live_audit` plus `macos-bridge::probe_video` (honestly reporting pixel motion scan as unmeasured when FFmpeg is absent).
-- **Official Apple Telemetry Flags Checked (`0` = Pass, `1` = Triggered Failure)**:
+- **Correction (28 December 2026):** the names were compared with Apple's code in macOS 27.3. Numbers 1, 2, 3, 4 and 8 are
+  Apple's (2 is spelled `…OutOfBoundFailure`, 3 is `settlingEffectFRCGatingFailure`). Numbers 5, 6, 7 and 9 are not in it, so the app
+  now calls them `appResolutionLimit`, `appDurationRange`, `appFrameRateRange` and `appCreationDate`. The limits are ours in every
+  case. A low frame rate, a missing photo date and a cover between two frames only warn, as an iPhone's own photo has them.
+  Collage export and the motion scan now work on the Mac too.
+- **Flags Checked (`0` = Pass, `1` = Triggered Failure)**:
   1. `settlingEffectInvalidTimeRange` — Verifies `still-image-time` track `elst` range `[elst_start, elst_end)` strictly contains the exact cover frame PTS (`pts * time_base`) on the `mvhd` timescale (detects the exact +354 ns rounding defect).
   2. `settlingEffectLivePhotoKeyFrameTimeOutOfBound` — Verifies `still-image-time` lies inside `[0, movie_duration)` and matches an actual displayed frame.
   3. `settlingEffectFRCLeadInInsufficient` — Verifies ≥ 14 video frames precede `still-image-time` so all 13 `FRC` interpolation pairs (12 video→video + 1 video→still) complete.
   4. `settlingEffectMetadataIntegrityFailure` — Verifies all 3 QuickTime Lock Screen metadata entries (`content.identifier`, `still-image-time` + `live-photo-still-image-transform`, `live-photo-info`) exist in `.mov`, and verifies the still image's Apple `MakerNote` tag 17 UUID matches the `.mov` `content.identifier`.
-  5. `settlingEffectResolutionGatingFailure` — Verifies `max(w, h) <= 1920 && min(w, h) <= 1440` (`[FRC] High Quality Mode does not support resolution >= 4K`).
+  5. `settlingEffectResolutionGatingFailure` — (now `appResolutionLimit`) Verifies the longest side: 1920 for pictures narrower than 3:4, otherwise 2208 (`[FRC] High Quality Mode does not support resolution >= 4K`).
   6. `settlingEffectDurationGatingFailure` — Verifies `1.5s <= duration <= 3.0s`.
   7. `settlingEffectFPSGatingFailure` — Verifies `24 <= fps <= 60.5` and no excessive hidden negative-PTS pre-roll gap.
   8. `settlingEffectVideoQualityGatingFailure` — Flags excessive frozen frames (`frozen_ratio > 35%` or `max_frozen_run >= 12`) or hard scene-cut jump spikes (`>= 2`).
@@ -121,7 +126,7 @@ Inspired by pro wallpaper tools (**Vellum**, **intoLive**), all presets map clea
    - Added Windows-native font fallbacks (`Segoe UI Variable`, `Segoe UI`, `Microsoft YaHei UI`, `Cascadia Mono`, `Consolas`) and widened Inspector (`320px`) with `white-space: nowrap` + `min-height` on pill/tab controls so text never wraps onto 2 lines or clips borders.
    - `wallpaper.rs` now always emits Resolution (`size`: `Pass` / `Fail`), and the Studio Verdict Card renders all **7 Apple iOS Lock Screen Gating Conditions** explicitly in one scannable matrix:
      1. Clip Duration (`1.5–3.0s`)
-     2. Resolution (`≤ 1920×1440`)
+     2. Size (tall `≤ 1920`, others `≤ 2208`)
      3. Frame Rate (`24–60 fps`)
      4. FRC Lead-in (`≥ 14 frames`)
      5. Cover Frame Alignment (`still-image-time` / PTS)
