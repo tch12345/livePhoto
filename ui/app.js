@@ -851,7 +851,7 @@
       // Too large or outside 24–60 fps: auto-adjusted unless the user asks to keep the original.
       state.losslessPassthrough = Boolean(metadata.is_passthrough_compatible)
         && !readiness.checks.some((check) => check.id === 'resize' || check.id === 'autofix');
-      state.edit = { ...NO_EDIT };
+      state.edit = { ...NO_EDIT, settle: Number(response.starting_settle) || 0 };
 
       // Apply recommended clip window & keyframe from backend
       const total = Math.max(0.5, Number(metadata.duration_sec) || 0.5);
@@ -874,6 +874,7 @@
       renderAdjust();
       syncTimelineUI();
       debouncedAnalyzeMotion();
+      if (isEdited()) debouncedEvaluateWallpaper();
       await requestFramePreview(state.keyframeSec);
 
     } catch (err) {
@@ -1095,6 +1096,7 @@
         durationSec: state.durationSec,
         keyframeSec: state.keyframeSec,
         edited: isEdited(),
+        framed: isFramed(),
         keepOriginal: state.losslessPassthrough,
       });
       if (reqId !== state.evalReqId) return;
@@ -1969,8 +1971,13 @@
   // =========================================================================
 
   function isEdited() {
-    const { zoom, offsetX, offsetY, settle } = state.edit;
-    return zoom !== 1 || offsetX !== 0 || offsetY !== 0 || settle !== 0 || activeCollagePaths().length > 0;
+    return state.edit.settle !== 0 || isFramed();
+  }
+
+  /** The picture was changed, so it is exported phone-shaped. A motion curve alone keeps the shape of the video. */
+  function isFramed() {
+    const { zoom, offsetX, offsetY } = state.edit;
+    return zoom !== 1 || offsetX !== 0 || offsetY !== 0 || activeCollagePaths().length > 0;
   }
 
   /** Size of the video on the phone screen at 100%, where 1 is the full screen width or height. */

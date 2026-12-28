@@ -185,6 +185,45 @@ pub fn lock_screen_size(width: u32, height: u32) -> Option<(u32, u32)> {
     Some((even(width), even(height)))
 }
 
+/// Slowing into the cover that small or shaky videos start with, as `ClipEdit::settle`. Without it the Lock Screen
+/// refuses most of them; see "Asking the iPhone" in `3-traps.md`.
+pub const SMOOTH_STRENGTH: f64 = 0.4;
+
+/// The enlarged size for a video that is too small for a smooth Lock Screen motion, or `None` when it is large enough.
+pub fn enlarged_size(width: u32, height: u32) -> Option<(u32, u32)> {
+    const SMALLEST_LONG_SIDE: u32 = 960;
+    let long = width.max(height);
+    if long == 0 || long >= SMALLEST_LONG_SIDE {
+        return None;
+    }
+    let scale = f64::from(SMALLEST_LONG_SIDE) / f64::from(long);
+    let even = |side: u32| ((f64::from(side) * scale / 2.0).round() as u32 * 2).max(2);
+    Some((even(width), even(height)))
+}
+
+/// The size of a clip whose speed changes but whose picture does not: its own shape, within the Lock Screen's limits.
+pub fn motion_size(width: u32, height: u32) -> (u32, u32) {
+    lock_screen_size(width, height).or_else(|| enlarged_size(width, height)).unwrap_or((width, height))
+}
+
+/// The part of a received Android video that the Lock Screen can play. The cover stays where the sender chose it when
+/// enough frames lie before it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ReceivedClip {
+    pub start: f64,
+    pub length: f64,
+    pub cover: f64,
+}
+
+pub fn received_clip(total: f64, cover: f64, fps: f64) -> ReceivedClip {
+    const LONGEST: f64 = 3.0;
+    let length = total.min(LONGEST);
+    // Most of the clip plays before the cover, as in the Studio.
+    let start = (cover - length * 0.75).max(0.0).min(total - length);
+    let lead_in = 15.0 / fps.clamp(1.0, LOCK_SCREEN_MAX_FPS);
+    ReceivedClip { start, length, cover: if cover - start >= lead_in { cover } else { start + length * 0.75 } }
+}
+
 /// The UI words each check from its id and status (`check.*` in ui/i18n/locales).
 /// Evaluates iOS 17+ Lock Screen Live Wallpaper compatibility for a video clip window.
 pub fn evaluate_wallpaper_readiness(
@@ -329,15 +368,18 @@ pub fn evaluate_wallpaper_readiness(
     }
 }
 
-/// Same checks for a clip the user has framed or settled: it is exported phone-shaped, encoded once.
+/// Same checks for a clip the user has changed. It is encoded once: phone-shaped when `framed`, in its own shape
+/// when only the motion was changed.
 pub fn evaluate_edited_readiness(
     meta: &VideoMetadata,
+    framed: bool,
     start_sec: f64,
     duration_sec: f64,
     keyframe_sec: f64,
 ) -> WallpaperReadiness {
     let fps = lock_screen_fps(meta.fps).unwrap_or(meta.fps);
-    evaluate_encoded(meta, ClipEdit::CANVAS, fps, "edit", start_sec, duration_sec, keyframe_sec)
+    let size = if framed { ClipEdit::CANVAS } else { motion_size(meta.width, meta.height) };
+    evaluate_encoded(meta, size, fps, "edit", start_sec, duration_sec, keyframe_sec)
 }
 
 /// Checks for a clip without edits. `keep_original` copies the video as it is; otherwise one that is too
@@ -535,7 +577,7 @@ mod tests {
         assert_eq!(report.score, 100);
 
         // Once framed for the phone nothing is cropped, and the report must not promise passthrough.
-        let edited = evaluate_edited_readiness(&meta, 0.0, 2.5, 1.8);
+        let edited = evaluate_edited_readiness(&meta, true, 0.0, 2.5, 1.8);
         assert_eq!((edited.score, edited.output_width, edited.output_height), (100, 884, 1920));
         assert!(edited.checks.iter().any(|c| c.id == "edit"));
         assert!(!edited.checks.iter().any(|c| c.id == "codec"));
@@ -677,7 +719,7 @@ mod tests {
         assert!(!auto.checks.iter().any(|c| c.id == "codec"));
 
         // Framed portrait edit also boosts low fps to 30 and reaches 100.
-        let edited = evaluate_edited_readiness(&low_fps, 0.0, 2.5, 1.88);
+        let edited = evaluate_edited_readiness(&low_fps, true, 0.0, 2.5, 1.88);
         assert!(edited.ready);
         assert_eq!(edited.score, 100);
         assert_eq!(edited.output_fps, 30.0);
@@ -733,6 +775,39 @@ mod tests {
                 }
             })
             .collect()
+    }
+
+    #[test]
+    fn repairs_follow_the_shared_examples() {
+        let spec: serde_json::Value =
+            serde_json::from_str(include_str!("../../../spec/clip-repair.json")).unwrap();
+        let number = |value: &serde_json::Value| value.as_f64().unwrap();
+        let size = |value: &serde_json::Value| value[0].as_u64().map(|w| (w as u32, value[1].as_u64().unwrap() as u32));
+        for case in spec["motion"].as_array().unwrap() {
+            let changes: Vec<FrameChange> = case["changes"].as_str().unwrap().chars().map(|moved| {
+                let change = &spec[if moved == '1' { "moved" } else { "copied" }];
+                FrameChange { mean: number(&change["mean"]), peak: number(&change["peak"]) }
+            }).collect();
+            let (motion, repeated) = analyze_motion(&changes, number(&case["fps"]));
+            assert_eq!(serde_json::json!(repeated), case["repeated"], "{}", case["name"]);
+            assert_eq!(serde_json::json!(motion.status), case["status"], "{}", case["name"]);
+            assert_eq!(motion.smoothed.is_some(), !case["smoothed"].is_null(), "{}", case["name"]);
+            if let Some(smoothed) = motion.smoothed {
+                assert_eq!(serde_json::json!(smoothed.status), case["smoothed"]["status"], "{}", case["name"]);
+                assert!((smoothed.fps - number(&case["smoothed"]["fps"])).abs() < 0.05, "{}: {}", case["name"], smoothed.fps);
+            }
+        }
+        for case in spec["received"].as_array().unwrap() {
+            let clip = received_clip(number(&case["total"]), number(&case["cover"]), number(&case["fps"]));
+            for (value, key) in [(clip.start, "start"), (clip.length, "length"), (clip.cover, "used_cover")] {
+                assert!((value - number(&case[key])).abs() < 1e-9, "{key} {value} in {case}");
+            }
+        }
+        for case in spec["small"].as_array().unwrap() {
+            let side = |key: &str| case[key].as_u64().unwrap() as u32;
+            assert_eq!(enlarged_size(side("width"), side("height")), size(&case["enlarged"]), "{case}");
+        }
+        assert_eq!(number(&spec["small_strength"]), SMOOTH_STRENGTH);
     }
 
     #[test]

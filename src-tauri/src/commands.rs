@@ -2,12 +2,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use livephoto_core::{
-    evaluate_edited_readiness, evaluate_official_live_audit, evaluate_unedited_readiness,
+    enlarged_size, evaluate_edited_readiness, evaluate_official_live_audit, evaluate_unedited_readiness,
     evaluate_wallpaper_readiness, extract_android_motion_photo, inspect_mov_atoms,
-    inspect_still_asset_id, lock_screen_fps, lock_screen_size, AppPaths, AppSettings,
+    inspect_still_asset_id, lock_screen_fps, lock_screen_size, motion_size, received_clip, AppPaths, AppSettings,
     CacheSummary, ConnectedDevice, ClipEdit, ConversionRequest, ConversionResult, DeviceVideoItem,
     HistoryRecord, ImportOutcome, LiveAuditInput, LivePhotoAuditReport, MotionAnalysis,
-    PermissionStatus, PulledVideo, VideoMetadata, WallpaperReadiness,
+    PermissionStatus, PulledVideo, VideoMetadata, WallpaperReadiness, SMOOTH_STRENGTH,
 };
 use serde::Serialize;
 use tauri::{AppHandle, Manager, State};
@@ -25,6 +25,8 @@ use crate::transfer::{
 pub struct ProbeResponse {
     pub metadata: VideoMetadata,
     pub readiness: WallpaperReadiness,
+    /// Strength of the motion curve a small video starts with; 0 for others.
+    pub starting_settle: f64,
 }
 
 #[derive(Debug, Serialize)]
@@ -100,7 +102,9 @@ pub async fn probe_video(
         let rec_keyframe = (rec_start + rec_duration * 0.75).min(metadata.duration_sec.max(0.0));
         let readiness =
             evaluate_unedited_readiness(&metadata, rec_start, rec_duration, rec_keyframe, false);
+        let small = enlarged_size(metadata.width, metadata.height).is_some();
         Ok(ProbeResponse {
+            starting_settle: if small { SMOOTH_STRENGTH } else { 0.0 },
             metadata,
             readiness,
         })
@@ -117,10 +121,11 @@ pub fn evaluate_wallpaper(
     duration_sec: f64,
     keyframe_sec: f64,
     edited: bool,
+    framed: bool,
     keep_original: bool,
 ) -> WallpaperReadiness {
     if edited {
-        evaluate_edited_readiness(&metadata, start_sec, duration_sec, keyframe_sec)
+        evaluate_edited_readiness(&metadata, framed, start_sec, duration_sec, keyframe_sec)
     } else {
         evaluate_unedited_readiness(&metadata, start_sec, duration_sec, keyframe_sec, keep_original)
     }
@@ -260,7 +265,13 @@ fn needed_render(request: &ConversionRequest) -> Result<Option<Render>, CommandE
     if let Some(edit) = request.edit.as_ref().filter(|edit| edit.is_edited()) {
         // The videos in a collage share one set of frame times.
         let left_out = if edit.collage_videos.is_empty() { repeated() } else { Vec::new() };
-        return Ok(Some((edit.clone(), ClipEdit::CANVAS, left_out)));
+        let size = if edit.is_framed() {
+            ClipEdit::CANVAS
+        } else {
+            let source = platform::probe_video(&request.video_path)?;
+            motion_size(source.width, source.height)
+        };
+        return Ok(Some((edit.clone(), size, left_out)));
     }
     if request.lossless_passthrough {
         return Ok(None);
@@ -328,7 +339,7 @@ fn convert_into_staging(
             &request.video_path,
             cover_time,
             &result.asset_id,
-            request.edit.as_ref().filter(|edit| edit.is_edited()),
+            request.edit.as_ref().filter(|edit| edit.is_framed()),
             &result.image_path,
             &result.pvt_path,
         )?;
@@ -764,28 +775,22 @@ pub async fn convert_android_motion_photo_to_ios(
             }
         };
 
-        let duration_sec = if meta.duration_sec > 3.0 {
-            3.0
+        let sent_cover = if extracted.presentation_timestamp_us >= 0 {
+            extracted.presentation_timestamp_us as f64 / 1_000_000.0
         } else {
-            meta.duration_sec.max(0.1)
+            meta.duration_sec * 0.5
         };
-        let keyframe_sec = if extracted.presentation_timestamp_us >= 0 {
-            let pts_sec = extracted.presentation_timestamp_us as f64 / 1_000_000.0;
-            pts_sec.clamp(0.0, duration_sec)
-        } else {
-            (duration_sec * 0.5).clamp(0.0, duration_sec)
-        };
-        let can_passthrough =
-            lock_screen_size(meta.width, meta.height).is_none() && lock_screen_fps(meta.fps).is_none();
+        let clip = received_clip(meta.duration_sec, sent_cover.min((meta.duration_sec - 0.05).max(0.0)), meta.fps);
 
         let request = ConversionRequest {
             video_path: mp4_str,
-            start_sec: 0.0,
-            duration_sec,
-            keyframe_sec,
-            lossless_passthrough: can_passthrough,
+            start_sec: clip.start,
+            duration_sec: clip.length,
+            keyframe_sec: clip.cover,
+            lossless_passthrough: false,
             output_dir: output_dir.clone(),
-            edit: None,
+            // Hand-held phone videos are refused without it.
+            edit: Some(ClipEdit { settle: SMOOTH_STRENGTH, ..ClipEdit::UNCHANGED }),
         };
 
         let mut result = match convert_into_staging(&request, &staging_dir) {
@@ -1327,6 +1332,42 @@ mod tests {
             assert!((made.duration_sec - 2.5).abs() < 0.05, "{every}/{settle}: {} s", made.duration_sec);
             assert!((made.keyframe_offset_sec - 1.9).abs() < 0.07, "{every}/{settle}: {}", made.keyframe_offset_sec);
             assert!(platform::probe_video(&made.video_path).unwrap().has_audio);
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Only the picture's framing makes a clip phone-shaped. A motion curve keeps the shape and enlarges small videos.
+    #[test]
+    fn blackbox_a_motion_curve_keeps_the_shape_of_the_video() {
+        let Ok(clip) = std::env::var("LP_BLACKBOX_VIDEO") else {
+            eprintln!("Skipping blackbox_motion_shape (LP_BLACKBOX_VIDEO not set)");
+            return;
+        };
+        let dir = std::env::temp_dir().join(format!("lp-shape-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        for ((width, height), zoom, expected) in [
+            ((360, 480), 1.0, (720, 960)),
+            ((1920, 1080), 1.0, (1920, 1080)),
+            ((3840, 2160), 1.0, (2208, 1242)),
+            ((1920, 1080), 1.5, ClipEdit::CANVAS),
+        ] {
+            let name = format!("{width}x{height} {zoom}");
+            let source = dir.join(format!("{name}.mov")).to_string_lossy().into_owned();
+            platform::render_wallpaper_edit(&clip, &source, 0.0, 2.0, 1.0, &ClipEdit::UNCHANGED, (width, height), &[]).unwrap();
+            let request = ConversionRequest {
+                video_path: source,
+                start_sec: 0.0,
+                duration_sec: 2.0,
+                keyframe_sec: 1.5,
+                lossless_passthrough: false,
+                output_dir: None,
+                edit: Some(ClipEdit { settle: SMOOTH_STRENGTH, zoom, ..ClipEdit::UNCHANGED }),
+            };
+            let made = convert_into_staging(&request, &dir.join(&name)).unwrap();
+            assert_eq!((made.width, made.height), expected, "{name}");
+            assert!((made.fps - 60.0).abs() < 1.0, "{name}: {} fps", made.fps);
+            let report = audit(&made.pvt_path);
+            assert!(report.can_enable_settling, "{name}: {}", report.apple_status_dump);
         }
         let _ = fs::remove_dir_all(&dir);
     }

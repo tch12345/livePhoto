@@ -185,6 +185,11 @@ impl ClipEdit {
             || !edit.collage_videos.is_empty()
     }
 
+    /// Whether the picture is placed on the phone-shaped canvas. A changed speed alone keeps the shape of the video.
+    pub fn is_framed(&self) -> bool {
+        Self { settle: 0.0, ..self.clone() }.is_edited()
+    }
+
     /// Whether the motion curve changes the speed. Such a clip is written at 60 fps.
     pub fn changes_speed(&self) -> bool {
         self.settle > 0.001

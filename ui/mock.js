@@ -104,7 +104,7 @@ window.createMockBackend = (state) => {
   }
 
   // Mirrors crates/livephoto-core/src/wallpaper.rs, for previewing the UI in a browser only.
-  function mockEvaluateWallpaper(source, startSec, durationSec, keyframeSec, edited = false, keepOriginal = false) {
+  function mockEvaluateWallpaper(source, startSec, durationSec, keyframeSec, edited = false, framed = edited, keepOriginal = false) {
     const long = Math.max(source.width, source.height);
     const limit = source.width * 4 < source.height * 3 ? 1920 : 2208;
     const tooLarge = !edited && long > limit;
@@ -114,7 +114,7 @@ window.createMockBackend = (state) => {
     const resized = tooLarge && !keepOriginal;
     const autoFps = adjustedFps !== null && !keepOriginal;
     const metadata = edited
-      ? { ...source, width: 884, height: 1920, fps: adjustedFps ?? source.fps, is_passthrough_compatible: true }
+      ? { ...source, ...(framed ? { width: 884, height: 1920 } : long > limit ? { width: even(source.width), height: even(source.height) } : {}), fps: adjustedFps ?? source.fps, is_passthrough_compatible: true }
       : (resized || autoFps)
         ? {
             ...source,
@@ -189,10 +189,10 @@ window.createMockBackend = (state) => {
           has_audio: true,
         };
         const readiness = mockEvaluateWallpaper(metadata, 0, 2.4, 1.2);
-        return { metadata, readiness };
+        return { metadata, readiness, starting_settle: 0 };
       }
       case 'evaluate_wallpaper':
-        return mockEvaluateWallpaper(args.metadata, args.startSec, args.durationSec, args.keyframeSec, args.edited, args.keepOriginal);
+        return mockEvaluateWallpaper(args.metadata, args.startSec, args.durationSec, args.keyframeSec, args.edited, args.framed, args.keepOriginal);
       case 'analyze_clip_motion':
         return { status: 'warn', total_frames: 150, frozen_frames: 19, jump_spikes: 0, smoothed: { status: 'pass', fps: 54.4 } };
       case 'extract_frame_preview':
