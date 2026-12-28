@@ -1,5 +1,5 @@
 // Writes a 3.5 s, 1080x1920, 30 fps H.264 clip with AAC audio for the end-to-end conversion test.
-// Usage: swift make-test-clip.swift <output.mov> [repeat every n-th frame]
+// Usage: swift make-test-clip.swift <output.mov> [repeat every n-th frame | ntsc]
 import AVFoundation
 import CoreVideo
 
@@ -8,6 +8,11 @@ guard (2...3).contains(CommandLine.arguments.count) else { fatalError("usage: ma
 let repeatEvery = CommandLine.arguments.count == 3 ? Int(CommandLine.arguments[2]) ?? 0 : 0
 let url = URL(fileURLWithPath: CommandLine.arguments[1])
 let (width, height, fps, frames) = (1080, 1920, 30, 105)
+// "ntsc" gives 29.97 fps, whose frame times do not fit a clock of 600 units a second.
+let ntsc = CommandLine.arguments.last == "ntsc"
+func frameTime(_ frame: Int) -> CMTime {
+    ntsc ? CMTime(value: Int64(frame * 1001), timescale: 30_000) : CMTime(value: Int64(frame), timescale: Int32(fps))
+}
 try? FileManager.default.removeItem(at: url)
 
 let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
@@ -16,6 +21,7 @@ writer.shouldOptimizeForNetworkUse = true
 let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
     AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: width, AVVideoHeightKey: height,
 ])
+if ntsc { input.mediaTimeScale = 30_000 }
 let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [
     kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
     kCVPixelBufferWidthKey as String: width, kCVPixelBufferHeightKey as String: height,
@@ -74,7 +80,7 @@ while videoFrame < frames || audioFrame < frames {
         fatalError("writer stopped: \(String(describing: writer.error))")
     }
     if videoFrame < frames, input.isReadyForMoreMediaData {
-        let time = CMTime(value: Int64(videoFrame), timescale: Int32(fps))
+        let time = frameTime(videoFrame)
         guard adaptor.append(picture(repeatEvery > 1 && videoFrame % repeatEvery == repeatEvery - 1 ? videoFrame - 1 : videoFrame), withPresentationTime: time) else { continue }
         videoFrame += 1
         if videoFrame == frames { input.markAsFinished() }
@@ -86,7 +92,7 @@ while videoFrame < frames || audioFrame < frames {
         usleep(1000)
     }
 }
-writer.endSession(atSourceTime: CMTime(value: Int64(frames), timescale: Int32(fps)))
+writer.endSession(atSourceTime: frameTime(frames))
 let done = DispatchSemaphore(value: 0)
 writer.finishWriting { done.signal() }
 done.wait()

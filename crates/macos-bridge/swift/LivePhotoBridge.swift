@@ -606,6 +606,10 @@ private func writePairedMovie(
     )
     videoWriterInput.expectsMediaDataInRealTime = false
     videoWriterInput.transform = loaded.preferredTransform
+    // The writer counts 600 units a second by default, which cannot hold 29.97 fps exactly: a frame and its
+    // live-photo-info entry were then rounded apart. The clock of the source holds every frame exactly.
+    let sourceClock = max(600, try runBlocking { try await videoTrack.load(.naturalTimeScale) })
+    videoWriterInput.mediaTimeScale = sourceClock
     guard writer.canAdd(videoWriterInput) else {
         throw BridgeFailure(code: "write_failed", detail: "Could not add the video track")
     }
@@ -631,6 +635,7 @@ private func writePairedMovie(
     // Per-frame motion description
     let infoWriterInput = AVAssetWriterInput(mediaType: .metadata, outputSettings: nil, sourceFormatHint: try createLivePhotoInfoFormat(frameSize: loaded.naturalSize))
     infoWriterInput.expectsMediaDataInRealTime = false
+    infoWriterInput.mediaTimeScale = sourceClock
     let infoAdaptor = AVAssetWriterInputMetadataAdaptor(assetWriterInput: infoWriterInput)
     guard writer.canAdd(infoWriterInput) else {
         throw BridgeFailure(code: "write_failed", detail: "Could not add the live-photo-info track")

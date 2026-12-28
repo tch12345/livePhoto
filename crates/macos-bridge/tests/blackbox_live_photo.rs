@@ -265,3 +265,26 @@ fn blackbox_framing_and_settling_give_a_phone_shaped_live_photo() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// 29.97 fps does not fit the writer's usual 600 units a second, so copied frames used to be rounded.
+#[test]
+fn blackbox_copied_frames_keep_their_exact_times() {
+    if std::env::var("LP_BLACKBOX_VIDEO").is_err() {
+        eprintln!("Skipping blackbox_copied_frames_keep_their_exact_times (LP_BLACKBOX_VIDEO not set)");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("lp-ntsc-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let clip = dir.join("ntsc.mov").to_string_lossy().into_owned();
+    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../../.github/scripts/make-test-clip.swift");
+    assert!(std::process::Command::new("swift").args([script, &clip, "ntsc"]).status().unwrap().success());
+    let out = dir.join("out").to_string_lossy().into_owned();
+    let made = macos_bridge::convert_video_to_live_photo(&clip, &out, 0.0, 2.5, 1.88, true).unwrap();
+    let (times, _) = macos_bridge::probe_frame_times(&made.video_path).unwrap();
+    assert_eq!(times.len(), 75);
+    for (frame, time) in times.iter().enumerate() {
+        let wanted = frame as f64 * 1001.0 / 30_000.0;
+        assert!((time - wanted).abs() < 1e-6, "frame {frame} is at {time}, not {wanted}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}

@@ -114,6 +114,14 @@ pub fn inject_into_mov_bytes(
     // to miss the cover frame in `CMTimeRangeContainsTime` and fail with NUError Code=3).
     let movie_units_floor = |secs: f64| (secs * movie_timescale as f64).floor() as u32;
 
+    // The entries count time like the video track, so 29.97 fps is not rounded away from its frames.
+    let video_timescale = moov_children
+        .iter()
+        .filter(|child| &child.kind == b"trak")
+        .find_map(|child| read_video_timescale(&moov_body[child.data_start..child.end]))
+        .unwrap_or(TIMESCALE)
+        .max(TIMESCALE);
+
     let track_a_id = next_track_id;
     let track_b_id = next_track_id + 1;
     let updated_next_track_id = next_track_id + 2;
@@ -165,6 +173,7 @@ pub fn inject_into_mov_bytes(
         safe_dur,
         frame_size,
         frame_times,
+        video_timescale,
         info_offset,
     ));
 
@@ -371,6 +380,7 @@ fn build_still_image_track(
         &[(1, 1)],
         sample_size,
         1,
+        TIMESCALE,
         chunk_offset,
     )
 }
@@ -381,6 +391,7 @@ fn build_live_photo_info_track(
     duration_sec: f64,
     frame_size: (u32, u32),
     frame_times: &[f64],
+    timescale: u32,
     chunk_offset: u64,
 ) -> Vec<u8> {
     let setup_data = build_live_photo_setup_data(frame_size);
@@ -394,7 +405,7 @@ fn build_live_photo_info_track(
     let mebx = build_mebx_entry(&key1);
 
     // Each entry lasts until the next frame. Rounding the positions, not the lengths, avoids drift.
-    let ticks = |secs: f64| (secs * TIMESCALE as f64).round() as u32;
+    let ticks = |secs: f64| (secs * timescale as f64).round() as u32;
     let stts: Vec<(u32, u32)> = frame_times
         .iter()
         .enumerate()
@@ -414,6 +425,7 @@ fn build_live_photo_info_track(
         &stts,
         144,
         frame_times.len() as u32,
+        timescale,
         chunk_offset,
     )
 }
@@ -532,6 +544,7 @@ fn build_metadata_track(
     stts_entries: &[(u32, u32)],
     fixed_sample_size: u32,
     sample_count: u32,
+    timescale: u32,
     chunk_offset: u64,
 ) -> Vec<u8> {
     // tkhd (version 0, flags = 0x00000F enabled + in_movie + in_preview)
@@ -546,7 +559,7 @@ fn build_metadata_track(
 
     // mdhd
     let mut mdhd_body = vec![0u8; 20];
-    mdhd_body[8..12].copy_from_slice(&TIMESCALE.to_be_bytes());
+    mdhd_body[8..12].copy_from_slice(&timescale.to_be_bytes());
     mdhd_body[12..16].copy_from_slice(&media_dur.to_be_bytes());
     let mdhd = full_box(b"mdhd", 0, 0, &mdhd_body);
 
@@ -677,6 +690,22 @@ fn read_mvhd_timescale(mvhd_data: &[u8]) -> Option<u32> {
     Some(u32::from_be_bytes(bytes.try_into().ok()?)).filter(|&scale| scale > 0)
 }
 
+/// The clock of a `trak` body, when it is the video track. `mdhd` keeps it at the same place as `mvhd`.
+fn read_video_timescale(trak: &[u8]) -> Option<u32> {
+    let child = |body: &[u8], kind: &[u8; 4]| {
+        let atoms = parse_atoms(body).ok()?;
+        atoms.into_iter().find(|atom| &atom.kind == kind).map(|atom| (atom.data_start, atom.end))
+    };
+    let (start, end) = child(trak, b"mdia")?;
+    let mdia = &trak[start..end];
+    let (start, end) = child(mdia, b"hdlr")?;
+    if mdia[start..end].get(8..12)? != b"vide" {
+        return None;
+    }
+    let (start, end) = child(mdia, b"mdhd")?;
+    read_mvhd_timescale(&mdia[start..end])
+}
+
 fn read_mvhd_next_track_id(mvhd_data: &[u8]) -> Option<u32> {
     if mvhd_data.len() < 4 {
         return None;
@@ -769,6 +798,25 @@ mod tests {
             assert!(previous < Some(time), "frame times must increase");
             previous = Some(time);
         }
+    }
+
+    #[test]
+    fn frame_entries_count_time_like_the_video_track() {
+        let mut mvhd_body = vec![0u8; 96];
+        mvhd_body[8..12].copy_from_slice(&1000u32.to_be_bytes());
+        mvhd_body[92..96].copy_from_slice(&2u32.to_be_bytes());
+        let mut mdhd_body = vec![0u8; 20];
+        mdhd_body[8..12].copy_from_slice(&30_000u32.to_be_bytes());
+        let hdlr = full_box(b"hdlr", 0, 0, b"mhlrvide\0\0\0\0\0\0\0\0\0\0\0\0\0");
+        let mdia = box32(b"mdia", &[full_box(b"mdhd", 0, 0, &mdhd_body), hdlr].concat());
+        let moov = box32(b"moov", &[full_box(b"mvhd", 0, 0, &mvhd_body), box32(b"trak", &mdia)].concat());
+        let mov = [box32(b"ftyp", b"qt  \x00\x00\x02\x00qt  "), box32(b"mdat", &[0u8; 32]), moov].concat();
+
+        let times: Vec<f64> = (0..75).map(|i| f64::from(i) * 1001.0 / 30_000.0).collect();
+        let bytes = inject_into_mov_bytes(&mov, "ID", (1080, 1920), 2.5025, &times, 1.5).unwrap();
+        // Every frame lasts exactly 1001 of 30000 a second. At 600 a second it would be 20.02.
+        let entry = [1u32.to_be_bytes(), 1001u32.to_be_bytes()].concat();
+        assert!(bytes.windows(8 * 74).any(|w| w == entry.repeat(74)), "the entries drift from the frames");
     }
 
     #[test]
