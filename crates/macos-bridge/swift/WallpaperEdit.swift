@@ -127,6 +127,30 @@ private final class FrameComposer {
     }
 }
 
+/// The frames that are left when repeated ones are taken out, spaced evenly on both sides of the cover.
+/// The cover, the clip length and the sound stay where they are.
+private struct FrameSchedule {
+    let times: [Double]
+    private let original: [Double]
+
+    init(kept: [Double], cover: Double, length: Double) {
+        let before = kept.firstIndex(of: cover) ?? 0
+        let after = kept.count - before
+        let first = kept.first ?? 0
+        original = kept
+        times = kept.indices.map { index in
+            index < before
+                ? first + (cover - first) * Double(index) / Double(before)
+                : cover + (length - cover) * Double(index - before) / Double(after)
+        }
+    }
+
+    /// nil for a frame that was left out.
+    func newTime(of time: Double) -> Double? {
+        original.firstIndex { abs($0 - time) < 0.001 }.map { times[$0] }
+    }
+}
+
 /// Decodes one video in order and hands out the picture on screen at a moment. Moments must not go back.
 private final class FrameSource {
     private let reader: AVAssetReader
@@ -137,9 +161,12 @@ private final class FrameSource {
     private var current: SourceFrame?
     private var upcoming: SourceFrame?
     private(set) var lastRead: Double = 0
+    private let schedule: FrameSchedule?
 
-    init(asset: AVURLAsset, loaded: LoadedAssetMetadata, range: CMTimeRange) throws {
+    /// With a `schedule`, repeated frames are skipped and the others get their new times.
+    init(asset: AVURLAsset, loaded: LoadedAssetMetadata, range: CMTimeRange, schedule: FrameSchedule? = nil) throws {
         start = range.start
+        self.schedule = schedule
         isHDR = loaded.videoFormatDescriptions.first.map {
             let transfer = CMFormatDescriptionGetExtension($0, extensionKey: kCMFormatDescriptionExtension_TransferFunction) as? String
             return transfer == (kCVImageBufferTransferFunction_ITU_R_2100_HLG as String)
@@ -175,8 +202,13 @@ private final class FrameSource {
             guard let buffer = CMSampleBufferGetImageBuffer(sample) else { continue }
             let time = max(0, CMTimeSubtract(CMSampleBufferGetPresentationTimeStamp(sample), start).seconds)
             lastRead = max(lastRead, time)
+            var shown = time
+            if let schedule {
+                guard let newTime = schedule.newTime(of: time) else { continue }
+                shown = newTime
+            }
             let image = CIImage(cvPixelBuffer: buffer, options: isHDR ? [.toneMapHDRtoSDR: true] : [.colorSpace: colorSpace(of: buffer)])
-            return SourceFrame(time: time, image: image.oriented(orientation))
+            return SourceFrame(time: shown, image: image.oriented(orientation))
         }
         return nil
     }
@@ -263,6 +295,7 @@ private func renderEditedMovie(
     durationSec: Double,
     keyframeSec: Double,
     edit: WallpaperEdit,
+    repeatedFrames: [Double],
     outputURL: URL
 ) throws -> EditPayload {
     func readFailure(_ reader: AVAssetReader?) -> BridgeFailure {
@@ -276,23 +309,30 @@ private func renderEditedMovie(
     )
     let frames = try frameTimes(of: loaded.videoTrack, in: asset, timeRange: range)
         .map { CMTimeSubtract($0.start, range.start).seconds }
-    guard let firstFrame = frames.first else { throw readFailure(nil) }
+    let kept = repeatedFrames.isEmpty ? frames : frames.filter { frame in
+        !repeatedFrames.contains { abs($0 - frame) < 0.001 }
+    }
+    guard let firstFrame = kept.first else { throw readFailure(nil) }
 
     // The cover must be one real frame, never a blend of two.
     let wantedCover = max(0, min(keyframeSec - start, length))
-    let cover = frames.last { $0 <= wantedCover + 0.001 } ?? firstFrame
+    let cover = kept.last { $0 <= wantedCover + 0.001 } ?? firstFrame
+    let schedule = kept.count < frames.count ? FrameSchedule(kept: kept, cover: cover, length: length) : nil
+    let shownTimes = schedule?.times ?? frames
 
     // Without settling or frame-rate adjustment every source frame is used once, at its own time.
     // Settling uses 60 fps; clips outside 24–60 fps are normalized to 30 or 60 fps for the Lock Screen.
     let settling = edit.settle > 0.001
-    let sourceFps = Double(loaded.nominalFrameRate)
+    let sourceFps = schedule == nil ? Double(loaded.nominalFrameRate) : Double(kept.count) / length
     let targetFps: Double? = settling
         ? 60.0
-        : (sourceFps < 24.0 ? 30.0 : (sourceFps > 60.5 ? 60.0 : nil))
+        : (sourceFps < (schedule == nil ? 24.0 : 23.5) ? 30.0 : (sourceFps > 60.5 ? 60.0 : nil))
     let encodeFps = targetFps ?? sourceFps
+    // Filling up a slow video by repeating frames would stutter, so frames in between are mixed.
+    let blending = encodeFps > sourceFps + 0.5 || settling
     let curve = SettleCurve(duration: length, cover: cover, strength: edit.settle)
-    var outputTimes = frames
-    var coverIndex = frames.firstIndex(of: cover) ?? 0
+    var outputTimes = shownTimes
+    var coverIndex = kept.firstIndex(of: cover) ?? 0
     if let rate = targetFps {
         let before = Int((cover * rate).rounded())
         let after = max(1, Int(((length - cover) * rate).rounded(.down)))
@@ -348,7 +388,7 @@ private func renderEditedMovie(
     }
     writer.startSession(atSourceTime: range.start)
 
-    let source = try FrameSource(asset: asset, loaded: loaded, range: range)
+    let source = try FrameSource(asset: asset, loaded: loaded, range: range, schedule: schedule)
     let extras = try edit.collage.map { try LoopingSource(url: $0) }
     let screen = CGRect(origin: .zero, size: edit.canvas)
     let composer = FrameComposer(edit: edit)
@@ -377,7 +417,7 @@ private func renderEditedMovie(
     func appendFrame(_ index: Int) throws {
         let time = outputTimes[index]
         // The cover stays one real frame, never a blend of two.
-        let image = try picture(at: settling ? curve.sourceTime(time) : time, blended: settling && index != coverIndex)
+        let image = try picture(at: settling ? curve.sourceTime(time) : time, blended: blending && index != coverIndex)
         var buffer: CVPixelBuffer?
         guard let pool = adaptor.pixelBufferPool,
               CVPixelBufferPoolCreatePixelBuffer(nil, pool, &buffer) == kCVReturnSuccess, let buffer else {
@@ -453,10 +493,12 @@ public func lp_render_wallpaper_edit(
     _ settle: Double,
     _ canvasWidth: UInt32,
     _ canvasHeight: UInt32,
-    _ collagePathsJSON: UnsafePointer<CChar>?
+    _ collagePathsJSON: UnsafePointer<CChar>?,
+    _ repeatedFramesJSON: UnsafePointer<CChar>?
 ) -> UnsafeMutablePointer<CChar> {
-    guard let videoPathPtr, let outputPathPtr, let collagePathsJSON,
-          let collage = try? JSONDecoder().decode([String].self, from: Data(String(cString: collagePathsJSON).utf8)) else {
+    guard let videoPathPtr, let outputPathPtr, let collagePathsJSON, let repeatedFramesJSON,
+          let collage = try? JSONDecoder().decode([String].self, from: Data(String(cString: collagePathsJSON).utf8)),
+          let repeatedFrames = try? JSONDecoder().decode([Double].self, from: Data(String(cString: repeatedFramesJSON).utf8)) else {
         return jsonError("internal", "Invalid argument")
     }
     if let missing = collage.first(where: { !FileManager.default.fileExists(atPath: $0) }) {
@@ -479,6 +521,7 @@ public func lp_render_wallpaper_edit(
                 canvas: CGSize(width: Int(canvasWidth), height: Int(canvasHeight)),
                 collage: collage.map { URL(fileURLWithPath: $0) }
             ),
+            repeatedFrames: repeatedFrames,
             outputURL: URL(fileURLWithPath: String(cString: outputPathPtr))
         ))
     } catch {

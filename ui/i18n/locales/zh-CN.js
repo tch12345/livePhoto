@@ -299,6 +299,7 @@ I18n.register('zh-CN', '简体中文', {
   // Auto-adjust for Lock Screen Wallpaper
   'autofix.summaryTitle': '已做的调整',
   'autofix.reset': '恢复原始设置',
+  'autofix.changeSmooth': '已去掉重复画面，动作更流畅',
   'autofix.changeFps': '帧率：{from} fps → {to} fps',
   'autofix.changeSize': '分辨率：{from} → {to}（等比缩放不裁剪）',
   'autofix.changeAspect': '画幅：{from} → {to} 竖屏（自动模糊背景铺满锁屏）',
@@ -443,6 +444,7 @@ I18n.register('zh-CN', '简体中文', {
   'error.audit': '实况体检失败：{error}',
   'audit.pickFile': '选择实况照片…',
   'audit.auditLatest': '体检最近导出',
+  'audit.fix': '在工作室修复',
   'audit.copyDump': '复制日志',
   'audit.copiedDump': '日志已复制',
   'audit.emptyTitle': '能在锁屏上动起来吗？',

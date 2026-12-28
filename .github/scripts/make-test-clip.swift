@@ -1,9 +1,11 @@
 // Writes a 3.5 s, 1080x1920, 30 fps H.264 clip with AAC audio for the end-to-end conversion test.
-// Usage: swift make-test-clip.swift <output.mov>
+// Usage: swift make-test-clip.swift <output.mov> [repeat every n-th frame]
 import AVFoundation
 import CoreVideo
 
-guard CommandLine.arguments.count == 2 else { fatalError("usage: make-test-clip.swift <output.mov>") }
+guard (2...3).contains(CommandLine.arguments.count) else { fatalError("usage: make-test-clip.swift <output.mov> [n]") }
+// With n, every n-th frame shows the picture before it again, like a video stored at a higher frame rate.
+let repeatEvery = CommandLine.arguments.count == 3 ? Int(CommandLine.arguments[2]) ?? 0 : 0
 let url = URL(fileURLWithPath: CommandLine.arguments[1])
 let (width, height, fps, frames) = (1080, 1920, 30, 105)
 try? FileManager.default.removeItem(at: url)
@@ -73,7 +75,7 @@ while videoFrame < frames || audioFrame < frames {
     }
     if videoFrame < frames, input.isReadyForMoreMediaData {
         let time = CMTime(value: Int64(videoFrame), timescale: Int32(fps))
-        guard adaptor.append(picture(videoFrame), withPresentationTime: time) else { continue }
+        guard adaptor.append(picture(repeatEvery > 1 && videoFrame % repeatEvery == repeatEvery - 1 ? videoFrame - 1 : videoFrame), withPresentationTime: time) else { continue }
         videoFrame += 1
         if videoFrame == frames { input.markAsFinished() }
     } else if audioFrame < frames, audio.isReadyForMoreMediaData {

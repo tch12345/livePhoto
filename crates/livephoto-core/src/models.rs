@@ -38,6 +38,25 @@ pub struct MotionAnalysis {
     pub total_frames: u32,
     pub frozen_frames: u32,
     pub jump_spikes: u32,
+    /// What it becomes when repeated frames are left out. `None` when there is nothing to leave out.
+    #[serde(default)]
+    pub smoothed: Option<SmoothedMotion>,
+}
+
+/// The motion after repeated frames are removed and the real ones are spaced evenly.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SmoothedMotion {
+    pub status: CheckStatus,
+    pub fps: f64,
+}
+
+/// How much a frame differs from the one before it, in brightness (0-255) over an 80x45 grid.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+pub struct FrameChange {
+    /// Averaged over the whole picture.
+    pub mean: f64,
+    /// In the block that changed most.
+    pub peak: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -30,8 +30,15 @@ public func lp_frame_times(_ pathPtr: UnsafePointer<CChar>?) -> UnsafeMutablePoi
     }
 }
 
+private struct FrameChange: Encodable {
+    let mean: Double
+    let peak: Double
+}
+
 private struct MotionPayload: Encodable {
-    let differences: [Double]
+    /// When each frame is shown, in seconds from the start of the clip.
+    let times: [Double]
+    let changes: [FrameChange]
 }
 
 /// The brightness of a frame averaged into 80x45 blocks (0-255), the grid the Windows app compares.
@@ -60,8 +67,8 @@ private func brightnessGrid(_ buffer: CVPixelBuffer) -> [Float]? {
     return grid
 }
 
-/// How much each frame differs from the one before it: the mean brightness change, 0-255.
-/// `livephoto_core::classify_motion` decides what that means.
+/// How much each frame differs from the one before it: the brightness change, 0-255.
+/// `livephoto_core::analyze_motion` decides what that means.
 @_cdecl("lp_motion_differences")
 public func lp_motion_differences(
     _ pathPtr: UnsafePointer<CChar>?,
@@ -90,14 +97,16 @@ public func lp_motion_differences(
             throw reader.error ?? BridgeFailure(code: "read_failed", detail: "Could not start reading the video")
         }
         var previous: [Float]?
-        var differences: [Double] = []
+        var changes: [FrameChange] = []
+        var times: [Double] = []
         while let sample = output.copyNextSampleBuffer() {
             autoreleasepool {
                 guard let buffer = CMSampleBufferGetImageBuffer(sample), let grid = brightnessGrid(buffer) else { return }
                 if let previous {
-                    let total = zip(previous, grid).reduce(0.0) { $0 + Double(abs($1.0 - $1.1)) }
-                    differences.append(total / Double(grid.count))
+                    let moved = zip(previous, grid).map { Double(abs($0 - $1)) }
+                    changes.append(FrameChange(mean: moved.reduce(0, +) / Double(moved.count), peak: moved.max() ?? 0))
                 }
+                times.append(max(0, CMTimeSubtract(CMSampleBufferGetPresentationTimeStamp(sample), range.start).seconds))
                 previous = grid
             }
         }
@@ -107,7 +116,7 @@ public func lp_motion_differences(
         guard previous != nil else {
             throw BridgeFailure(code: "read_failed", detail: "No frame could be measured")
         }
-        return jsonSuccess(MotionPayload(differences: differences))
+        return jsonSuccess(MotionPayload(times: times, changes: changes))
     } catch {
         return jsonError(error, fallback: "read_failed")
     }

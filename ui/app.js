@@ -50,6 +50,8 @@
     motionScanning: false,
     motionUnmeasured: false, // the scan ended without a result
     motionReqId: 0,
+    /** The user chose "Keep original video" for this video, so nothing may switch it off. */
+    keepOriginalChosen: false,
     startSec: 0,
     durationSec: 2.4,
     keyframeSec: 1.2,
@@ -250,6 +252,7 @@
     btnAuditPick: $('btn-audit-pick'),
     btnAuditEmptyPick: $('btn-audit-empty-pick'),
     btnAuditLatest: $('btn-audit-latest'),
+    btnAuditFix: $('btn-audit-fix'),
     btnAuditCopy: $('btn-audit-copy'),
     auditEmpty: $('audit-empty'),
     auditLoading: $('audit-loading'),
@@ -677,6 +680,7 @@
       state.motion = null;
       state.motionScanning = false;
       state.motionUnmeasured = false;
+      state.keepOriginalChosen = false;
       state.lastResult = null;
       state.lastResultReady = false;
       state.lastResultScore = null;
@@ -886,6 +890,12 @@
       state.motionScanning = false;
       state.motion = analysis && analysis.total_frames > 0 ? analysis : null;
       state.motionUnmeasured = !state.motion;
+      // Repeated frames make the picture stutter. They are left out unless the user asked for the original.
+      if (canSmooth() && state.losslessPassthrough && !state.keepOriginalChosen && !isEdited()) {
+        state.losslessPassthrough = false;
+        dom.togglePassthrough.checked = false;
+        debouncedEvaluateWallpaper();
+      }
       renderReadiness();
     } catch (err) {
       if (reqId !== state.motionReqId) return;
@@ -915,6 +925,25 @@
     renderOutputNote();
   }
 
+  /** Leaving out repeated frames would turn this clip's motion warning into a better result. */
+  function canSmooth() {
+    const motion = state.motion;
+    return Boolean(motion?.smoothed) && motion.status !== 'pass' && motion.smoothed.status !== motion.status;
+  }
+
+  /** The motion after repeated frames are left out, or null when the export keeps them. */
+  function smoothedMotion() {
+    const encoded = !state.losslessPassthrough || isEdited();
+    return encoded && activeCollagePaths().length === 0 ? state.motion?.smoothed ?? null : null;
+  }
+
+  /** Frame rate of the video that will be exported. */
+  function outputFps() {
+    const planned = Number(state.readiness?.output_fps ?? state.metadata.fps);
+    const smoothed = state.edit.settle > 0 ? null : smoothedMotion();
+    return smoothed ? Number(smoothed.fps) : planned;
+  }
+
   /** The only place that says whether the video is copied or encoded. */
   function renderOutputNote() {
     const m = state.metadata;
@@ -924,7 +953,7 @@
       ? t('output.copy')
       : t(m.is_hdr ? 'output.encodeHdr' : 'output.encode', {
           size: `${state.readiness?.output_width ?? m.width}×${state.readiness?.output_height ?? m.height}`,
-          fps: Math.round(Number(state.readiness?.output_fps ?? m.fps)),
+          fps: Math.round(outputFps()),
         });
   }
 
@@ -946,7 +975,8 @@
   function renderReadiness() {
     if (!state.readiness || !state.metadata) return;
     const r = I18n.describeReadiness(state.readiness, state.metadata, state);
-    const motion = state.motion && state.motion.total_frames > 0 ? state.motion : null;
+    const measured = state.motion && state.motion.total_frames > 0 ? state.motion : null;
+    const motion = measured && { ...measured, status: smoothedMotion()?.status ?? measured.status };
     const motionFailed = motion?.status === 'fail';
     // The shape ('aspect') belongs to the "Other screens" section and never counts as a problem.
     const hasWarn = r.checks.some((c) => c.id !== 'aspect' && c.status === 'warn') || motion?.status === 'warn';
@@ -980,7 +1010,7 @@
     const found = (...ids) => ids.map((id) => r.checks.find((c) => c.id === id)).find(Boolean);
     const width = r.output_width ?? state.metadata.width;
     const height = r.output_height ?? state.metadata.height;
-    const fps = Number(r.output_fps ?? state.metadata.fps);
+    const fps = outputFps();
     const offsetSec = Math.max(0, state.keyframeSec - state.startSec);
     const row = (name, check, value) => ({
       label: t(`iosGate.${name}`), status: check?.status ?? 'pass', value, detail: check?.detail ?? '',
@@ -1098,7 +1128,7 @@
     const needsKeyframe = hasIssue('keyframe') || hasIssue('leadin');
 
     const fix = {
-      disablePassthrough: (needsResize || needsFps || needsCodec) && state.losslessPassthrough,
+      disablePassthrough: (needsResize || needsFps || needsCodec || (canSmooth() && !isEdited())) && state.losslessPassthrough,
       framePortrait: false,
       startSec: state.startSec,
       durationSec: state.durationSec,
@@ -1129,7 +1159,8 @@
     };
 
     // Report active automatic backend adjustments (even before clicking the button)
-    const outFps = Number(r.output_fps ?? m.fps);
+    const outFps = outputFps();
+    if (smoothedMotion()) pushLine('autofix.changeSmooth');
     if (Math.abs(outFps - m.fps) > 0.5) {
       pushLine('autofix.changeFps', { from: Number(m.fps).toFixed(1), to: outFps.toFixed(1) });
     }
@@ -1196,6 +1227,7 @@
     state.autoAdjustSnapshot = null;
     state.autoAdjustChanges = [];
     state.losslessPassthrough = snap.losslessPassthrough;
+    state.keepOriginalChosen = snap.losslessPassthrough;
     state.edit = { ...snap.edit };
     setLockscreenMode(snap.lockscreenMode);
     renderSourceSpecs();
@@ -1245,7 +1277,7 @@
 
     dom.handleKeyframe.style.left = `${keyPct}%`;
 
-    const outFps = Math.max(1, Number(state.readiness?.output_fps ?? m.fps) || 30);
+    const outFps = Math.max(1, outputFps() || 30);
     const leadSec = Math.min(LOCK_SCREEN_LEAD_FRAMES / outFps, state.keyframeSec - state.startSec);
     dom.clipLockBand.style.left = `${((state.keyframeSec - leadSec - state.startSec) / state.durationSec) * 100}%`;
     dom.clipLockBand.style.width = `${(leadSec / state.durationSec) * 100}%`;
@@ -1547,7 +1579,7 @@
     dom.fsVerdictPill.textContent = title;
     dom.fsHudSpecs.textContent = [
       `${r.output_width || m.width}×${r.output_height || m.height}`,
-      `${Number(r.output_fps ?? m.fps).toFixed(0)} fps`,
+      `${outputFps().toFixed(0)} fps`,
       `${state.durationSec.toFixed(2)}s`,
     ].join(' · ');
     dom.fsHudSummary.hidden = r.ready;
@@ -1801,7 +1833,7 @@
     const xRatio = clamp(offset / dur, 0, 1);
     const settle = clamp(state.edit.settle, 0, 0.8);
     const yRatio = settle / 0.8;
-    const fps = Math.max(1, Number(state.readiness?.output_fps ?? state.metadata.fps) || 30);
+    const fps = Math.max(1, outputFps() || 30);
     const safeRatio = clamp(14 / (fps * dur), 0.12, 0.85);
     const inSafe = offset * fps >= 13.5;
 
@@ -2344,6 +2376,16 @@
     return rec ? (rec.pvt_path || rec.video_path) : null;
   }
 
+  /** The video to make a checked Live Photo again from: its source, or its own movie when that is gone. */
+  function auditFixPath() {
+    const movie = state.auditReport?.mov_path;
+    if (!movie) return null;
+    const name = (path) => (path || '').split(/[\\/]/).slice(-2).join('/');
+    const rec = state.history.find((r) => r.video_path === movie || (r.pvt_path && movie.startsWith(r.pvt_path)))
+      ?? state.history.find((r) => name(r.video_path) === name(movie));
+    return rec && !rec.source_missing ? rec.source_path : movie;
+  }
+
   function updateAuditToolbar() {
     const hasLatest = Boolean(latestAuditablePath());
     dom.btnAuditLatest.hidden = !hasLatest;
@@ -2444,6 +2486,7 @@
         </div>
       `;
     };
+    dom.btnAuditFix.hidden = problems.length === 0;
     dom.auditProblems.hidden = problems.length === 0;
     dom.auditProblems.innerHTML = problems.map(flagHtml).join('');
     dom.auditPassed.hidden = passed.length === 0;
@@ -3124,6 +3167,7 @@
       const target = latestAuditablePath();
       if (target) runOfficialAudit(target);
     }));
+    dom.btnAuditFix.addEventListener('click', () => loadVideoPath(auditFixPath()));
     dom.btnAuditCopy?.addEventListener('click', async () => {
       if (!state.auditReport?.apple_status_dump) return;
       try {
@@ -3134,6 +3178,7 @@
 
     dom.togglePassthrough.addEventListener('change', () => {
       state.losslessPassthrough = dom.togglePassthrough.checked;
+      state.keepOriginalChosen = state.losslessPassthrough;
       if (state.losslessPassthrough) {
         state.autoAdjustChanges = [];
         state.autoAdjustSnapshot = null;

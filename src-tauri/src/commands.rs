@@ -243,24 +243,30 @@ pub async fn send_via_bluetooth(
     .map_err(CommandError::internal)?
 }
 
-/// The change to make and the size of the finished picture.
-type Render = (ClipEdit, (u32, u32));
+/// The change to make, the size of the finished picture, and repeated frames to leave out.
+type Render = (ClipEdit, (u32, u32), Vec<f64>);
 
 /// What must be rendered before the conversion, and at which size: the user's framing and settling,
-/// a smaller picture, or a Lock-Screen-safe frame rate. `None` leaves the video as it is.
+/// a smaller picture, a Lock-Screen-safe frame rate, or smoother motion. `None` leaves the video as it is.
 fn needed_render(request: &ConversionRequest) -> Result<Option<Render>, CommandError> {
+    // A clip that cannot be measured is converted as it is; the page says that it was not measured.
+    let repeated = || {
+        platform::find_repeated_frames(&request.video_path, request.start_sec, request.duration_sec).unwrap_or_default()
+    };
     if let Some(edit) = &request.edit {
-        return Ok(Some((edit.clone(), ClipEdit::CANVAS)));
+        // The videos in a collage share one set of frame times.
+        let left_out = if edit.collage_videos.is_empty() { repeated() } else { Vec::new() };
+        return Ok(Some((edit.clone(), ClipEdit::CANVAS, left_out)));
     }
     if request.lossless_passthrough {
         return Ok(None);
     }
     let source = platform::probe_video(&request.video_path)?;
     let resized = lock_screen_size(source.width, source.height);
-    let adjusted_fps = lock_screen_fps(source.fps);
-    if resized.is_some() || adjusted_fps.is_some() {
+    let left_out = repeated();
+    if resized.is_some() || lock_screen_fps(source.fps).is_some() || !left_out.is_empty() {
         let size = resized.unwrap_or((source.width, source.height));
-        return Ok(Some((ClipEdit::UNCHANGED, size)));
+        return Ok(Some((ClipEdit::UNCHANGED, size, left_out)));
     }
     Ok(None)
 }
@@ -271,7 +277,7 @@ fn convert_into_staging(
     staging_dir: &Path,
 ) -> Result<ConversionResult, CommandError> {
     let staging = staging_dir.to_string_lossy();
-    let Some((edit, size)) = needed_render(request)? else {
+    let Some((edit, size, repeated)) = needed_render(request)? else {
         return platform::convert_video_to_live_photo(
             &request.video_path,
             &staging,
@@ -297,6 +303,7 @@ fn convert_into_staging(
         request.keyframe_sec,
         &edit,
         size,
+        &repeated,
     )?;
     let mut result = platform::convert_video_to_live_photo(
         &edited.video_path,
@@ -1201,7 +1208,7 @@ mod tests {
             let folder = dir.join(&name);
             fs::create_dir_all(&folder).unwrap();
             let source = folder.join("source.mov").to_string_lossy().into_owned();
-            platform::render_wallpaper_edit(&clip, &source, 0.0, 2.0, 1.0, &ClipEdit::UNCHANGED, (width, height))
+            platform::render_wallpaper_edit(&clip, &source, 0.0, 2.0, 1.0, &ClipEdit::UNCHANGED, (width, height), &[])
                 .expect(&name);
             if rotated {
                 mark_as_rotated(&source, width, height);
@@ -1266,6 +1273,59 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    /// A video whose every fifth or second picture is a repeat must come out moving evenly, with the cover, the
+    /// length and the sound unchanged. `keep original` still copies it as it is.
+    #[test]
+    #[cfg(target_os = "macos")]
+    fn blackbox_repeated_frames_are_left_out() {
+        if std::env::var("LP_BLACKBOX_VIDEO").is_err() {
+            eprintln!("Skipping blackbox_repeated_frames (LP_BLACKBOX_VIDEO not set)");
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("lp-smooth-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../.github/scripts/make-test-clip.swift");
+        let clip_path = |every: &str| dir.join(format!("every-{every}.mov")).to_string_lossy().into_owned();
+        let making: Vec<_> = ["5", "2"]
+            .map(|every| std::process::Command::new("swift").args([script, &clip_path(every), every]).spawn().unwrap())
+            .into();
+        for mut process in making {
+            assert!(process.wait().unwrap().success());
+        }
+        // 30 fps with 1 repeat in 5 holds 24 pictures a second; with 1 in 2 only 15, which are filled up to 30.
+        for (every, fps, frames, settle) in [("5", 24.0, 60, 0.0), ("2", 30.0, 75, 0.0), ("5", 60.0, 150, 0.5)] {
+            let folder = dir.join(format!("{every}-{settle}"));
+            fs::create_dir_all(&folder).unwrap();
+            let clip = clip_path(every);
+            let request = |keep: bool| ConversionRequest {
+                video_path: clip.clone(),
+                start_sec: 0.5,
+                duration_sec: 2.5,
+                keyframe_sec: 2.4,
+                lossless_passthrough: keep,
+                output_dir: None,
+                edit: (settle > 0.0).then_some(ClipEdit { settle, ..ClipEdit::UNCHANGED }),
+            };
+            let motion = |made: &ConversionResult| {
+                let report = audit(&made.pvt_path);
+                assert!(report.timing_delta_ns.unwrap() <= 0, "{}", report.apple_status_dump);
+                report.flags.iter().find(|f| f.id == "video_quality_gating").unwrap().status
+            };
+            if settle == 0.0 {
+                let copied = convert_into_staging(&request(true), &folder.join("copied")).unwrap();
+                assert_ne!(motion(&copied), livephoto_core::CheckStatus::Pass, "{every}: the test clip must stutter");
+            }
+            let made = convert_into_staging(&request(false), &folder.join("smooth")).unwrap();
+            assert_eq!(motion(&made), livephoto_core::CheckStatus::Pass, "{every}/{settle}");
+            assert!((made.fps - fps).abs() < 1.0, "{every}/{settle}: {} fps", made.fps);
+            assert!((frames - 2..=frames + 2).contains(&made.frame_count), "{every}/{settle}: {}", made.frame_count);
+            assert!((made.duration_sec - 2.5).abs() < 0.05, "{every}/{settle}: {} s", made.duration_sec);
+            assert!((made.keyframe_offset_sec - 1.9).abs() < 0.07, "{every}/{settle}: {}", made.keyframe_offset_sec);
+            assert!(platform::probe_video(&made.video_path).unwrap().has_audio);
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn blackbox_collage_stacks_and_repeats_videos() {
         let Ok(clip) = std::env::var("LP_BLACKBOX_VIDEO") else {
@@ -1296,7 +1356,7 @@ mod tests {
         }
         let missing = ClipEdit { collage_videos: vec!["/nowhere/gone.mov".into()], ..ClipEdit::UNCHANGED };
         let error = platform::render_wallpaper_edit(
-            &clip, &dir.join("x.mov").to_string_lossy(), 0.0, 2.0, 1.0, &missing, ClipEdit::CANVAS).unwrap_err();
+            &clip, &dir.join("x.mov").to_string_lossy(), 0.0, 2.0, 1.0, &missing, ClipEdit::CANVAS, &[]).unwrap_err();
         assert!(error.to_string().starts_with("file_missing"), "{error}");
         if std::env::var_os("LP_KEEP_COLLAGE").is_none() {
             let _ = fs::remove_dir_all(&dir);

@@ -3,7 +3,7 @@
 use std::ffi::{c_char, CStr, CString};
 
 use livephoto_core::{
-    classify_motion, ClipEdit, ConversionResult, DeviceVideoItem, EditedClip, ImportOutcome,
+    analyze_motion, ClipEdit, ConversionResult, DeviceVideoItem, EditedClip, FrameChange, ImportOutcome,
     MotionAnalysis, PermissionStatus, PulledVideo, VideoMetadata,
 };
 use serde::Deserialize;
@@ -65,6 +65,7 @@ extern "C" {
         canvas_width: u32,
         canvas_height: u32,
         collage_paths_json: *const c_char,
+        repeated_frames_json: *const c_char,
     ) -> *mut c_char;
     fn lp_write_high_res_cover(
         video_path: *const c_char,
@@ -164,15 +165,33 @@ pub fn analyze_clip_motion(
     start_sec: f64,
     duration_sec: f64,
 ) -> Result<MotionAnalysis, BridgeError> {
+    Ok(measure_motion(video_path, start_sec, duration_sec)?.0)
+}
+
+/// Times, from the start of the clip, of frames that only repeat the one before. Leaving them out and
+/// spacing the others evenly makes the motion smoother.
+pub fn find_repeated_frames(video_path: &str, start_sec: f64, duration_sec: f64) -> Result<Vec<f64>, BridgeError> {
+    Ok(measure_motion(video_path, start_sec, duration_sec)?.1)
+}
+
+fn measure_motion(
+    video_path: &str,
+    start_sec: f64,
+    duration_sec: f64,
+) -> Result<(MotionAnalysis, Vec<f64>), BridgeError> {
     #[derive(Deserialize)]
     struct Motion {
-        differences: Vec<f64>,
+        times: Vec<f64>,
+        changes: Vec<FrameChange>,
     }
     let c_path = CString::new(video_path).map_err(|_| BridgeError::InvalidString)?;
     // SAFETY: c_path is valid for the duration of the FFI call.
     let motion: Motion =
         unsafe { consume_c_json(lp_motion_differences(c_path.as_ptr(), start_sec, duration_sec))? };
-    Ok(classify_motion(&motion.differences))
+    let shown_for = motion.times.last().zip(motion.times.first()).map_or(0.0, |(last, first)| last - first);
+    let fps = motion.changes.len() as f64 / shown_for.max(0.001);
+    let (analysis, repeated) = analyze_motion(&motion.changes, fps);
+    Ok((analysis, repeated.into_iter().filter_map(|frame| motion.times.get(frame).copied()).collect()))
 }
 
 /// Copies a movie into a plain MP4 for Android, without encoding the picture again.
@@ -216,6 +235,8 @@ pub fn convert_video_to_live_photo(
 
 /// Renders the framing and settling choices into a movie of the given size at `output_path`.
 /// The clip in that movie starts at 0; convert it with passthrough so it is encoded only once.
+/// `repeated_frames` (from `find_repeated_frames`) are left out.
+#[allow(clippy::too_many_arguments)]
 pub fn render_wallpaper_edit(
     video_path: &str,
     output_path: &str,
@@ -224,12 +245,14 @@ pub fn render_wallpaper_edit(
     keyframe_sec: f64,
     edit: &ClipEdit,
     (width, height): (u32, u32),
+    repeated_frames: &[f64],
 ) -> Result<EditedClip, BridgeError> {
     let c_video = CString::new(video_path).map_err(|_| BridgeError::InvalidString)?;
     let c_out = CString::new(output_path).map_err(|_| BridgeError::InvalidString)?;
     let edit = edit.sanitized();
     let c_collage = CString::new(serde_json::to_string(&edit.collage_videos)?)
         .map_err(|_| BridgeError::InvalidString)?;
+    let c_repeated = CString::new(serde_json::to_string(repeated_frames)?).map_err(|_| BridgeError::InvalidString)?;
     // SAFETY: all C strings remain alive during the synchronous Swift call.
     unsafe {
         consume_c_json(lp_render_wallpaper_edit(
@@ -246,6 +269,7 @@ pub fn render_wallpaper_edit(
             width,
             height,
             c_collage.as_ptr(),
+            c_repeated.as_ptr(),
         ))
     }
 }

@@ -212,7 +212,7 @@ fn blackbox_videos_with_shifted_frame_times_start_at_once() {
     assert!((copied.duration_sec - 2.0).abs() < 0.04, "copied: {}s", copied.duration_sec);
 
     let movie = out("smaller.mov");
-    let smaller = render_wallpaper_edit(&shifted.video_path, &movie, 0.0, 2.0, 1.0, &ClipEdit::UNCHANGED, (720, 1280))
+    let smaller = render_wallpaper_edit(&shifted.video_path, &movie, 0.0, 2.0, 1.0, &ClipEdit::UNCHANGED, (720, 1280), &[])
         .expect("render");
     let result = convert_video_to_live_photo(&movie, &out("smaller"), 0.0, smaller.duration_sec, smaller.keyframe_sec, true)
         .expect("convert the smaller movie");
@@ -239,7 +239,7 @@ fn blackbox_framing_and_settling_give_a_phone_shaped_live_photo() {
         let out = dir.join(name);
         std::fs::create_dir_all(&out).unwrap();
         let movie = out.join("edited.mov");
-        let edited = render_wallpaper_edit(&video_path, movie.to_str().unwrap(), 0.5, 2.5, 2.4, &edit, size)
+        let edited = render_wallpaper_edit(&video_path, movie.to_str().unwrap(), 0.5, 2.5, 2.4, &edit, size, &[])
             .expect("render the edit");
         // The cover stays at its place in the clip, whatever happens to the speed.
         assert!((edited.keyframe_sec - 1.9).abs() < 0.04, "{name}: cover at {}", edited.keyframe_sec);

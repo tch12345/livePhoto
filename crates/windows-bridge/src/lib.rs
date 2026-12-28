@@ -7,7 +7,7 @@ use std::process::Command;
 
 use livephoto_core::{
     ClipEdit, ConversionResult, DeviceVideoItem, EditedClip, ImportOutcome,
-    MotionAnalysis, PermissionStatus, PulledVideo, VideoMetadata,
+    FrameChange, MotionAnalysis, PermissionStatus, PulledVideo, VideoMetadata,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -317,14 +317,23 @@ pub fn analyze_clip_motion(
 /// Compares each 80x45 grayscale frame with the one before it; the shared rules judge the result.
 fn classify_motion_frames(raw_gray: &[u8], frame_bytes: usize) -> MotionAnalysis {
     let frames: Vec<&[u8]> = raw_gray.chunks_exact(frame_bytes.max(1)).collect();
-    let differences: Vec<f64> = frames
+    let changes: Vec<FrameChange> = frames
         .windows(2)
         .map(|pair| {
-            let total: u64 = pair[0].iter().zip(pair[1]).map(|(&a, &b)| u64::from(a.abs_diff(b))).sum();
-            total as f64 / frame_bytes.max(1) as f64
+            let moved = || pair[0].iter().zip(pair[1]).map(|(&a, &b)| a.abs_diff(b));
+            FrameChange {
+                mean: moved().map(u64::from).sum::<u64>() as f64 / frame_bytes.max(1) as f64,
+                peak: f64::from(moved().max().unwrap_or(0)),
+            }
         })
         .collect();
-    livephoto_core::classify_motion(&differences)
+    // This app cannot leave repeated frames out on Windows yet, so it must not promise that.
+    MotionAnalysis { smoothed: None, ..livephoto_core::analyze_motion(&changes, 0.0).0 }
+}
+
+/// Always empty: only the Mac renderer can leave repeated frames out.
+pub fn find_repeated_frames(_video_path: &str, _start_sec: f64, _duration_sec: f64) -> Result<Vec<f64>, BridgeError> {
+    Ok(Vec::new())
 }
 
 /// A small JPEG data URL of an image file, no longer than `max_size` pixels on its long side.
@@ -646,6 +655,7 @@ fn collage_filter(
 /// Renders the framing and settling choices into a movie of the given size at `output_path` using FFmpeg,
 /// matching the macOS `render_wallpaper_edit` contract. Supports 2- or 3-video vertical Lock Screen
 /// collages when `edit.collage_videos` is non-empty.
+#[allow(clippy::too_many_arguments)]
 pub fn render_wallpaper_edit(
     video_path: &str,
     output_path: &str,
@@ -654,6 +664,7 @@ pub fn render_wallpaper_edit(
     keyframe_sec: f64,
     edit: &ClipEdit,
     (width, height): (u32, u32),
+    _repeated_frames: &[f64],
 ) -> Result<EditedClip, BridgeError> {
     let source = probe_video(video_path)?;
     let start = start_sec.max(0.0);
@@ -1308,7 +1319,7 @@ mod tests {
             [("blur", 0.5, true, 0.0), ("black", 0.5, false, 0.0), ("settled", 1.2, true, 0.6)]
         {
             let movie = out(&format!("{name}.mov"));
-            let clip = render_wallpaper_edit(&video, &movie, 0.5, 2.5, 2.4, &edit(zoom, blurred, settle), ClipEdit::CANVAS).unwrap();
+            let clip = render_wallpaper_edit(&video, &movie, 0.5, 2.5, 2.4, &edit(zoom, blurred, settle), ClipEdit::CANVAS, &[]).unwrap();
             assert!((clip.keyframe_sec - 1.9).abs() < 0.04, "{name}: cover at {}", clip.keyframe_sec);
             let result =
                 convert_video_to_live_photo(&movie, &out(name), 0.0, clip.duration_sec, clip.keyframe_sec, true)
@@ -1324,7 +1335,7 @@ mod tests {
             ..ClipEdit::UNCHANGED
         };
         let collage_movie = out("collage3.mov");
-        let collage_clip = render_wallpaper_edit(&video, &collage_movie, 0.0, 2.4, 1.8, &collage_edit, ClipEdit::CANVAS).unwrap();
+        let collage_clip = render_wallpaper_edit(&video, &collage_movie, 0.0, 2.4, 1.8, &collage_edit, ClipEdit::CANVAS, &[]).unwrap();
         let collage_res = convert_video_to_live_photo(
             &collage_movie,
             &out("collage3"),

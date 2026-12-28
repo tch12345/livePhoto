@@ -299,6 +299,7 @@ I18n.register('en', 'English', {
   // Auto-adjust for Lock Screen Wallpaper
   'autofix.summaryTitle': 'What changed',
   'autofix.reset': 'Restore original',
+  'autofix.changeSmooth': 'Repeated frames left out for smoother motion',
   'autofix.changeFps': 'Frame rate: {from} fps → {to} fps',
   'autofix.changeSize': 'Resolution: {from} → {to} (no crop)',
   'autofix.changeAspect': 'Shape: {from} → {to} portrait (blurred background)',
@@ -443,6 +444,7 @@ I18n.register('en', 'English', {
   'error.audit': 'Could not audit Live Photo: {error}',
   'audit.pickFile': 'Choose Live Photo…',
   'audit.auditLatest': 'Check Latest Export',
+  'audit.fix': 'Fix in Studio',
   'audit.copyDump': 'Copy Log',
   'audit.copiedDump': 'Log copied',
   'audit.emptyTitle': 'Will it move on the Lock Screen?',

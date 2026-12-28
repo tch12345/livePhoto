@@ -1,4 +1,7 @@
-use crate::models::{CheckStatus, ClipEdit, MotionAnalysis, VideoMetadata, WallpaperCheckItem, WallpaperReadiness};
+use crate::models::{
+    CheckStatus, ClipEdit, FrameChange, MotionAnalysis, SmoothedMotion, VideoMetadata, WallpaperCheckItem,
+    WallpaperReadiness,
+};
 
 /// The longest side Apple's frame interpolation accepts. A longer one is refused with "does not support
 /// resolution >= 4K". Measured with the iPhone's own code (iPhone 17 Pro Max, iOS 27.3.1, 28 December 2026).
@@ -17,28 +20,35 @@ pub fn lock_screen_max_side(width: u32, height: u32) -> u32 {
 }
 
 const LOCK_SCREEN_MIN_FPS: f64 = 24.0;
+/// How far a frame rate may lie outside the range: a short clip can hold one frame more or less.
+const FPS_MARGIN: f64 = 0.5;
 const LOCK_SCREEN_MAX_FPS: f64 = 60.0;
 const LOCK_SCREEN_TARGET_FPS: f64 = 30.0;
 
-/// Judges the brightness change between neighbouring frames (0-255, averaged over an 80x45 grid).
-/// Long freezes and hard cuts are what Lock Screen motion handles badly. An empty list means that there
-/// were not two frames to compare.
-pub fn classify_motion(differences: &[f64]) -> MotionAnalysis {
+/// Below this, no part of the picture moved: what is left is compression noise. Calm but real movement
+/// changes some block by 2 or more.
+const STILL_PEAK: f64 = 1.5;
+
+/// Judges the change between neighbouring frames. Long freezes and hard cuts are what Lock Screen motion
+/// handles badly. An empty list means that there were not two frames to compare.
+fn classify_motion(changes: &[FrameChange]) -> MotionAnalysis {
     const FROZEN: f64 = 0.15;
-    if differences.is_empty() {
-        return MotionAnalysis { status: CheckStatus::Fail, total_frames: 1, frozen_frames: 0, jump_spikes: 0 };
+    if changes.is_empty() {
+        return MotionAnalysis {
+            status: CheckStatus::Fail, total_frames: 1, frozen_frames: 0, jump_spikes: 0, smoothed: None,
+        };
     }
     let (mut frozen, mut run, mut longest_run) = (0u32, 0u32, 0u32);
-    for &difference in differences {
-        run = if difference < FROZEN { run + 1 } else { 0 };
+    for change in changes {
+        run = if change.mean < FROZEN && change.peak < STILL_PEAK { run + 1 } else { 0 };
         frozen += u32::from(run > 0);
         longest_run = longest_run.max(run);
     }
-    let mut sorted = differences.to_vec();
+    let mut sorted: Vec<f64> = changes.iter().map(|change| change.mean).collect();
     sorted.sort_by(f64::total_cmp);
     let cut = (sorted[sorted.len() / 2] * 4.5).max(8.0);
-    let jumps = differences.iter().filter(|&&difference| difference > cut).count() as u32;
-    let frozen_share = f64::from(frozen) / differences.len() as f64;
+    let jumps = changes.iter().filter(|change| change.mean > cut).count() as u32;
+    let frozen_share = f64::from(frozen) / changes.len() as f64;
     let status = if frozen_share > 0.35 || jumps >= 2 || longest_run >= 12 {
         CheckStatus::Fail
     } else if frozen_share > 0.12 || jumps >= 1 || longest_run >= 6 {
@@ -48,10 +58,83 @@ pub fn classify_motion(differences: &[f64]) -> MotionAnalysis {
     };
     MotionAnalysis {
         status,
-        total_frames: differences.len() as u32 + 1,
+        total_frames: changes.len() as u32 + 1,
         frozen_frames: frozen,
         jump_spikes: jumps,
+        smoothed: None,
     }
+}
+
+/// Frames that only repeat the one before, as when 24 or 54 pictures a second are stored as 60. Each is
+/// far more alike than its neighbours are. A longer still moment belongs to the video and is kept.
+fn repeated_frames(changes: &[FrameChange]) -> Vec<usize> {
+    const NEIGHBOURS: usize = 8;
+    const LONGEST_RUN: usize = 5;
+    const FEWEST: usize = 3;
+    /// Film grain and compression differ a little even between two copies of a picture.
+    const COPY_PEAK: f64 = 2.5;
+    /// Even spacing may move a picture by this share of the clip at most (0.1 s in 2.5 s).
+    const MOST_SHIFT: f64 = 0.04;
+
+    let usual = |values: &mut Vec<f64>| {
+        values.sort_by(f64::total_cmp);
+        values[values.len() * 85 / 100]
+    };
+    let repeats = |index: usize| {
+        // The same number of neighbours at the ends of the clip as in the middle.
+        let from = index.saturating_sub(NEIGHBOURS).min(changes.len().saturating_sub(2 * NEIGHBOURS + 1));
+        let near = &changes[from..(from + 2 * NEIGHBOURS + 1).min(changes.len())];
+        let mean = usual(&mut near.iter().map(|change| change.mean).collect());
+        let peak = usual(&mut near.iter().map(|change| change.peak).collect());
+        let change = changes[index];
+        change.peak < COPY_PEAK && change.mean < mean * 0.45 && change.peak < peak * 0.35
+    };
+    let alike: Vec<bool> = (0..changes.len()).map(repeats).collect();
+    let mut found = Vec::new();
+    let mut index = 0;
+    while index < alike.len() {
+        let run = alike[index..].iter().take_while(|&&same| same).count();
+        if run <= LONGEST_RUN {
+            // changes[i] compares frame i + 1 with frame i.
+            found.extend(index + 1..index + 1 + run);
+        }
+        index += run + 1;
+    }
+
+    let total = changes.len() + 1;
+    let kept = (0..total).filter(|frame| found.binary_search(frame).is_err());
+    let kept_count = (total - found.len()) as f64;
+    let shift = kept
+        .enumerate()
+        .map(|(place, frame)| (place as f64 / kept_count - frame as f64 / total as f64).abs())
+        .fold(0.0, f64::max);
+    if found.len() < FEWEST || shift > MOST_SHIFT { Vec::new() } else { found }
+}
+
+/// Judges a clip shown at `fps`, and lists the frames that can be left out to make it smoother.
+pub fn analyze_motion(changes: &[FrameChange], fps: f64) -> (MotionAnalysis, Vec<usize>) {
+    /// A picture held twice this often is visible as a regular stutter.
+    const STUTTER: f64 = 0.05;
+    let mut analysis = classify_motion(changes);
+    let repeated = repeated_frames(changes);
+    if !repeated.is_empty() {
+        analysis.frozen_frames = analysis.frozen_frames.max(repeated.len() as u32);
+        if analysis.status == CheckStatus::Pass && repeated.len() as f64 > changes.len() as f64 * STUTTER {
+            analysis.status = CheckStatus::Warn;
+        }
+        let real: Vec<FrameChange> = changes
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| repeated.binary_search(&(index + 1)).is_err())
+            .map(|(_, change)| *change)
+            .collect();
+        let rate = fps * (real.len() + 1) as f64 / (changes.len() + 1) as f64;
+        analysis.smoothed = Some(SmoothedMotion {
+            status: classify_motion(&real).status,
+            fps: if rate < LOCK_SCREEN_MIN_FPS - FPS_MARGIN { LOCK_SCREEN_TARGET_FPS } else { rate.min(LOCK_SCREEN_MAX_FPS) },
+        });
+    }
+    (analysis, repeated)
 }
 
 /// How a finished movie's average frame rate is judged. An iPhone's own Live Photos average below 24 fps
@@ -59,7 +142,7 @@ pub fn classify_motion(differences: &[f64]) -> MotionAnalysis {
 pub fn finished_fps_status(fps: f64) -> CheckStatus {
     if !fps.is_finite() || fps > LOCK_SCREEN_MAX_FPS + 0.5 {
         CheckStatus::Fail
-    } else if fps < LOCK_SCREEN_MIN_FPS {
+    } else if fps < LOCK_SCREEN_MIN_FPS - FPS_MARGIN {
         CheckStatus::Warn
     } else {
         CheckStatus::Pass
@@ -516,5 +599,58 @@ mod tests {
         assert!(enough.ready);
         assert_eq!(enough.score, 100);
         assert!(enough.checks.iter().any(|c| c.id == "leadin" && c.status == CheckStatus::Pass));
+    }
+
+    /// 150 frames at 60 fps in which only `moves` says when a new picture appears.
+    fn changes(moves: impl Fn(usize) -> bool) -> Vec<FrameChange> {
+        (1..150)
+            .map(|frame| {
+                let wobble = (frame % 3) as f64 * 0.04;
+                if moves(frame) {
+                    FrameChange { mean: 0.18 + wobble, peak: 4.0 + wobble }
+                } else {
+                    FrameChange { mean: 0.03 + wobble / 4.0, peak: 0.5 }
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn repeated_frames_are_found_and_left_out() {
+        // One repeat in ten, as in a real downloaded 4K 60 fps clip.
+        let (motion, repeated) = analyze_motion(&changes(|frame| frame % 10 != 0), 60.0);
+        assert_eq!(repeated, (1..15).map(|n| n * 10).collect::<Vec<_>>());
+        assert_eq!((motion.status, motion.frozen_frames), (CheckStatus::Warn, 14));
+        let smoothed = motion.smoothed.unwrap();
+        assert_eq!(smoothed.status, CheckStatus::Pass);
+        assert!((smoothed.fps - 54.4).abs() < 0.1, "{}", smoothed.fps);
+
+        // A 24 fps film stored as 60 fps goes back to 24.
+        let (motion, _) = analyze_motion(&changes(|frame| matches!(frame % 5, 0 | 3)), 60.0);
+        assert_eq!(motion.status, CheckStatus::Fail);
+        let smoothed = motion.smoothed.unwrap();
+        assert_eq!(smoothed.status, CheckStatus::Pass);
+        assert!((smoothed.fps - 24.0).abs() < 0.5, "{}", smoothed.fps);
+
+        // 12 pictures a second are too few, so the export fills them up to 30.
+        let (motion, _) = analyze_motion(&changes(|frame| frame % 5 == 0), 60.0);
+        assert_eq!(motion.smoothed.unwrap().fps, 30.0);
+    }
+
+    #[test]
+    fn a_still_moment_and_calm_movement_are_not_repeats() {
+        let (motion, repeated) = analyze_motion(&changes(|frame| !(60..90).contains(&frame)), 60.0);
+        assert!(repeated.is_empty() && motion.smoothed.is_none());
+        assert_eq!(motion.status, CheckStatus::Fail);
+
+        // Little brightness changes in total, but something clearly moves.
+        let calm = vec![FrameChange { mean: 0.12, peak: 3.0 }; 100];
+        let (motion, repeated) = analyze_motion(&calm, 60.0);
+        assert_eq!((motion.status, motion.frozen_frames), (CheckStatus::Pass, 0));
+        assert!(repeated.is_empty());
+
+        // Repeats in one part only cannot be spread over the clip without bending its speed.
+        let (_, repeated) = analyze_motion(&changes(|frame| frame > 75 || frame % 3 == 0), 60.0);
+        assert!(repeated.is_empty());
     }
 }
