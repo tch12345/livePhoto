@@ -12,6 +12,7 @@ import android.os.Build
 import android.provider.OpenableColumns
 import com.livephotostudio.bridge.codec.MotionPhotoCodec
 import com.livephotostudio.bridge.data.RecentHistoryStore
+import com.livephotostudio.bridge.domain.ClipEdit
 import com.livephotostudio.bridge.domain.MediaRepository
 import com.livephotostudio.bridge.domain.RecentHistoryItem
 import com.livephotostudio.bridge.domain.RecentItemSource
@@ -20,7 +21,9 @@ import com.livephotostudio.bridge.domain.StudioTrimPlan
 import com.livephotostudio.bridge.domain.StudioVideoInfo
 import com.livephotostudio.bridge.domain.TransferProtocol
 import com.livephotostudio.bridge.domain.evaluateStudioReadiness
+import com.livephotostudio.bridge.domain.writtenVideo
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -28,6 +31,7 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.util.UUID
+import kotlin.math.roundToLong
 
 /**
  * On-device lossless Video -> Android Motion Photo creator powered purely by Android SDK
@@ -197,6 +201,7 @@ object VideoMotionPhotoCreator {
      * Losslessly trims the selected video window into a clean ISO MP4, extracts a full-resolution
      * JPEG cover frame, packages both via [MotionPhotoCodec.build] (Samsung SEFT + Google XMP),
      * re-verifies the output bytes, saves to Android Gallery, and records a local copy in history.
+     * Only a clip with changes ([ClipEdit.isEdited]) is encoded, once, by [EditRenderer].
      */
     suspend fun createMotionPhoto(
         context: Context,
@@ -205,6 +210,7 @@ object VideoMotionPhotoCreator {
         plan: StudioTrimPlan,
         mediaRepository: MediaRepository,
         historyStore: RecentHistoryStore,
+        edit: ClipEdit = ClipEdit(),
         onStepProgress: (Float) -> Unit = {},
     ): StudioCreatedResult = withContext(Dispatchers.IO) {
         val stagingDir = File(context.cacheDir, "studio-staging").apply { mkdirs() }
@@ -212,19 +218,34 @@ object VideoMotionPhotoCreator {
         val tempMotion = File.createTempFile("studio-motion-", ".jpg", stagingDir)
 
         try {
-            onStepProgress(0.15f)
-            val startUs = plan.startMs * 1000L
-            val endUs = plan.endMs * 1000L
-            val actualStartUs = trimLosslessMp4(
-                context = context,
-                uri = uri,
-                startUs = startUs,
-                endUs = endUs,
-                rotationDegrees = videoInfo.normalizedRotation,
-                outputFile = tempMp4,
-            )
+            val rendered = if (edit.isEdited) {
+                EditRenderer.render(
+                    context = context,
+                    video = videoInfo,
+                    plan = plan,
+                    edit = edit,
+                    output = tempMp4,
+                    checkpoint = { ensureActive() },
+                    onProgress = { onStepProgress(0.05f + 0.55f * it) },
+                )
+            } else {
+                null
+            }
+            val actualStartUs = if (rendered != null) {
+                plan.startMs * 1000L
+            } else {
+                onStepProgress(0.15f)
+                trimLosslessMp4(
+                    context = context,
+                    uri = uri,
+                    startUs = plan.startMs * 1000L,
+                    endUs = plan.endMs * 1000L,
+                    rotationDegrees = videoInfo.normalizedRotation,
+                    outputFile = tempMp4,
+                )
+            }
 
-            onStepProgress(0.45f)
+            onStepProgress(0.60f)
             val mp4Bytes = tempMp4.readBytes()
             if (!MotionPhotoCodec.looksLikeIsoVideo(mp4Bytes)) {
                 throw IOException("Trimmed MP4 is missing a valid ISO ftyp header")
@@ -232,8 +253,10 @@ object VideoMotionPhotoCreator {
 
             onStepProgress(0.65f)
             val keyframeUs = plan.keyframeMs * 1000L
-            val jpegBytes = extractCoverJpegBytes(context, uri, keyframeUs)
-            val exactKeyframeOffsetUs = (keyframeUs - actualStartUs).coerceAtLeast(0L)
+            // The cover of an edited clip is the very picture that was written into the movie.
+            val jpegBytes = rendered?.coverJpeg ?: extractCoverJpegBytes(context, uri, keyframeUs)
+            val exactKeyframeOffsetUs = rendered?.let { (it.coverSec * 1e6).roundToLong() }
+                ?: (keyframeUs - actualStartUs).coerceAtLeast(0L)
             val exactKeyframeOffsetSec = exactKeyframeOffsetUs / 1_000_000.0
 
             onStepProgress(0.80f)
@@ -269,15 +292,16 @@ object VideoMotionPhotoCreator {
                 bytes = motionPhotoBytes,
             )
 
-            val readiness = evaluateStudioReadiness(videoInfo, plan)
+            val written = writtenVideo(videoInfo, edit)
+            val readiness = evaluateStudioReadiness(written, plan)
             val historyItem = RecentHistoryItem(
                 id = historyId,
                 createdAtEpochMs = System.currentTimeMillis(),
                 filename = saved.displayName,
                 contentUri = saved.uriString,
                 localCopyPath = localCopy.absolutePath,
-                width = videoInfo.displayWidth,
-                height = videoInfo.displayHeight,
+                width = written.displayWidth,
+                height = written.displayHeight,
                 durationMs = plan.clipDurationMs,
                 fileSizeBytes = saved.sizeBytes,
                 source = RecentItemSource.STUDIO_CREATED,
@@ -297,8 +321,8 @@ object VideoMotionPhotoCreator {
                 fileSizeBytes = saved.sizeBytes,
                 videoPayloadBytes = verifiedInfo.videoSize,
                 durationMs = plan.clipDurationMs,
-                width = videoInfo.displayWidth,
-                height = videoInfo.displayHeight,
+                width = written.displayWidth,
+                height = written.displayHeight,
                 keyframeOffsetMs = exactKeyframeOffsetUs / 1000L,
                 readinessScore = readiness.score,
                 passVerdict = readiness.verdict,

@@ -10,25 +10,36 @@ import com.livephotostudio.bridge.R
 import com.livephotostudio.bridge.data.MediaStoreRepository
 import com.livephotostudio.bridge.data.RecentHistoryStore
 import com.livephotostudio.bridge.domain.BridgeTab
+import com.livephotostudio.bridge.domain.ClipEdit
 import com.livephotostudio.bridge.domain.HostMode
 import com.livephotostudio.bridge.domain.HostSessionInfo
 import com.livephotostudio.bridge.domain.MediaRepository
 import com.livephotostudio.bridge.domain.MotionPassVerdict
+import com.livephotostudio.bridge.domain.PanelFraming
+import com.livephotostudio.bridge.domain.PixelRect
 import com.livephotostudio.bridge.domain.RecentHistoryItem
 import com.livephotostudio.bridge.domain.RecentItemSource
 import com.livephotostudio.bridge.domain.ScanPurpose
+import com.livephotostudio.bridge.domain.StudioVideoInfo
 import com.livephotostudio.bridge.domain.TransferProtocol
 import com.livephotostudio.bridge.domain.TransferSubTab
 import com.livephotostudio.bridge.domain.clampTrimWindow
+import com.livephotostudio.bridge.domain.fitZoom
+import com.livephotostudio.bridge.domain.limitFraming
 import com.livephotostudio.bridge.domain.recommendedTrimWindow
+import com.livephotostudio.bridge.media.PreviewClip
+import com.livephotostudio.bridge.media.PreviewLoader
 import com.livephotostudio.bridge.media.VideoMotionPhotoCreator
+import com.livephotostudio.bridge.media.frameOnScreenUs
 import com.livephotostudio.bridge.network.LocalHttpServer
 import com.livephotostudio.bridge.network.NetworkUtils
 import com.livephotostudio.bridge.network.TransferClient
 import com.livephotostudio.bridge.qr.QrCodeBitmap
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -37,6 +48,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.IOException
 import java.io.RandomAccessFile
 import java.nio.charset.StandardCharsets
 import java.util.Locale
@@ -59,6 +71,9 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
     private var activeServer: LocalHttpServer? = null
     private var hostedTempFile: File? = null
     private var previewExtractJob: Job? = null
+    private var playbackJob: Job? = null
+    private var playbackId = 0
+    private var playbackClips: Map<String, PreviewClip> = emptyMap()
 
     init {
         viewModelScope.launch {
@@ -84,6 +99,23 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
 
             // Studio events
             is BridgeUiEvent.StudioVideoPicked -> loadStudioVideo(event.uriString)
+            is BridgeUiEvent.StudioEditChanged -> {
+                changeEdit { event.edit }
+                if (event.replay) playPreview()
+            }
+            is BridgeUiEvent.StudioPictureMoved -> movePicture(event)
+            is BridgeUiEvent.StudioPanelSelected -> _uiState.update { it.copy(studioPanel = event.panel) }
+            is BridgeUiEvent.StudioCollageVideoPicked -> addCollageVideo(event.uriString, event.panel)
+            is BridgeUiEvent.StudioCollageVideoRemoved -> removeCollageVideo(event.panel)
+            BridgeUiEvent.StudioPlayClicked -> {
+                val state = _uiState.value
+                if (state.studioPlayback != null || state.isLoadingPlayback) stopPreview() else playPreview()
+            }
+            is BridgeUiEvent.StudioPlaybackEnded -> if (event.id == _uiState.value.studioPlayback?.id) stopPreview()
+            BridgeUiEvent.StudioLoopClicked -> {
+                _uiState.update { it.copy(studioLoop = !it.studioLoop) }
+                if (_uiState.value.studioLoop && _uiState.value.studioPlayback == null) playPreview()
+            }
             is BridgeUiEvent.StudioStartChanged -> updateStudioStart(event.startMs)
             is BridgeUiEvent.StudioDurationChanged -> updateStudioDuration(event.clipDurationMs)
             is BridgeUiEvent.StudioKeyframeChanged -> updateStudioKeyframe(event.keyframeMs)
@@ -163,6 +195,7 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
     private fun loadStudioVideo(uriString: String) {
         previewExtractJob?.cancel()
         viewModelScope.launch {
+            stopPreview()
             _uiState.update {
                 it.copy(
                     selectedTab = BridgeTab.STUDIO,
@@ -182,12 +215,15 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
                         studioVideo = info,
                         studioPlan = plan,
                         studioCoverPreview = null,
+                        studioEdit = ClipEdit(),
+                        studioPanel = 0,
+                        studioCollageStills = emptyMap(),
                         isLoadingPreview = true,
                         isBusy = false,
                         busyLabel = null,
                     )
                 }
-                scheduleCoverPreviewExtraction(uri, plan.keyframeMs, debounceMs = 0L)
+                refreshStills(debounceMs = 0L)
             } catch (e: Exception) {
                 _uiState.update {
                     it.copy(
@@ -207,6 +243,7 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun updateStudioStart(startMs: Long) {
+        stopPreview()
         val video = _uiState.value.studioVideo ?: return
         val current = _uiState.value.studioPlan ?: return
         val desiredKeyframe = startMs + current.keyframeOffsetMs
@@ -223,11 +260,12 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
             )
         }
         if (updated.keyframeMs != current.keyframeMs) {
-            scheduleCoverPreviewExtraction(Uri.parse(video.uriString), updated.keyframeMs, debounceMs = 90L)
+            refreshStills(debounceMs = 90L)
         }
     }
 
     private fun updateStudioDuration(clipDurationMs: Long) {
+        stopPreview()
         val video = _uiState.value.studioVideo ?: return
         val current = _uiState.value.studioPlan ?: return
         val updated = clampTrimWindow(
@@ -243,11 +281,12 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
             )
         }
         if (updated.keyframeMs != current.keyframeMs) {
-            scheduleCoverPreviewExtraction(Uri.parse(video.uriString), updated.keyframeMs, debounceMs = 90L)
+            refreshStills(debounceMs = 90L)
         }
     }
 
     private fun updateStudioKeyframe(keyframeMs: Long) {
+        stopPreview()
         val video = _uiState.value.studioVideo ?: return
         val current = _uiState.value.studioPlan ?: return
         val updated = clampTrimWindow(
@@ -263,11 +302,12 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
             )
         }
         if (updated.keyframeMs != current.keyframeMs) {
-            scheduleCoverPreviewExtraction(Uri.parse(video.uriString), updated.keyframeMs, debounceMs = 90L)
+            refreshStills(debounceMs = 90L)
         }
     }
 
     private fun updateStudioDurationAndKeyframe(clipDurationMs: Long, keyframeMs: Long) {
+        stopPreview()
         val video = _uiState.value.studioVideo ?: return
         val current = _uiState.value.studioPlan ?: return
         val updated = clampTrimWindow(
@@ -283,11 +323,12 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
             )
         }
         if (updated.keyframeMs != current.keyframeMs) {
-            scheduleCoverPreviewExtraction(Uri.parse(video.uriString), updated.keyframeMs, debounceMs = 90L)
+            refreshStills(debounceMs = 90L)
         }
     }
 
     private fun applyStudioRecommended() {
+        stopPreview()
         val video = _uiState.value.studioVideo ?: return
         val currentStart = _uiState.value.studioPlan?.startMs ?: 0L
         val updated = recommendedTrimWindow(video.durationMs, startMs = currentStart)
@@ -297,45 +338,180 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
                 studioCreatedResult = null,
             )
         }
-        scheduleCoverPreviewExtraction(Uri.parse(video.uriString), updated.keyframeMs, debounceMs = 0L)
+        refreshStills(debounceMs = 0L)
     }
 
     private fun clearStudioVideo() {
         previewExtractJob?.cancel()
+        stopPreview()
+        playbackClips = emptyMap()
         _uiState.update {
             it.copy(
                 studioVideo = null,
                 studioPlan = null,
                 studioCoverPreview = null,
+                studioEdit = ClipEdit(),
+                studioPanel = 0,
+                studioCollageStills = emptyMap(),
                 isLoadingPreview = false,
                 studioCreatedResult = null,
             )
         }
     }
 
-    private fun scheduleCoverPreviewExtraction(uri: Uri, keyframeMs: Long, debounceMs: Long) {
+    /** Reads the main frame and the pictures of the added videos at the same moment. */
+    private fun refreshStills(debounceMs: Long) {
         previewExtractJob?.cancel()
         previewExtractJob = viewModelScope.launch {
             if (debounceMs > 0L) {
                 delay(debounceMs)
             }
+            val state = _uiState.value
+            val video = state.studioVideo ?: return@launch
+            val plan = state.studioPlan ?: return@launch
+            val edit = state.studioEdit
             _uiState.update { it.copy(isLoadingPreview = true) }
-            val bitmap = VideoMotionPhotoCreator.extractCoverFrame(
-                context = appContext,
-                uri = uri,
-                timeUs = keyframeMs * 1000L,
-                maxDimension = 960,
+            val main = readStill(video.uriString, plan.keyframeMs * 1000L, exact = edit.isEdited)
+            _uiState.update { it.copy(studioCoverPreview = main ?: it.studioCoverPreview) }
+            for (added in edit.collageVideos) {
+                val still = readStill(added.uriString, plan.keyframeOffsetMs % added.durationMs * 1000L, exact = true)
+                    ?: continue
+                _uiState.update { it.copy(studioCollageStills = it.studioCollageStills + (added.uriString to still)) }
+            }
+            _uiState.update { it.copy(isLoadingPreview = false) }
+        }
+    }
+
+    /** [exact] reads the frame on screen at that moment, which is the one a render uses, not the closest one. */
+    private suspend fun readStill(uriString: String, atUs: Long, exact: Boolean): Bitmap? {
+        val uri = Uri.parse(uriString)
+        val timeUs = if (exact) {
+            withContext(Dispatchers.IO) { runCatching { frameOnScreenUs(appContext, uri, atUs) }.getOrDefault(atUs) }
+        } else {
+            atUs
+        }
+        return VideoMotionPhotoCreator.extractCoverFrame(appContext, uri, timeUs, maxDimension = 960)
+    }
+
+    private fun changeEdit(change: (ClipEdit) -> ClipEdit) {
+        val before = _uiState.value
+        val video = before.studioVideo ?: return
+        if (before.isBusy) return
+        val changed = limited(change(before.studioEdit), video)
+        _uiState.update {
+            it.copy(
+                studioEdit = changed,
+                studioPanel = it.studioPanel.coerceAtMost(changed.collageVideos.size),
+                studioCreatedResult = null,
             )
-            _uiState.update { state ->
-                state.copy(
-                    studioCoverPreview = bitmap ?: state.studioCoverPreview,
-                    isLoadingPreview = false,
-                )
+        }
+        if (changed.isEdited != before.studioEdit.isEdited || changed.collageVideos != before.studioEdit.collageVideos) {
+            refreshStills(debounceMs = 0L)
+        }
+    }
+
+    /** Keeps every size and position within its limits, also after the layout or a video changed. */
+    private fun limited(edit: ClipEdit, video: StudioVideoInfo): ClipEdit {
+        fun limit(framing: PanelFraming, one: StudioVideoInfo, panel: PixelRect, minZoom: Double) = limitFraming(
+            framing, one.displayWidth.toDouble(), one.displayHeight.toDouble(), panel.width, panel.height, minZoom,
+        )
+        val rects = edit.panelRects()
+        if (!edit.isCollage) {
+            return edit.copy(framing = limit(edit.framing, video, rects[0], fitZoom(video) / 2))
+        }
+        val videos = listOf(video) + edit.collageVideos
+        return edit.copy(
+            panels = edit.panels.mapIndexed { index, framing ->
+                if (index < videos.size) limit(framing, videos[index], rects[index], 1.0) else PanelFraming()
+            },
+        )
+    }
+
+    private fun movePicture(event: BridgeUiEvent.StudioPictureMoved) = changeEdit { edit ->
+        val panel = if (edit.isCollage) _uiState.value.studioPanel else 0
+        val old = edit.framingOf(panel)
+        val moved = PanelFraming(old.zoom * event.zoom, old.offsetX + event.x, old.offsetY + event.y)
+        if (edit.isCollage) {
+            edit.copy(panels = edit.panels.mapIndexed { index, one -> if (index == panel) moved else one })
+        } else {
+            edit.copy(framed = true, framing = moved)
+        }
+    }
+
+    private fun addCollageVideo(uriString: String, panel: Int?) {
+        stopPreview()
+        viewModelScope.launch {
+            try {
+                val info = VideoMotionPhotoCreator.probeVideo(appContext, Uri.parse(uriString))
+                if (info.width <= 0 || info.height <= 0) throw IOException("no picture size")
+                val videos = _uiState.value.studioEdit.collageVideos
+                val index = (panel ?: (videos.size + 1)).coerceIn(1, ClipEdit.MAX_VIDEOS - 1)
+                changeEdit { edit ->
+                    edit.copy(
+                        collageVideos = edit.collageVideos.take(index - 1) + info + edit.collageVideos.drop(index),
+                        panels = edit.panels.mapIndexed { i, one -> if (i == index) PanelFraming() else one },
+                    )
+                }
+                _uiState.update { it.copy(studioPanel = index.coerceAtMost(it.studioEdit.collageVideos.size)) }
+            } catch (e: Exception) {
+                showError(appContext.getString(R.string.studio_error_probe_failed, e.message ?: "unreadable video"))
+            }
+        }
+    }
+
+    private fun removeCollageVideo(panel: Int) {
+        stopPreview()
+        changeEdit { edit ->
+            edit.copy(
+                collageVideos = edit.collageVideos.filterIndexed { index, _ -> index != panel - 1 },
+                panels = edit.panels.filterIndexed { index, _ -> index != panel } + PanelFraming(),
+            )
+        }
+    }
+
+    private fun stopPreview() {
+        playbackJob?.cancel()
+        _uiState.update { it.copy(studioPlayback = null, isLoadingPlayback = false) }
+    }
+
+    /** Decodes the way up to the main frame, unless it is still there from the last time, and plays it. */
+    private fun playPreview() {
+        stopPreview()
+        val state = _uiState.value
+        val video = state.studioVideo ?: return
+        val plan = state.studioPlan ?: return
+        val edit = state.studioEdit
+        if (state.isBusy) return
+        playbackJob = viewModelScope.launch {
+            _uiState.update { it.copy(isLoadingPlayback = true) }
+            try {
+                val longSide = if (edit.isCollage) 400 else 560
+                val coverUs = plan.keyframeOffsetMs * 1000L + 1000L
+                val clips = (listOf(video) + edit.collageVideos).mapIndexed { index, one ->
+                    val startUs = if (index == 0) plan.startMs * 1000L else 0L
+                    val endUs = if (index == 0) startUs + coverUs else minOf(coverUs, one.durationMs * 1000L)
+                    val backdrops = !edit.isCollage
+                    val key = "${one.uriString} $startUs $endUs $longSide $backdrops"
+                    key to (playbackClips[key] ?: withContext(Dispatchers.Default) {
+                        PreviewLoader.load(appContext, one, startUs, endUs, longSide, backdrops) { ensureActive() }
+                    })
+                }
+                playbackClips = clips.toMap()
+                playbackId += 1
+                _uiState.update {
+                    it.copy(isLoadingPlayback = false, studioPlayback = StudioPlayback(playbackId, clips.map { clip -> clip.second }))
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _uiState.update { it.copy(isLoadingPlayback = false) }
+                showError(appContext.getString(R.string.studio_error_preview))
             }
         }
     }
 
     private fun createStudioMotionPhoto() {
+        stopPreview()
         val video = _uiState.value.studioVideo ?: return
         val plan = _uiState.value.studioPlan ?: return
         if (plan.clipDurationMs <= 0L) {
@@ -347,7 +523,9 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
             _uiState.update {
                 it.copy(
                     isBusy = true,
-                    busyLabel = appContext.getString(R.string.studio_status_creating),
+                    busyLabel = appContext.getString(
+                        if (it.studioEdit.isEdited) R.string.studio_status_rendering else R.string.studio_status_creating,
+                    ),
                     progress = 0.08f,
                     banner = null,
                 )
@@ -360,6 +538,7 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
                     plan = plan,
                     mediaRepository = mediaRepository,
                     historyStore = historyStore,
+                    edit = _uiState.value.studioEdit,
                     onStepProgress = { pct ->
                         _uiState.update { it.copy(progress = pct) }
                     },

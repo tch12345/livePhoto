@@ -74,6 +74,49 @@
     <string name="studio_error_probe_failed">Could not open video: %1$s</string>
     <string name="studio_error_create_failed">Motion Photo creation failed: %1$s</string>
 
+    <!-- Studio: Fit, Motion and Collage -->
+    <string name="studio_adjust_fit">Fit</string>
+    <string name="studio_adjust_motion">Motion</string>
+    <string name="studio_adjust_collage">Collage</string>
+    <string name="studio_action_play">Play Preview</string>
+    <string name="studio_action_stop">Stop</string>
+    <string name="studio_action_loop">Loop</string>
+    <string name="studio_fit_original">Original</string>
+    <string name="studio_fit_fill">Fill Screen</string>
+    <string name="studio_fit_whole">Whole Video</string>
+    <string name="studio_fit_size">Size</string>
+    <string name="studio_fit_background">Background</string>
+    <string name="studio_fit_blur">Blur</string>
+    <string name="studio_fit_black">Black</string>
+    <string name="studio_fit_hint">Drag the picture to move it, pinch to resize.</string>
+    <string name="studio_fit_original_hint">Keeps the shape of the video.</string>
+    <string name="studio_panel_top">Top</string>
+    <string name="studio_panel_middle">Middle</string>
+    <string name="studio_panel_bottom">Bottom</string>
+    <string name="studio_panel_left">Left</string>
+    <string name="studio_panel_right">Right</string>
+    <string name="studio_panel_zoom">Zoom</string>
+    <string name="studio_panel_reset">Reset Panel</string>
+    <string name="studio_curve_linear">Linear</string>
+    <string name="studio_curve_fast_start">Fast Start</string>
+    <string name="studio_curve_fast_end">Fast End</string>
+    <string name="studio_curve_smooth_s">Smooth S</string>
+    <string name="studio_curve_linear_hint">The original speed.</string>
+    <string name="studio_curve_fast_start_hint">Starts fast, then slows into the main frame.</string>
+    <string name="studio_curve_fast_end_hint">Starts slowly, then speeds up into the main frame.</string>
+    <string name="studio_curve_smooth_s_hint">Slow at both ends, fast in the middle.</string>
+    <string name="studio_curve_strength">Strength</string>
+    <string name="studio_curve_off">Off</string>
+    <string name="studio_collage_stacked">Stacked</string>
+    <string name="studio_collage_side_by_side">Side-by-Side</string>
+    <string name="studio_collage_add">Add Video</string>
+    <string name="studio_collage_change">Change</string>
+    <string name="studio_collage_remove">Remove collage video</string>
+    <string name="studio_collage_hint">Up to 3 videos in one wallpaper. A shorter one starts again.</string>
+    <string name="studio_badge_rendered">Encoded once with your changes</string>
+    <string name="studio_status_rendering">Applying your changes…</string>
+    <string name="studio_error_preview">The preview could not be played.</string>
+
     <!-- Recent tab -->
     <string name="recent_title">Recent Motion Photos</string>
     <string name="recent_empty_title">No Recent Motion Photos Yet</string>

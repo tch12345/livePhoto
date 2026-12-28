@@ -2,6 +2,7 @@ package com.livephotostudio.bridge.ui
 
 import android.graphics.Bitmap
 import com.livephotostudio.bridge.domain.BridgeTab
+import com.livephotostudio.bridge.domain.ClipEdit
 import com.livephotostudio.bridge.domain.HostSessionInfo
 import com.livephotostudio.bridge.domain.PickedMedia
 import com.livephotostudio.bridge.domain.RecentHistoryItem
@@ -11,6 +12,7 @@ import com.livephotostudio.bridge.domain.StudioCreatedResult
 import com.livephotostudio.bridge.domain.StudioTrimPlan
 import com.livephotostudio.bridge.domain.StudioVideoInfo
 import com.livephotostudio.bridge.domain.TransferSubTab
+import com.livephotostudio.bridge.media.PreviewClip
 
 /**
  * Typed UI status/error banner model (rendered via localized Android string resources).
@@ -19,6 +21,9 @@ sealed class BridgeBanner {
     data class Success(val message: String) : BridgeBanner()
     data class Error(val message: String) : BridgeBanner()
 }
+
+/** Frames for one playback of the preview, the main video first. A new [id] starts it from the beginning. */
+data class StudioPlayback(val id: Int, val clips: List<PreviewClip>)
 
 /**
  * Single immutable UDF state rendered by [BridgeScreen].
@@ -32,6 +37,14 @@ data class BridgeUiState(
     val studioCoverPreview: Bitmap? = null,
     val isLoadingPreview: Boolean = false,
     val studioCreatedResult: StudioCreatedResult? = null,
+    val studioEdit: ClipEdit = ClipEdit(),
+    /** The collage video that the size and position controls change. */
+    val studioPanel: Int = 0,
+    /** Still pictures of the added collage videos, by address. */
+    val studioCollageStills: Map<String, Bitmap> = emptyMap(),
+    val studioPlayback: StudioPlayback? = null,
+    val isLoadingPlayback: Boolean = false,
+    val studioLoop: Boolean = false,
     // Transfer state (Scan + Host QR)
     val activeScanPurpose: ScanPurpose? = null,
     val selectedMedia: PickedMedia? = null,
@@ -70,6 +83,17 @@ sealed class BridgeUiEvent {
         val clipDurationMs: Long,
         val keyframeMs: Long,
     ) : BridgeUiEvent()
+    /** [replay] shows a changed motion at once. */
+    data class StudioEditChanged(val edit: ClipEdit, val replay: Boolean = false) : BridgeUiEvent()
+    /** A finger moved the picture by a share of its panel, and two fingers changed its size. */
+    data class StudioPictureMoved(val x: Double, val y: Double, val zoom: Double) : BridgeUiEvent()
+    data class StudioPanelSelected(val panel: Int) : BridgeUiEvent()
+    /** [panel] is the video to replace, or null to add one. */
+    data class StudioCollageVideoPicked(val uriString: String, val panel: Int?) : BridgeUiEvent()
+    data class StudioCollageVideoRemoved(val panel: Int) : BridgeUiEvent()
+    data object StudioPlayClicked : BridgeUiEvent()
+    data class StudioPlaybackEnded(val id: Int) : BridgeUiEvent()
+    data object StudioLoopClicked : BridgeUiEvent()
     data object StudioApplyRecommended : BridgeUiEvent()
     data object StudioCreateMotionPhoto : BridgeUiEvent()
     data object StudioClearVideo : BridgeUiEvent()

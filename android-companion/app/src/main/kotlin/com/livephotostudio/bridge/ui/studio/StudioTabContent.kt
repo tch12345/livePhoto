@@ -1,8 +1,6 @@
 package com.livephotostudio.bridge.ui.studio
 
-import android.graphics.Bitmap
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -11,6 +9,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -22,6 +21,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Cancel
@@ -30,7 +30,6 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.MotionPhotosOn
 import androidx.compose.material.icons.rounded.MovieCreation
-import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Tune
@@ -65,10 +64,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -76,6 +73,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.livephotostudio.bridge.R
+import com.livephotostudio.bridge.domain.ClipEdit
 import com.livephotostudio.bridge.domain.MotionPassVerdict
 import com.livephotostudio.bridge.domain.StudioCheckId
 import com.livephotostudio.bridge.domain.StudioCheckStatus
@@ -87,6 +85,7 @@ import com.livephotostudio.bridge.domain.StudioVideoInfo
 import com.livephotostudio.bridge.domain.TransferProtocol
 import com.livephotostudio.bridge.domain.evaluateStudioReadiness
 import com.livephotostudio.bridge.domain.formatSecondsMs
+import com.livephotostudio.bridge.domain.writtenVideo
 import com.livephotostudio.bridge.ui.BridgeUiEvent
 import com.livephotostudio.bridge.ui.BridgeUiState
 
@@ -95,6 +94,7 @@ fun StudioTabContent(
     state: BridgeUiState,
     isExpanded: Boolean,
     onPickVideo: () -> Unit,
+    onPickCollageVideo: (Int?) -> Unit,
     onOpenInGallery: (String) -> Unit,
     onEvent: (BridgeUiEvent) -> Unit,
     modifier: Modifier = Modifier,
@@ -111,6 +111,8 @@ fun StudioTabContent(
         return
     }
 
+    val moment = rememberPlayedMoment(state, onEvent)
+
     if (isExpanded) {
         // Two-pane layout for Android tablets, foldables, and landscape screens.
         Row(
@@ -123,12 +125,15 @@ fun StudioTabContent(
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 StudioPreviewStage(
+                    state = state,
                     video = video,
                     plan = plan,
-                    coverBitmap = state.studioCoverPreview,
-                    isLoadingPreview = state.isLoadingPreview,
-                    stageHeightDp = 320,
+                    moment = moment,
+                    // The tall Lock Screen shape needs more room.
+                    stageHeightDp = if (state.studioEdit.isEdited) 460 else 320,
+                    onEvent = onEvent,
                 )
+                StudioPlayRow(state = state, onEvent = onEvent)
                 StudioTimelineCard(
                     video = video,
                     plan = plan,
@@ -141,8 +146,17 @@ fun StudioTabContent(
                 modifier = Modifier.weight(0.9f),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
+                StudioAdjustCard(
+                    state = state,
+                    video = video,
+                    plan = plan,
+                    moment = moment,
+                    onPickCollageVideo = onPickCollageVideo,
+                    onEvent = onEvent,
+                )
                 StudioMetadataAndCreateCard(
                     video = video,
+                    edit = state.studioEdit,
                     plan = plan,
                     isBusy = state.isBusy,
                     onPickVideo = onPickVideo,
@@ -165,11 +179,22 @@ fun StudioTabContent(
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             StudioPreviewStage(
+                state = state,
                 video = video,
                 plan = plan,
-                coverBitmap = state.studioCoverPreview,
-                isLoadingPreview = state.isLoadingPreview,
-                stageHeightDp = 248,
+                moment = moment,
+                // The tall Lock Screen shape needs more room.
+                stageHeightDp = if (state.studioEdit.isEdited) 400 else 248,
+                onEvent = onEvent,
+            )
+            StudioPlayRow(state = state, onEvent = onEvent)
+            StudioAdjustCard(
+                state = state,
+                video = video,
+                plan = plan,
+                moment = moment,
+                onPickCollageVideo = onPickCollageVideo,
+                onEvent = onEvent,
             )
             StudioTimelineCard(
                 video = video,
@@ -179,6 +204,7 @@ fun StudioTabContent(
             )
             StudioMetadataAndCreateCard(
                 video = video,
+                edit = state.studioEdit,
                 plan = plan,
                 isBusy = state.isBusy,
                 onPickVideo = onPickVideo,
@@ -313,12 +339,14 @@ private fun FormatBadgeChip(
 
 @Composable
 private fun StudioPreviewStage(
+    state: BridgeUiState,
     video: StudioVideoInfo,
     plan: StudioTrimPlan,
-    coverBitmap: Bitmap?,
-    isLoadingPreview: Boolean,
+    moment: PlayedMoment?,
     stageHeightDp: Int,
+    onEvent: (BridgeUiEvent) -> Unit,
 ) {
+    val written = writtenVideo(video, state.studioEdit)
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -326,12 +354,15 @@ private fun StudioPreviewStage(
             .clip(RoundedCornerShape(22.dp))
             .background(Color(0xFF0B0E14)),
     ) {
-        if (coverBitmap != null) {
-            Image(
-                bitmap = coverBitmap.asImageBitmap(),
-                contentDescription = video.displayName,
-                contentScale = ContentScale.Fit,
-                modifier = Modifier.fillMaxSize(),
+        if (state.studioCoverPreview != null) {
+            StudioPicture(
+                state = state,
+                video = video,
+                plan = plan,
+                moment = moment,
+                touchable = !state.isBusy,
+                onEvent = onEvent,
+                modifier = Modifier.align(Alignment.Center),
             )
         } else {
             Box(
@@ -347,7 +378,7 @@ private fun StudioPreviewStage(
             }
         }
 
-        if (isLoadingPreview) {
+        if (state.isLoadingPreview) {
             Surface(
                 color = Color.Black.copy(alpha = 0.45f),
                 shape = CircleShape,
@@ -415,7 +446,8 @@ private fun StudioPreviewStage(
                 .align(Alignment.BottomStart)
                 .padding(12.dp),
         ) {
-            val resText = if (video.displayWidth > 0 && video.displayHeight > 0) {
+            // Next to the tall Lock Screen shape there is room for the length only.
+            val resText = if (!state.studioEdit.isEdited && video.displayWidth > 0 && video.displayHeight > 0) {
                 "${video.displayWidth} × ${video.displayHeight}  ·  ${formatSecondsMs(plan.clipDurationMs)}"
             } else {
                 formatSecondsMs(plan.clipDurationMs)
@@ -460,13 +492,16 @@ private fun StudioPreviewStage(
                         .fillMaxSize()
                         .background(Color.Black),
                 ) {
-                    if (coverBitmap != null) {
-                        Image(
-                            bitmap = coverBitmap.asImageBitmap(),
-                            contentDescription = video.displayName,
-                            contentScale = ContentScale.Fit,
+                    if (state.studioCoverPreview != null) {
+                        StudioPicture(
+                            state = state,
+                            video = video,
+                            plan = plan,
+                            moment = moment,
+                            touchable = false,
+                            onEvent = onEvent,
                             modifier = Modifier
-                                .fillMaxSize()
+                                .align(Alignment.Center)
                                 .padding(vertical = 56.dp),
                         )
                     }
@@ -493,7 +528,7 @@ private fun StudioPreviewStage(
                             .padding(20.dp),
                     ) {
                         Text(
-                            text = "${video.displayWidth}×${video.displayHeight} · ${formatSecondsMs(plan.clipDurationMs)} · ${formatSecondsMs(plan.keyframeMs)}",
+                            text = "${written.displayWidth}×${written.displayHeight} · ${formatSecondsMs(plan.clipDurationMs)} · ${formatSecondsMs(plan.keyframeMs)}",
                             style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace),
                             color = Color.White,
                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
@@ -864,6 +899,7 @@ private fun StudioAnimationXYPad(
                     },
                     enabled = enabled,
                     shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 6.dp),
                     modifier = Modifier.weight(1f),
                 ) {
                     Text(
@@ -904,6 +940,7 @@ private fun SliderLabelRow(
 @Composable
 private fun StudioMetadataAndCreateCard(
     video: StudioVideoInfo,
+    edit: ClipEdit,
     plan: StudioTrimPlan,
     isBusy: Boolean,
     onPickVideo: () -> Unit,
@@ -951,13 +988,13 @@ private fun StudioMetadataAndCreateCard(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 FormatBadgeChip(
-                    label = stringResource(R.string.studio_badge_lossless),
+                    label = stringResource(if (edit.isEdited) R.string.studio_badge_rendered else R.string.studio_badge_lossless),
                     highlighted = true,
                 )
             }
 
             Spacer(modifier = Modifier.height(14.dp))
-            StudioPassIndicatorCard(report = evaluateStudioReadiness(video, plan))
+            StudioPassIndicatorCard(report = evaluateStudioReadiness(writtenVideo(video, edit), plan))
 
             Spacer(modifier = Modifier.height(16.dp))
             Button(
@@ -1297,7 +1334,7 @@ private fun StudioResultCard(
                         .height(46.dp),
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.OpenInNew,
+                        imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
                         contentDescription = null,
                         modifier = Modifier.size(18.dp),
                     )

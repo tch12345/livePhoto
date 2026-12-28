@@ -4,6 +4,8 @@
 
 一套 **全 4 端完全独立、电脑可选（No PC Required）** 的跨平台实况照片 / 动态照片创作与无损互传套件，覆盖 **macOS、Windows、iPhone / iPad、Android 手机 / 平板**。
 
+**各端调整功能一致**：构图（移动、缩放、背景）、最多 3 段视频的拼贴（上下或左右）、动态曲线与循环预览。安卓端尚未在真机上验证，Windows 端尚未实际运行验证。
+
 无论你是把视频做成 **iPhone 锁屏动态壁纸可用的实况照片（Live Photo）**、做成 **三星 / Google Photos / 小米 / OPPO / vivo 原生播放的安卓动态照片（Motion Photo）**，还是直接在 **iPhone ↔ Android** 之间无损互传，每一端都可以独立完成，也可以通过局域网二维码随时互通。
 
 > 安装包下载：前往 [GitHub Releases](https://github.com/tch12345/livePhoto/releases) 获取最新版本的 `.dmg`、`.exe` / `.msi`、`.ipa` 与 `.apk`。

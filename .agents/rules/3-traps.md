@@ -41,6 +41,7 @@ Each of these cost time once. Do not undo the fixes.
 | **Moving the picture or moving the crop** | A positive offset moves the picture right and down. FFmpeg's `crop` moves the window instead, so the sign is the opposite: `(iw-ow)/2 - offset`. With `+` the export moves the other way than the preview |
 | **Dragging inside a SwiftUI `ScrollView`** | The page scrolls away under the finger. Use `highPriorityGesture`, switch scrolling off while the finger is down, and keep that state in `@GestureState`: `onEnded` is not called when iOS cancels a touch, so scrolling would stay off. See `ClipTrimmer.swift` |
 | **The page jumped while dragging the 2D pad (iPhone)** | The whole-video bar in `ClipTrimmer` was shown or hidden by the clip length, which the pad changes, so everything below it moved under the finger. Never add or remove a view because of a value that is being dragged |
+| **Rendering on Android** | Never call `eglTerminate`: the UI shares the display. Set `KEY_ROTATION` to 0 and rotate in the shader. Set `KEY_ALLOW_FRAME_DROP` to 0 and wait for every SurfaceTexture frame, or frames go missing |
 | **Cover in other colours than the movie** | The iPhone app took the cover from a BT.2020 source as it was, but encoded the movie in Rec. 709. The iPhone refused all of them ("Interpolation is gated (brightness)"). The cover of an encoded movie must come from the same decoded frame, in the same colours |
 | **Received Android photos were copied as they were** | A phone's own photo looks different from its video (brightness, crop), so iOS refused it ("gated (brightness)"), and shaky or long videos failed too. Every received photo was still marked "wallpaper ready". `LivePhotoAssembler` now uses `makePair` of the Studio with a frame of the video as the photo; the switch "Fit for Lock Screen" turns that off. Judged on an iPhone, 28 December 2026: old code 3 of 5 refused, new code 5 of 5 passed. Never write a second converter for a new way in |
 | **Metadata on a finer clock than the frames** | The iPhone app wrote `live-photo-info` at 60000 units a second and the frames at 600. A difference of 1/60000 s gave `settlingEffectMetadataIntegrityFailure`. Round both to the 600 clock first |
@@ -75,6 +76,7 @@ The complete analyzer is only in iOS, but a small development app on a connected
 Update this list when the user confirms something.
 - Clips changed with Fit and Motion as a wallpaper on a real iPhone.
 - Large clips made smaller by the app (1440×2560 to 1080×1920), and 3:4 or landscape clips longer than 1920, set as a wallpaper on a real iPhone.
+- Framing, collage and motion on a real Android device: only the drawing and timing were checked, on a Mac with fake codecs.
 - Dragging and pinching the picture in the iPhone app.
 - AirDrop to an iPhone, and import into Photos.
 - HDR video: passthrough keeps it, but the re-encoding path reads 8-bit frames and has not been checked.

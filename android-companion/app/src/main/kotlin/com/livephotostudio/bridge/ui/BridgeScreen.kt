@@ -47,6 +47,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -105,6 +108,20 @@ fun BridgeScreen(viewModel: BridgeViewModel) {
         if (uri != null) {
             viewModel.onEvent(BridgeUiEvent.MediaPickedForHost(uri.toString()))
         }
+    }
+
+    // The collage video to replace, or 0 to add one. Kept while the picker is open.
+    var collagePanel by rememberSaveable { mutableIntStateOf(0) }
+    val collageVideoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            viewModel.onEvent(BridgeUiEvent.StudioCollageVideoPicked(uri.toString(), collagePanel.takeIf { it > 0 }))
+        }
+    }
+    val onPickCollageVideo: (Int?) -> Unit = { panel ->
+        collagePanel = panel ?: 0
+        collageVideoPicker.launch(arrayOf("video/*"))
     }
 
     val scanPurpose = state.activeScanPurpose
@@ -187,6 +204,7 @@ fun BridgeScreen(viewModel: BridgeViewModel) {
                         isExpanded = true,
                         viewModel = viewModel,
                         onPickStudioVideo = { studioVideoPicker.launch(arrayOf("video/*")) },
+                        onPickCollageVideo = onPickCollageVideo,
                         onPickSendMedia = { sendMediaPicker.launch(arrayOf("image/jpeg", "video/*")) },
                         onPickHostMotionPhoto = { hostMotionPhotoPicker.launch(arrayOf("image/jpeg")) },
                         onOpenInGallery = onOpenInGallery,
@@ -233,6 +251,7 @@ fun BridgeScreen(viewModel: BridgeViewModel) {
                     isExpanded = false,
                     viewModel = viewModel,
                     onPickStudioVideo = { studioVideoPicker.launch(arrayOf("video/*")) },
+                    onPickCollageVideo = onPickCollageVideo,
                     onPickSendMedia = { sendMediaPicker.launch(arrayOf("image/jpeg", "video/*")) },
                     onPickHostMotionPhoto = { hostMotionPhotoPicker.launch(arrayOf("image/jpeg")) },
                     onOpenInGallery = onOpenInGallery,
@@ -253,6 +272,7 @@ private fun MainTabHostContent(
     isExpanded: Boolean,
     viewModel: BridgeViewModel,
     onPickStudioVideo: () -> Unit,
+    onPickCollageVideo: (Int?) -> Unit,
     onPickSendMedia: () -> Unit,
     onPickHostMotionPhoto: () -> Unit,
     onOpenInGallery: (String) -> Unit,
@@ -285,6 +305,7 @@ private fun MainTabHostContent(
                 state = state,
                 isExpanded = isExpanded,
                 onPickVideo = onPickStudioVideo,
+                onPickCollageVideo = onPickCollageVideo,
                 onOpenInGallery = onOpenInGallery,
                 onEvent = viewModel::onEvent,
             )

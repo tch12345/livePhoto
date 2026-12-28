@@ -1,0 +1,321 @@
+package com.livephotostudio.bridge.media
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.media.MediaCodec
+import android.media.MediaCodecInfo
+import android.media.MediaCodecList
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import android.media.MediaMuxer
+import android.net.Uri
+import android.os.Build
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.SystemClock
+import android.view.Surface
+import com.livephotostudio.bridge.domain.ClipEdit
+import com.livephotostudio.bridge.domain.StudioCanvas
+import com.livephotostudio.bridge.domain.StudioTrimPlan
+import com.livephotostudio.bridge.domain.StudioVideoInfo
+import com.livephotostudio.bridge.domain.planOutputFrames
+import java.io.ByteArrayOutputStream
+import java.io.Closeable
+import java.io.File
+import java.io.IOException
+import java.nio.ByteBuffer
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.roundToInt
+import kotlin.math.roundToLong
+
+internal class RenderedClip(val coverJpeg: ByteArray, val coverSec: Double)
+
+/**
+ * Writes an edited clip once: frames are decoded, placed with OpenGL and encoded, and the sound is copied.
+ * Uses only the Android SDK. A clip without changes never comes here, see [VideoMotionPhotoCreator].
+ */
+internal object EditRenderer {
+
+    /** [checkpoint] throws when the work was cancelled. Blocks, and must stay on one thread because of OpenGL. */
+    fun render(
+        context: Context,
+        video: StudioVideoInfo,
+        plan: StudioTrimPlan,
+        edit: ClipEdit,
+        output: File,
+        checkpoint: () -> Unit,
+        onProgress: (Float) -> Unit,
+    ): RenderedClip {
+        val startUs = plan.startMs * 1000
+        val lengthUs = plan.clipDurationMs * 1000
+        val length = lengthUs / 1e6
+        val sourceTimes = frameTimesUs(context, Uri.parse(video.uriString), startUs, startUs + lengthUs)
+            .map { max(0L, it - startUs) / 1e6 }
+        val frames = planOutputFrames(sourceTimes, length, plan.keyframeOffsetSec, edit.changesSpeed)
+        var coverJpeg: ByteArray? = null
+
+        val callbacks = HandlerThread("studio-frames").apply { start() }
+        val open = ArrayList<Closeable>()
+        fun <T : Closeable> T.kept(): T = also { open += it }
+        try {
+            val movie = MovieWriter(context, video, startUs, lengthUs, frames.times.size / length, output).kept()
+            val gl = GlContext(movie.surface).kept()
+            val videos = listOf(video) + edit.collageVideos
+            val composer = FrameComposer(edit, videos).kept()
+            val sources = videos.mapIndexed { index, one ->
+                val drawn = edit.drawn(index, one)
+                // Halving first keeps large videos sharp and small in memory.
+                val divider = if (drawn.width <= one.displayWidth * 0.5) 2 else 1
+                Source(
+                    VideoFrames(
+                        context, Uri.parse(one.uriString),
+                        startUs = if (index == 0) startUs else 0L,
+                        endUs = if (index == 0) startUs + lengthUs else minOf(lengthUs, one.durationMs * 1000),
+                        width = max(1, one.displayWidth / divider),
+                        height = max(1, one.displayHeight / divider),
+                        rotationDegrees = one.normalizedRotation,
+                        mipmaps = gl.hasMipmaps,
+                        callbacks = Handler(callbacks.looper),
+                    ).kept(),
+                    // The main video ends together with the clip.
+                    if (index == 0) Double.POSITIVE_INFINITY else max(0.1, one.durationMs / 1000.0),
+                )
+            }
+
+            frames.times.forEachIndexed { index, time ->
+                checkpoint()
+                val moment = edit.sourceTime(length, frames.cover, time)
+                // The cover stays one real frame, never a mix of two.
+                val blended = frames.blended && index != frames.coverIndex
+                composer.compose(sources.map { it.show(moment, blended) })
+                if (index == frames.coverIndex) coverJpeg = jpeg(composer.canvas.toBitmap())
+                composer.toScreen()
+                checkGl("write picture")
+                gl.send((time * 1e6).roundToLong())
+                movie.drain()
+                onProgress((index + 1f) / frames.times.size)
+            }
+            sources.forEach { it.frames.finish() }
+            movie.finish()
+        } finally {
+            // Closed from the last opened to the first: decoders, pictures, OpenGL, encoder.
+            open.asReversed().forEach { runCatching { it.close() } }
+            callbacks.quitSafely()
+        }
+        verify(output, frames.times)
+        return RenderedClip(coverJpeg ?: throw IOException("The main frame is missing"), frames.cover)
+    }
+
+    /** A video that starts again when it is shorter than the clip. */
+    private class Source(val frames: VideoFrames, private val length: Double) {
+        private var round = 0
+
+        fun show(time: Double, blended: Boolean): ShownFrame {
+            val wanted = (time / length).toInt()
+            if (wanted != round) {
+                frames.finish()
+                frames.restart()
+                round = wanted
+            }
+            return frames.show(if (round == 0) time else time - round * length, blended)
+        }
+    }
+
+    private fun jpeg(picture: Bitmap): ByteArray {
+        val bytes = ByteArrayOutputStream(512 * 1024)
+        val done = picture.compress(Bitmap.CompressFormat.JPEG, 95, bytes)
+        picture.recycle()
+        if (!done) throw IOException("Could not write the main frame")
+        return bytes.toByteArray()
+    }
+
+    /** Reopens the movie: its size and every frame, with its time, must be right. */
+    private fun verify(file: File, wanted: List<Double>) {
+        val extractor = MediaExtractor()
+        try {
+            extractor.setDataSource(file.absolutePath)
+            val track = (0 until extractor.trackCount).firstOrNull {
+                extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true
+            } ?: throw IOException("The new video has no pictures")
+            val format = extractor.getTrackFormat(track)
+            val size = format.number(MediaFormat.KEY_WIDTH) to format.number(MediaFormat.KEY_HEIGHT)
+            if (size != StudioCanvas.WIDTH to StudioCanvas.HEIGHT) throw IOException("The new video has a wrong size: $size")
+            extractor.selectTrack(track)
+            val times = ArrayList<Double>()
+            while (extractor.sampleTime >= 0) {
+                times += extractor.sampleTime / 1e6
+                if (!extractor.advance()) break
+            }
+            times.sort()
+            if (times.size != wanted.size) throw IOException("The new video has ${times.size} of ${wanted.size} frames")
+            if (times.zip(wanted).any { (a, b) -> abs(a - b) > 0.001 }) throw IOException("The new video has wrong frame times")
+        } finally {
+            extractor.release()
+        }
+    }
+}
+
+/** Encodes what is drawn on [surface] and copies the sound of the main video into the same MP4 file. */
+private class MovieWriter(
+    context: Context,
+    video: StudioVideoInfo,
+    private val startUs: Long,
+    private val lengthUs: Long,
+    fps: Double,
+    output: File,
+) : Closeable {
+    private val sound: Pair<MediaExtractor, MediaFormat>? = openTrack(context, Uri.parse(video.uriString), "audio/")
+    private var muxer: MediaMuxer? = null
+    private var encoder: MediaCodec? = null
+    lateinit var surface: Surface
+        private set
+    private var videoTrack = -1
+    private var soundTrack = -1
+    private var ended = false
+    private val info = MediaCodec.BufferInfo()
+    private val soundBuffer: ByteBuffer by lazy {
+        ByteBuffer.allocate(max(256 * 1024, sound?.second?.number(MediaFormat.KEY_MAX_INPUT_SIZE) ?: 0))
+    }
+
+    init {
+        try {
+            muxer = MediaMuxer(output.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            encoder = startEncoder(fps)
+        } catch (e: Exception) {
+            close()
+            throw e
+        }
+    }
+
+    /** HEVC like the desktop apps, or H.264 on a phone that cannot encode it. */
+    private fun startEncoder(fps: Double): MediaCodec {
+        val wanted = (StudioCanvas.WIDTH * StudioCanvas.HEIGHT * max(24.0, fps) * 0.25).coerceIn(24e6, 80e6).roundToInt()
+        val all = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.filter { it.isEncoder }
+        val candidates = listOf(MediaFormat.MIMETYPE_VIDEO_HEVC, MediaFormat.MIMETYPE_VIDEO_AVC).flatMap { mime ->
+            all.filter { codec -> codec.supportedTypes.any { it.equals(mime, ignoreCase = true) } }.map { it to mime }
+        }.sortedBy { (codec, mime) ->
+            // A software encoder comes last, and there H.264 is the faster one.
+            if (!isSoftware(codec)) 0 else if (mime == MediaFormat.MIMETYPE_VIDEO_AVC) 1 else 2
+        }
+        var problem: Exception? = null
+        for ((codec, mime) in candidates) {
+            var opened: MediaCodec? = null
+            var input: Surface? = null
+            try {
+                val limits = codec.getCapabilitiesForType(mime).videoCapabilities
+                if (!limits.isSizeSupported(StudioCanvas.WIDTH, StudioCanvas.HEIGHT)) continue
+                val format = MediaFormat.createVideoFormat(mime, StudioCanvas.WIDTH, StudioCanvas.HEIGHT).apply {
+                    setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
+                    setInteger(MediaFormat.KEY_BIT_RATE, limits.bitrateRange.clamp(wanted))
+                    setInteger(MediaFormat.KEY_FRAME_RATE, max(24, fps.roundToInt()))
+                    setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+                    setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT709)
+                    setInteger(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_SDR_VIDEO)
+                    setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_LIMITED)
+                    // Without reordered frames the main frame is easy to find for every gallery.
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
+                }
+                opened = MediaCodec.createByCodecName(codec.name)
+                opened.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                input = opened.createInputSurface()
+                opened.start()
+                surface = input
+                return opened
+            } catch (e: Exception) {
+                problem = e
+                input?.release()
+                opened?.release()
+            }
+        }
+        throw IOException("This phone cannot write the edited video", problem)
+    }
+
+    private fun isSoftware(codec: MediaCodecInfo): Boolean = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        !codec.isHardwareAccelerated
+    } else {
+        codec.name.startsWith("OMX.google.") || codec.name.startsWith("c2.android.")
+    }
+
+    /** Takes what the encoder has finished. */
+    fun drain() {
+        while (takeOne(0)) Unit
+    }
+
+    fun finish() {
+        encoder!!.signalEndOfInputStream()
+        var movedAt = SystemClock.elapsedRealtime()
+        while (!ended) {
+            if (takeOne(10_000)) {
+                movedAt = SystemClock.elapsedRealtime()
+            } else if (SystemClock.elapsedRealtime() - movedAt > 10_000) {
+                throw IOException("The video encoder stopped")
+            }
+        }
+        if (videoTrack < 0) throw IOException("The encoder wrote nothing")
+        copySound(lengthUs)
+        // An empty last sample gives the last frame its full length.
+        info.set(0, 0, lengthUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+        runCatching { muxer!!.writeSampleData(videoTrack, ByteBuffer.allocate(0), info) }
+        val done = muxer!!
+        muxer = null
+        try {
+            done.stop()
+        } finally {
+            done.release()
+        }
+    }
+
+    private fun takeOne(waitUs: Long): Boolean {
+        val codec = encoder!!
+        val index = codec.dequeueOutputBuffer(info, waitUs)
+        if (index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+            val writer = muxer!!
+            videoTrack = writer.addTrack(codec.outputFormat)
+            sound?.let { (extractor, format) ->
+                // MP4 cannot hold every kind of sound; such a clip is silent, as when it is copied.
+                soundTrack = runCatching { writer.addTrack(format) }.getOrDefault(-1)
+                extractor.seekTo(startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+            }
+            writer.start()
+            return true
+        }
+        if (index < 0) return false
+        if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) ended = true
+        if (info.size > 0 && info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0) {
+            val at = info.presentationTimeUs
+            muxer!!.writeSampleData(videoTrack, codec.getOutputBuffer(index)!!, info)
+            copySound(at)
+        }
+        codec.releaseOutputBuffer(index, false)
+        return true
+    }
+
+    /** Copies the sound up to a moment of the clip, so sound and pictures lie next to each other in the file. */
+    private fun copySound(untilUs: Long) {
+        if (soundTrack < 0) return
+        val extractor = sound!!.first
+        val sample = MediaCodec.BufferInfo()
+        while (true) {
+            val at = extractor.sampleTime - startUs
+            if (extractor.sampleTime < 0 || at >= minOf(untilUs, lengthUs)) return
+            if (at >= 0) {
+                soundBuffer.clear()
+                val size = extractor.readSampleData(soundBuffer, 0)
+                if (size < 0) return
+                sample.set(0, size, at, MediaCodec.BUFFER_FLAG_KEY_FRAME)
+                muxer!!.writeSampleData(soundTrack, soundBuffer, sample)
+            }
+            if (!extractor.advance()) return
+        }
+    }
+
+    override fun close() {
+        sound?.first?.release()
+        runCatching { encoder?.stop() }
+        encoder?.release()
+        if (::surface.isInitialized) surface.release()
+        muxer?.let { unfinished -> runCatching { unfinished.release() } }
+        muxer = null
+    }
+}

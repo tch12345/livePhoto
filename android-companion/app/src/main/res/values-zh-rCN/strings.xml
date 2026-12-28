@@ -74,6 +74,49 @@
     <string name="studio_error_probe_failed">无法读取该视频：%1$s</string>
     <string name="studio_error_create_failed">制作动态照片失败：%1$s</string>
 
+    <!-- Studio: Fit, Motion and Collage -->
+    <string name="studio_adjust_fit">画面</string>
+    <string name="studio_adjust_motion">动态</string>
+    <string name="studio_adjust_collage">拼贴</string>
+    <string name="studio_action_play">播放预览</string>
+    <string name="studio_action_stop">停止</string>
+    <string name="studio_action_loop">循环</string>
+    <string name="studio_fit_original">原画面</string>
+    <string name="studio_fit_fill">铺满屏幕</string>
+    <string name="studio_fit_whole">完整画面</string>
+    <string name="studio_fit_size">大小</string>
+    <string name="studio_fit_background">背景</string>
+    <string name="studio_fit_blur">模糊</string>
+    <string name="studio_fit_black">黑色</string>
+    <string name="studio_fit_hint">拖动画面可移动，双指可缩放。</string>
+    <string name="studio_fit_original_hint">保持视频原来的形状。</string>
+    <string name="studio_panel_top">上</string>
+    <string name="studio_panel_middle">中</string>
+    <string name="studio_panel_bottom">下</string>
+    <string name="studio_panel_left">左</string>
+    <string name="studio_panel_right">右</string>
+    <string name="studio_panel_zoom">缩放</string>
+    <string name="studio_panel_reset">重置此画面</string>
+    <string name="studio_curve_linear">匀速</string>
+    <string name="studio_curve_fast_start">先快后慢</string>
+    <string name="studio_curve_fast_end">先慢后快</string>
+    <string name="studio_curve_smooth_s">平滑 S 形</string>
+    <string name="studio_curve_linear_hint">保持原速。</string>
+    <string name="studio_curve_fast_start_hint">开始快，逐渐慢下来停在主画面。</string>
+    <string name="studio_curve_fast_end_hint">开始慢，逐渐加快到主画面。</string>
+    <string name="studio_curve_smooth_s_hint">两端慢，中间快。</string>
+    <string name="studio_curve_strength">强度</string>
+    <string name="studio_curve_off">关闭</string>
+    <string name="studio_collage_stacked">上下排列</string>
+    <string name="studio_collage_side_by_side">左右排列</string>
+    <string name="studio_collage_add">添加视频</string>
+    <string name="studio_collage_change">更换</string>
+    <string name="studio_collage_remove">移除该拼贴视频</string>
+    <string name="studio_collage_hint">一张壁纸最多 3 段视频，较短的会从头播放。</string>
+    <string name="studio_badge_rendered">按你的调整编码一次</string>
+    <string name="studio_status_rendering">正在应用你的调整…</string>
+    <string name="studio_error_preview">无法播放预览。</string>
+
     <!-- Recent tab -->
     <string name="recent_title">最近制作与接收</string>
     <string name="recent_empty_title">暂无最近记录</string>

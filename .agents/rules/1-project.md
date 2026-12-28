@@ -28,7 +28,7 @@ native Mac feel in English and Simplified Chinese.
 | `android-companion/`                        | Standalone Android Phone & Tablet native Kotlin + Jetpack Compose app (Gradle Kotlin DSL): on-device lossless MediaExtractor/MediaMuxer Video → Samsung SEFT/XMP Motion Photo Studio + CameraX/ZXing QR transfers + tablet NavigationRail |
 | `packaging/`                                | `build-dmg.sh`, `build-windows.ps1`, `build-ios-ipa.sh`, `build-android-apk.sh`, `generate-icon.swift`, `Info.plist`, `*.lproj` permission text |
 | `spec/wallpaper-rules.json` | The Lock Screen limits and example clips. Rust, iPhone, Android and `ui/mock.js` are tested against it. Android does not read the frame rate yet |
-| `spec/adjustments.json` | Exact results of framing, collage and motion curves. Rust and iPhone are tested against it |
+| `spec/adjustments.json` | Exact results of framing, collage and motion curves. Rust, iPhone and Android are tested against it |
 | `tests/i18n.test.mjs`, `tests/qr.test.mjs`  | Language, text, error code, and QR SVG tests |
 | `.github/`                                  | CI, DMG build, test clip generator                                                                                              |
 
@@ -67,11 +67,13 @@ Each video has its own zoom and position (`PanelFraming`), as a share of its pan
 - iOS adds its own settling animation, and apps cannot control it. Never claim otherwise.
 
 ### The same on every device
-The desktop and iPhone apps have the same framing, collage and motion choices. `spec/adjustments.json` holds exact results
-(curves, panel sizes, placement); Rust and iPhone are tested against it. Change a rule there first, then in every app.
+The desktop, iPhone and Android apps have the same framing, collage and motion choices. `spec/adjustments.json` holds exact results
+(curves, panel sizes, placement); Rust, iPhone and Android are tested against it. Change a rule there first, then in every app.
 - **iPhone and iPad:** `ClipEdit.swift` has the maths, `VideoStudioEngine.swift` renders, `StudioStage.swift` draws the preview and takes the
   touches, `StudioPlayer.swift` plays it. A curve without framing keeps the video's own shape. Videos below 960 pixels start with a curve
   and are enlarged with one (`SmoothMotion.swift`).
+- **Android:** `domain/ClipEdit.kt` has the maths, `media/EditRenderer.kt` renders an edited clip once with MediaCodec and OpenGL. The
+  "Original" choice keeps the lossless copy. No curve and no enlarging by itself for small videos.
 - "Keep original video" on the iPhone switches all adjustments off.
 
 ## Contracts between layers
