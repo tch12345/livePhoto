@@ -88,6 +88,9 @@ protocol VideoStudioProcessing: Sendable {
 ///   `live-photo-still-image-transform`, per-frame `live-photo-info`)
 /// - Reopens and verifies the finalized `.mov` before saving natively via `PHAssetCreationRequest`
 struct VideoStudioEngine: VideoStudioProcessing {
+    /// A clip that starts later is encoded, because a copy can only begin at a key frame of the video.
+    static let latestCopiedStart = 0.05
+
     // MARK: 1. Probe Video
 
     func probeVideo(url: URL) async throws -> StudioVideoMetadata {
@@ -336,7 +339,7 @@ struct VideoStudioEngine: VideoStudioProcessing {
             let reading = try? await MotionMeter.measure(url: url, startSec: clampedStart, durationSec: clampedDuration)
             repeatedTimes = reading?.repeatedTimes ?? []
         }
-        let needsCleanStartKeyframe = !losslessPassthrough && clampedStart > 0.05
+        let needsCleanStartKeyframe = !losslessPassthrough && clampedStart > Self.latestCopiedStart
         let usePassthrough = meta.isPassthroughCompatible
             && effectiveResize == nil
             && effectiveTargetFPS == nil

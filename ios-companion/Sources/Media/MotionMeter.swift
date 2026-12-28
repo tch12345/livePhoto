@@ -21,9 +21,9 @@ enum MotionMeter {
             start: CMTime(seconds: max(0, startSec), preferredTimescale: 600),
             duration: CMTime(seconds: min(max(durationSec, 0.2), 6), preferredTimescale: 600)
         )
-        return try await Task.detached(priority: .utility) { [asset] in
-            try read(asset, track, range)
-        }.value
+        // A detached task does not notice by itself that the caller was cancelled.
+        let work = Task.detached(priority: .utility) { [asset] in try read(asset, track, range) }
+        return try await withTaskCancellationHandler { try await work.value } onCancel: { work.cancel() }
     }
 
     private static func read(_ asset: AVURLAsset, _ track: AVAssetTrack, _ range: CMTimeRange) throws -> Reading {
@@ -40,6 +40,7 @@ enum MotionMeter {
         var changes: [FrameChange] = []
         var times: [Double] = []
         while let sample = output.copyNextSampleBuffer() {
+            try Task.checkCancellation()
             autoreleasepool {
                 guard let buffer = CMSampleBufferGetImageBuffer(sample), let grid = brightnessGrid(buffer) else { return }
                 if let previous {

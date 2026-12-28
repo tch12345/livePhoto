@@ -138,7 +138,7 @@ final class StudioViewModel: ObservableObject {
         guard let meta = metadata else { return false }
         if !meta.isPassthroughCompatible { return true }
         if losslessPassthrough { return false }
-        if edit.isEdited || motion?.repeated.isEmpty == false { return true }
+        if edit.isEdited || motion?.repeated.isEmpty == false || startSec > VideoStudioEngine.latestCopiedStart { return true }
         return WallpaperReadiness.lockScreenSize(width: meta.width, height: meta.height) != nil
             || WallpaperReadiness.lockScreenFPS(meta.fps) != nil
     }
