@@ -13,6 +13,8 @@ struct ActiveSessionView: View {
     let onSelectEndpoint: (Int) -> Void
     let onCopyURL: () -> Void
     let onStop: () -> Void
+    /// Set while receiving from Android.
+    var fitsLockScreen: Binding<Bool>?
 
     var body: some View {
         VStack(spacing: 14) {
@@ -78,6 +80,17 @@ struct ActiveSessionView: View {
                     .multilineTextAlignment(.center)
             }
 
+            if let fitsLockScreen {
+                HStack(spacing: 0) {
+                    Text(L10n.tr("session.fitLockScreen"))
+                        .font(.subheadline.weight(.medium))
+                    HelpTip("session.fitLockScreenHelp")
+                    Spacer(minLength: 4)
+                    Toggle(L10n.tr("session.fitLockScreen"), isOn: fitsLockScreen)
+                        .labelsHidden()
+                }
+            }
+
             HStack(spacing: 8) {
                 Text(session.shareURL)
                     .font(.system(.caption2, design: .monospaced))
@@ -109,6 +122,6 @@ struct ActiveSessionView: View {
     private var statusText: some View {
         Text(isError ? status : session.lastEventText)
             .font(.subheadline)
-            .foregroundStyle(isError ? Color.red : (isSuccess ? Color.green : Color.secondary))
+            .foregroundStyle(isError ? Color.red : (!isSuccess ? Color.secondary : session.lastEventText == L10n.tr("status.savedPhotosOnly") ? Color.orange : Color.green))
     }
 }

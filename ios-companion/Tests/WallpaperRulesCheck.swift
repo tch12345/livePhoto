@@ -107,6 +107,20 @@ private enum WallpaperRulesCheck {
         expect(Framing(zoom: 9, offsetX: 9, offsetY: 9).limited(source: wide, panel: ClipEdit.canvas, inCollage: false).zoom, 3, "largest zoom")
         expect(Framing(zoom: 0.4).limited(source: wide, panel: ClipEdit.canvas, inCollage: true).zoom, 1, "a collage panel stays full")
 
+        // Received from Android: what the Lock Screen can play
+        for (total, cover, fps) in [(2.37, 1.6, 30.0), (10, 9.9, 30), (6, 0, 30), (4, 2, 60), (1.6, 0.2, 24)] {
+            let clip = LockScreenClip(total: total, cover: cover, fps: fps)
+            let meta = StudioVideoMetadata(
+                url: URL(fileURLWithPath: "/clip.mov"), fileName: "clip.mov", fileSizeBytes: 0, durationSec: total,
+                width: 1080, height: 1920, fps: fps, codec: "hevc",
+                isPassthroughCompatible: true, isHDR: false, rotationDegrees: 0, hasAudio: true
+            )
+            let report = Rules.evaluate(meta: meta, startSec: clip.start, durationSec: clip.length, keyframeSec: clip.cover)
+            expect(report.ready, true, "received \(total) s, cover \(cover): \(clip)")
+            expect(clip.start >= 0 && clip.start + clip.length <= total + 1e-9, true, "received \(total) s, inside the video")
+        }
+        expect(LockScreenClip(total: 2.37, cover: 1.6, fps: 30).cover, 1.6, "received, the chosen cover stays")
+
         // Trimmer
         let trim = ClipTrim(total: 60, minLength: 0.5, maxLength: 6, fps: 30)
         let clip = ClipTrim.Span(start: 10, end: 12.5)

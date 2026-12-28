@@ -26,7 +26,8 @@ struct TransferView: View {
                         copiedLinkToast: viewModel.copiedLinkToast,
                         onSelectEndpoint: { viewModel.selectEndpoint(index: $0) },
                         onCopyURL: { viewModel.copySessionURL() },
-                        onStop: { viewModel.stopDirectServerWithNotice() }
+                        onStop: { viewModel.stopDirectServerWithNotice() },
+                        fitsLockScreen: session.kind == .receiveFromAndroid ? $viewModel.fitsLockScreen : nil
                     )
                 } else if viewModel.isBusy {
                     busyCard

@@ -175,12 +175,13 @@ struct RootShellView: View {
         bridgeViewModel.onDeepLinkRequested = {
             selectedSection = .transfer
         }
-        bridgeViewModel.onImportedLivePhoto = { title, kind, previewData, durationSec in
+        bridgeViewModel.onImportedLivePhoto = { title, kind, previewData, durationSec, wallpaperReady in
             recentStore.recordImportedTransfer(
                 title: title,
                 kind: kind,
                 previewJPEGData: previewData,
-                durationSec: durationSec
+                durationSec: durationSec,
+                wallpaperReady: wallpaperReady
             )
         }
     }

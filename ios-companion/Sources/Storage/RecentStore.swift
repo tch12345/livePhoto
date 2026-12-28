@@ -133,7 +133,8 @@ final class RecentStore: ObservableObject {
         title: String,
         kind: RecentItemKind,
         previewJPEGData: Data?,
-        durationSec: Double
+        durationSec: Double,
+        wallpaperReady: Bool
     ) {
         ensureDirectories()
         var thumbName: String?
@@ -155,7 +156,7 @@ final class RecentStore: ObservableObject {
             fps: 0,
             frameCount: 0,
             mode: "imported",
-            wallpaperReady: true,
+            wallpaperReady: wallpaperReady,
             wallpaperScore: nil,
             thumbnailFileName: thumbName,
             photoFileName: nil,

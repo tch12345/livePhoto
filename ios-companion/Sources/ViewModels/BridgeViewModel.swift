@@ -29,7 +29,11 @@ final class BridgeViewModel: ObservableObject {
     // MARK: - Cross-Tab Callbacks
 
     var onDeepLinkRequested: (() -> Void)?
-    var onImportedLivePhoto: ((String, RecentItemKind, Data?, Double) -> Void)?
+    /// Received Android photos become wallpapers. Off keeps the photo and the video as they were sent.
+    @Published var fitsLockScreen = UserDefaults.standard.object(forKey: "fitsLockScreen") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(fitsLockScreen, forKey: "fitsLockScreen") }
+    }
+    var onImportedLivePhoto: ((String, RecentItemKind, Data?, Double, Bool) -> Void)?
 
     // MARK: - Dependencies & Session Handles
 
@@ -307,7 +311,8 @@ final class BridgeViewModel: ObservableObject {
                     do {
                         let imported = try await assembler.importAndroidUploadAsLivePhoto(
                             uploadedFileURL: fileURL,
-                            originalFilename: filename
+                            originalFilename: filename,
+                            fitsLockScreen: await self?.fitsLockScreen ?? true
                         )
                         await MainActor.run { [weak self] in
                             guard let self else { return }
@@ -319,10 +324,12 @@ final class BridgeViewModel: ObservableObject {
                             self.status = msg
                             if var session = self.activeSession, session.kind == .receiveFromAndroid {
                                 session.transferCount += 1
-                                session.lastEventText = L10n.tr("status.savedAndroidCount", session.transferCount)
+                                session.lastEventText = imported.wallpaperReady
+                                    ? L10n.tr("status.savedAndroidCount", session.transferCount)
+                                    : L10n.tr("status.savedPhotosOnly")
                                 self.activeSession = session
                             }
-                            self.onImportedLivePhoto?(imported.title, .fromAndroid, imported.previewJPEGData, imported.durationSec)
+                            self.onImportedLivePhoto?(imported.title, .fromAndroid, imported.previewJPEGData, imported.durationSec, imported.wallpaperReady)
                         }
                         return (true, L10n.tr("status.savedAndroidShort"))
                     } catch {
@@ -551,7 +558,7 @@ final class BridgeViewModel: ObservableObject {
             isSuccess = true
             isError = false
             status = L10n.tr("status.savedFromPC", result.title)
-            onImportedLivePhoto?(result.title, .fromPC, result.previewJPEGData, 0)
+            onImportedLivePhoto?(result.title, .fromPC, result.previewJPEGData, 0, true)
         } catch let error as CompanionError {
             setError(error.localizedDescription)
         } catch {

@@ -286,3 +286,6 @@
 "preview.play" = "Play Preview";
 "preview.stop" = "Stop Preview";
 "preview.loop" = "Loop the preview";
+"session.fitLockScreen" = "Fit for Lock Screen";
+"session.fitLockScreenHelp" = "On: the video is encoded once so it can move on the Lock Screen, and the photo becomes a frame of the video. A long video is shortened to 3 seconds. Off: the photo and the video stay as they were sent, but the photo may not move as a wallpaper.";
+"status.savedPhotosOnly" = "Saved. It may move only in Photos, not as a wallpaper.";

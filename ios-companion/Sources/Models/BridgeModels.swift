@@ -116,6 +116,7 @@ struct ImportedLivePhotoResult: Sendable {
     let previewJPEGData: Data?
     let title: String
     let durationSec: Double
+    let wallpaperReady: Bool
 }
 
 // MARK: - Errors
