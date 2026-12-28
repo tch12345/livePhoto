@@ -95,7 +95,7 @@ impl ClipEdit {
         collage_videos: Vec::new(),
     };
 
-    /// iPhone screen shape, no longer than the 1920 pixels of the Camera app's own Live Photo videos.
+    /// iPhone screen shape, at the greatest height that passes the iPhone's motion check for this shape.
     pub const CANVAS: (u32, u32) = (884, 1920);
 
     pub fn sanitized(&self) -> Self {

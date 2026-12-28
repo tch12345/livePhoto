@@ -3,7 +3,7 @@
 use std::ffi::{c_char, CStr, CString};
 
 use livephoto_core::{
-    CheckStatus, ClipEdit, ConversionResult, DeviceVideoItem, EditedClip, ImportOutcome,
+    classify_motion, ClipEdit, ConversionResult, DeviceVideoItem, EditedClip, ImportOutcome,
     MotionAnalysis, PermissionStatus, PulledVideo, VideoMetadata,
 };
 use serde::Deserialize;
@@ -64,6 +64,7 @@ extern "C" {
         settle: f64,
         canvas_width: u32,
         canvas_height: u32,
+        collage_paths_json: *const c_char,
     ) -> *mut c_char;
     fn lp_write_high_res_cover(
         video_path: *const c_char,
@@ -79,6 +80,9 @@ extern "C" {
         output_image_path: *const c_char,
         pvt_path: *const c_char,
     ) -> *mut c_char;
+    fn lp_frame_times(path: *const c_char) -> *mut c_char;
+    fn lp_motion_differences(path: *const c_char, start_sec: f64, duration_sec: f64) -> *mut c_char;
+    fn lp_write_mp4(input_path: *const c_char, output_path: *const c_char) -> *mut c_char;
     fn lp_import_to_macos_photos(image_path: *const c_char, video_path: *const c_char) -> *mut c_char;
     fn lp_airdrop_live_photo(
         image_path: *const c_char,
@@ -141,25 +145,43 @@ pub fn extract_frame_preview(
     unsafe { consume_c_json(lp_extract_frame_data_url(c_path.as_ptr(), time_sec, max_width)) }
 }
 
-/// Frame-level packet PTS table is currently queried via FFprobe on Windows; on macOS we return
-/// an empty list so `live_audit` falls back cleanly to binary QuickTime `mvhd`/`elst` bounds.
-pub fn probe_frame_times(_movie_path: &str) -> Result<(Vec<f64>, u32), BridgeError> {
-    Ok((Vec::new(), 0))
+/// When each frame is shown, in seconds, and how many frames the file stores (hidden ones included).
+pub fn probe_frame_times(movie_path: &str) -> Result<(Vec<f64>, u32), BridgeError> {
+    #[derive(Deserialize)]
+    struct FrameTimes {
+        times: Vec<f64>,
+        packet_count: u32,
+    }
+    let c_path = CString::new(movie_path).map_err(|_| BridgeError::InvalidString)?;
+    // SAFETY: c_path is valid for the duration of the FFI call.
+    let found: FrameTimes = unsafe { consume_c_json(lp_frame_times(c_path.as_ptr()))? };
+    Ok((found.times, found.packet_count))
 }
 
-/// Pixel-level motion scanning is currently implemented via FFmpeg on Windows; on macOS we return
-/// `total_frames: 0` to signal honestly that pixel smoothness was not measured.
+/// Measures frozen frames and hard cuts in the selected part of a video.
 pub fn analyze_clip_motion(
-    _video_path: &str,
-    _start_sec: f64,
-    _duration_sec: f64,
+    video_path: &str,
+    start_sec: f64,
+    duration_sec: f64,
 ) -> Result<MotionAnalysis, BridgeError> {
-    Ok(MotionAnalysis {
-        status: CheckStatus::Pass,
-        total_frames: 0,
-        frozen_frames: 0,
-        jump_spikes: 0,
-    })
+    #[derive(Deserialize)]
+    struct Motion {
+        differences: Vec<f64>,
+    }
+    let c_path = CString::new(video_path).map_err(|_| BridgeError::InvalidString)?;
+    // SAFETY: c_path is valid for the duration of the FFI call.
+    let motion: Motion =
+        unsafe { consume_c_json(lp_motion_differences(c_path.as_ptr(), start_sec, duration_sec))? };
+    Ok(classify_motion(&motion.differences))
+}
+
+/// Copies a movie into a plain MP4 for Android, without encoding the picture again.
+pub fn write_mp4(input_path: &str, output_path: &str) -> Result<(), BridgeError> {
+    let c_in = CString::new(input_path).map_err(|_| BridgeError::InvalidString)?;
+    let c_out = CString::new(output_path).map_err(|_| BridgeError::InvalidString)?;
+    // SAFETY: both C strings remain alive during the synchronous Swift call.
+    let _: serde_json::Value = unsafe { consume_c_json(lp_write_mp4(c_in.as_ptr(), c_out.as_ptr()))? };
+    Ok(())
 }
 
 /// A small JPEG data URL of an image file, no longer than `max_size` pixels on its long side.
@@ -206,13 +228,9 @@ pub fn render_wallpaper_edit(
     let c_video = CString::new(video_path).map_err(|_| BridgeError::InvalidString)?;
     let c_out = CString::new(output_path).map_err(|_| BridgeError::InvalidString)?;
     let edit = edit.sanitized();
-    if !edit.collage_videos.is_empty() {
-        return Err(BridgeError::Native {
-            code: "collage_macos_pending".into(),
-            detail: "3-video Lock Screen collage export currently uses the Windows FFmpeg composer".into(),
-        });
-    }
-    // SAFETY: both C strings remain alive during the synchronous Swift call.
+    let c_collage = CString::new(serde_json::to_string(&edit.collage_videos)?)
+        .map_err(|_| BridgeError::InvalidString)?;
+    // SAFETY: all C strings remain alive during the synchronous Swift call.
     unsafe {
         consume_c_json(lp_render_wallpaper_edit(
             c_video.as_ptr(),
@@ -227,6 +245,7 @@ pub fn render_wallpaper_edit(
             edit.settle,
             width,
             height,
+            c_collage.as_ptr(),
         ))
     }
 }

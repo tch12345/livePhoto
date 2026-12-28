@@ -337,9 +337,34 @@ private struct ConversionPayload: Encodable {
     let dropped_frames: UInt32
 }
 
+/// What every cover photo carries: the ID it shares with its movie, and a date, which Photos sorts by.
+func coverProperties(assetIdentifier: String) -> CFDictionary {
+    let now = Date()
+    let format = DateFormatter()
+    format.locale = Locale(identifier: "en_US_POSIX")
+    format.dateFormat = "yyyy:MM:dd HH:mm:ss"
+    let date = format.string(from: now)
+    format.dateFormat = "xxx"
+    let offset = format.string(from: now)
+    return [
+        kCGImageDestinationLossyCompressionQuality: 1.0,
+        kCGImagePropertyMakerAppleDictionary: ["17": assetIdentifier],
+        kCGImagePropertyTIFFDictionary: [kCGImagePropertyTIFFDateTime: date],
+        kCGImagePropertyExifDictionary: [
+            kCGImagePropertyExifDateTimeOriginal: date,
+            kCGImagePropertyExifDateTimeDigitized: date,
+            kCGImagePropertyExifOffsetTime: offset,
+            kCGImagePropertyExifOffsetTimeOriginal: offset,
+            kCGImagePropertyExifOffsetTimeDigitized: offset,
+        ],
+    ] as [CFString: Any] as CFDictionary
+}
+
+/// Writes the frame shown at `time`. Pass a moment inside the frame, not its exact start: rounding could
+/// otherwise pick the frame before it.
 func writeHeicKeyFrame(
     asset: AVURLAsset,
-    keyframeSec: Double,
+    at time: CMTime,
     assetIdentifier: String,
     outputURL: URL
 ) throws {
@@ -347,24 +372,12 @@ func writeHeicKeyFrame(
     generator.appliesPreferredTrackTransform = true
     generator.requestedTimeToleranceBefore = .zero
     generator.requestedTimeToleranceAfter = .zero
+    let cgImage = try generator.copyCGImage(at: time, actualTime: nil)
 
-    let targetTime = CMTime(seconds: max(0.0, keyframeSec), preferredTimescale: 600)
-    var actualTime = CMTime.zero
-    let cgImage = try generator.copyCGImage(at: targetTime, actualTime: &actualTime)
-
-    let targetType = UTType.heic.identifier as CFString
-    guard let dest = CGImageDestinationCreateWithURL(outputURL as CFURL, targetType, 1, nil) else {
+    guard let dest = CGImageDestinationCreateWithURL(outputURL as CFURL, UTType.heic.identifier as CFString, 1, nil) else {
         throw BridgeFailure(code: "write_failed", detail: "Could not create the HEIC file")
     }
-
-    let properties: [CFString: Any] = [
-        kCGImageDestinationLossyCompressionQuality: 1.0,
-        kCGImagePropertyMakerAppleDictionary: [
-            "17": assetIdentifier
-        ]
-    ]
-
-    CGImageDestinationAddImage(dest, cgImage, properties as CFDictionary)
+    CGImageDestinationAddImage(dest, cgImage, coverProperties(assetIdentifier: assetIdentifier))
     guard CGImageDestinationFinalize(dest) else {
         throw BridgeFailure(code: "write_failed", detail: "Could not write the HEIC file")
     }
@@ -516,12 +529,23 @@ func frameTimes(of track: AVAssetTrack, in asset: AVAsset, timeRange: CMTimeRang
     }
 }
 
+/// The part of the video to convert, kept inside the video.
+private func clipRange(of loaded: LoadedAssetMetadata, startSec: Double, durationSec: Double) -> CMTimeRange {
+    let start = max(0.0, min(startSec, max(0.0, loaded.durationSec - 0.1)))
+    let length = max(0.5, min(durationSec, max(0.5, loaded.durationSec - start)))
+    return CMTimeRange(
+        start: CMTime(seconds: start, preferredTimescale: 600),
+        duration: CMTime(seconds: length, preferredTimescale: 600)
+    )
+}
+
+/// `cover` is one of `frames`, the frames shown in `timeRange`.
 private func writePairedMovie(
     asset: AVURLAsset,
     loaded: LoadedAssetMetadata,
-    startSec: Double,
-    durationSec: Double,
-    keyframeOffsetSec: Double,
+    timeRange: CMTimeRange,
+    frames: [CMTimeRange],
+    cover: CMTimeRange,
     assetIdentifier: String,
     usePassthrough: Bool,
     outputURL: URL
@@ -531,14 +555,6 @@ private func writePairedMovie(
     }
 
     let videoTrack = loaded.videoTrack
-    let assetDuration = loaded.durationSec
-    let clampedStart = max(0.0, min(startSec, max(0.0, assetDuration - 0.1)))
-    let clampedDur = max(0.5, min(durationSec, max(0.5, assetDuration - clampedStart)))
-    let timeRange = CMTimeRange(
-        start: CMTime(seconds: clampedStart, preferredTimescale: 600),
-        duration: CMTime(seconds: clampedDur, preferredTimescale: 600)
-    )
-
     let reader = try AVAssetReader(asset: asset)
     reader.timeRange = timeRange
 
@@ -613,7 +629,6 @@ private func writePairedMovie(
     }
 
     // Per-frame motion description
-    let frames = try frameTimes(of: videoTrack, in: asset, timeRange: timeRange)
     let infoWriterInput = AVAssetWriterInput(mediaType: .metadata, outputSettings: nil, sourceFormatHint: try createLivePhotoInfoFormat(frameSize: loaded.naturalSize))
     infoWriterInput.expectsMediaDataInRealTime = false
     let infoAdaptor = AVAssetWriterInputMetadataAdaptor(assetWriterInput: infoWriterInput)
@@ -643,10 +658,8 @@ private func writePairedMovie(
     }
     writer.startSession(atSourceTime: timeRange.start)
 
-    // Write still-image-time timed metadata group at exact keyframe time in source timeline.
-    // Because the writer session starts at `timeRange.start`, AVAssetWriter maps this to `clampedOffset`
-    // in the output movie timeline and creates a proper edit list for preroll GOP frames.
-    let clampedOffset = max(0.0, min(keyframeOffsetSec, clampedDur))
+    // The still-image-time entry must cover the exact time of the cover frame. The movie clock has 600 ticks
+    // a second, so round down: an entry that starts even a little after the frame does not cover it.
     let stillItems = [
         metadataItem(stillImageTimeIdentifier, dataType: kCMMetadataBaseDataType_SInt8 as String, value: -1 as NSNumber),
         metadataItem(
@@ -655,7 +668,7 @@ private func writePairedMovie(
             value: [1, 0, 0, 0, 1, 0, 0, 0, 1] as NSArray
         ),
     ]
-    let stillStart = CMTimeAdd(timeRange.start, CMTime(seconds: clampedOffset, preferredTimescale: 600))
+    let stillStart = CMTimeConvertScale(cover.start, timescale: 600, method: .roundTowardZero)
     let stillRange = CMTimeRange(
         start: stillStart,
         duration: CMTime(value: 1, timescale: 600)
@@ -780,7 +793,7 @@ private func writePairedMovie(
 
     // Frames copied only for decoding can lie after the clip; the player never shows them.
     let measuredDur = CMTimeSubtract(min(lastVideoEnd, timeRange.end), timeRange.start).seconds
-    let actualDur = (measuredDur.isFinite && measuredDur > 0) ? measuredDur : clampedDur
+    let actualDur = (measuredDur.isFinite && measuredDur > 0) ? measuredDur : timeRange.duration.seconds
     return (mode: canPassthrough ? "passthrough" : "hevc", actualDuration: actualDur, framesAppended: framesAppended)
 }
 
@@ -870,21 +883,27 @@ public func lp_convert_video_to_live_photo(
         try FileManager.default.createDirectory(at: outDirURL, withIntermediateDirectories: true)
 
         // 1. Write exact keyframe HEIC with Apple MakerNote key "17"
+        // The cover is a real frame of the clip: the one on screen at the chosen moment.
+        let timeRange = clipRange(of: loaded, startSec: startSec, durationSec: durationSec)
+        let frames = try frameTimes(of: loaded.videoTrack, in: asset, timeRange: timeRange)
+        guard let cover = frames.last(where: { $0.start.seconds <= keyframeSec + 0.001 }) ?? frames.first else {
+            throw BridgeFailure(code: "read_failed", detail: "The clip has no frames")
+        }
         try writeHeicKeyFrame(
             asset: asset,
-            keyframeSec: keyframeSec,
+            at: CMTimeAdd(cover.start, CMTimeMultiplyByRatio(cover.duration, multiplier: 1, divisor: 2)),
             assetIdentifier: assetId,
             outputURL: imageURL
         )
 
         // 2. Write lossless passthrough MOV with ContentIdentifier + still-image-time
-        let keyframeOffset = max(0.0, keyframeSec - startSec)
+        let keyframeOffset = CMTimeSubtract(cover.start, timeRange.start).seconds
         let (mode, actualDur, framesAppended) = try writePairedMovie(
             asset: asset,
             loaded: loaded,
-            startSec: startSec,
-            durationSec: durationSec,
-            keyframeOffsetSec: keyframeOffset,
+            timeRange: timeRange,
+            frames: frames,
+            cover: cover,
             assetIdentifier: assetId,
             usePassthrough: losslessPassthrough,
             outputURL: movieURL

@@ -229,7 +229,7 @@ fn blackbox_framing_and_settling_give_a_phone_shaped_live_photo() {
     let dir = std::env::temp_dir().join(format!("lp-edit-{}", std::process::id()));
     let has_audio = probe_video(&video_path).expect("probe source").has_audio;
 
-    let framed = |zoom, settle| ClipEdit { zoom, offset_x: 0.1, offset_y: 0.0, blurred_background: true, settle };
+    let framed = |zoom, settle| ClipEdit { zoom, offset_x: 0.1, offset_y: 0.0, blurred_background: true, settle, collage_videos: Vec::new() };
     // Framing and resizing keep the 75 source frames; settling is always written at 60 fps.
     for (name, edit, size, frames) in [
         ("framed", framed(0.7, 0.0), ClipEdit::CANVAS, 75),

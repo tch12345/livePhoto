@@ -18,6 +18,8 @@ struct WallpaperEdit {
     /// 0 keeps the original speed; higher slows down more on the way into the cover frame.
     let settle: Double
     let canvas: CGSize
+    /// One or two more videos, stacked below the main one. Framing does not apply to a collage.
+    var collage: [URL] = []
 }
 
 private struct EditPayload: Codable {
@@ -125,6 +127,135 @@ private final class FrameComposer {
     }
 }
 
+/// Decodes one video in order and hands out the picture on screen at a moment. Moments must not go back.
+private final class FrameSource {
+    private let reader: AVAssetReader
+    private let output: AVAssetReaderTrackOutput
+    private let start: CMTime
+    private let isHDR: Bool
+    private let orientation: CGImagePropertyOrientation
+    private var current: SourceFrame?
+    private var upcoming: SourceFrame?
+    private(set) var lastRead: Double = 0
+
+    init(asset: AVURLAsset, loaded: LoadedAssetMetadata, range: CMTimeRange) throws {
+        start = range.start
+        isHDR = loaded.videoFormatDescriptions.first.map {
+            let transfer = CMFormatDescriptionGetExtension($0, extensionKey: kCMFormatDescriptionExtension_TransferFunction) as? String
+            return transfer == (kCVImageBufferTransferFunction_ITU_R_2100_HLG as String)
+                || transfer == (kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ as String)
+        } ?? false
+        switch ((rotationDegrees(from: loaded.preferredTransform) % 360) + 360) % 360 {
+        case 90: orientation = .right
+        case 180: orientation = .down
+        case 270: orientation = .left
+        default: orientation = .up
+        }
+        reader = try AVAssetReader(asset: asset)
+        reader.timeRange = range
+        let pixelFormat = isHDR ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange : kCVPixelFormatType_32BGRA
+        output = AVAssetReaderTrackOutput(
+            track: loaded.videoTrack,
+            outputSettings: [kCVPixelBufferPixelFormatTypeKey as String: Int(pixelFormat)]
+        )
+        guard reader.canAdd(output) else { throw failure }
+        reader.add(output)
+        guard reader.startReading() else { throw failure }
+        current = read()
+        upcoming = read()
+        guard current != nil else { throw failure }
+    }
+
+    private var failure: BridgeFailure {
+        BridgeFailure(code: "read_failed", detail: reader.error?.localizedDescription ?? "The source could not be read completely")
+    }
+
+    private func read() -> SourceFrame? {
+        while let sample = output.copyNextSampleBuffer() {
+            guard let buffer = CMSampleBufferGetImageBuffer(sample) else { continue }
+            let time = max(0, CMTimeSubtract(CMSampleBufferGetPresentationTimeStamp(sample), start).seconds)
+            lastRead = max(lastRead, time)
+            let image = CIImage(cvPixelBuffer: buffer, options: isHDR ? [.toneMapHDRtoSDR: true] : [.colorSpace: colorSpace(of: buffer)])
+            return SourceFrame(time: time, image: image.oriented(orientation))
+        }
+        return nil
+    }
+
+    /// The picture at `time`, placed by `composer`. `blended` mixes two neighbouring frames, for slow parts.
+    func picture(at time: Double, blended: Bool, composer: FrameComposer) throws -> CIImage {
+        while let next = upcoming, next.time <= time + 0.001 {
+            current = next
+            upcoming = read()
+        }
+        guard reader.status != .failed, let current else { throw failure }
+        let image = composer.compose(current.image)
+        guard blended, let next = upcoming, next.time > current.time else { return image }
+        let mix = max(0, min(1, (time - current.time) / (next.time - current.time)))
+        guard mix > 0.02 else { return image }
+        let blend = CIFilter.dissolveTransition()
+        blend.inputImage = image
+        blend.targetImage = composer.compose(next.image)
+        blend.time = Float(mix)
+        return blend.outputImage?.cropped(to: image.extent) ?? image
+    }
+
+    /// Reads to the end. nil means "finished" or "failed" while reading; only the status tells them apart.
+    func finish() throws {
+        while upcoming != nil { upcoming = read() }
+        guard reader.status == .completed else { throw failure }
+    }
+
+    func cancel() { reader.cancelReading() }
+}
+
+/// A collage video. It starts again when it is shorter than the clip.
+private final class LoopingSource {
+    private let asset: AVURLAsset
+    private let loaded: LoadedAssetMetadata
+    private var source: FrameSource
+    private var round = 0
+
+    init(url: URL) throws {
+        asset = AVURLAsset(url: url)
+        loaded = try loadAssetMetadata(asset)
+        source = try Self.open(asset, loaded)
+    }
+
+    private static func open(_ asset: AVURLAsset, _ loaded: LoadedAssetMetadata) throws -> FrameSource {
+        try FrameSource(asset: asset, loaded: loaded, range: CMTimeRange(
+            start: .zero,
+            duration: CMTime(seconds: loaded.durationSec, preferredTimescale: 600)
+        ))
+    }
+
+    func picture(at time: Double, blended: Bool, composer: FrameComposer) throws -> CIImage {
+        let length = max(0.1, loaded.durationSec)
+        let wanted = Int(time / length)
+        if wanted != round {
+            try source.finish()
+            source = try Self.open(asset, loaded)
+            round = wanted
+        }
+        return try source.picture(at: time - Double(wanted) * length, blended: blended, composer: composer)
+    }
+
+    func cancel() { source.cancel() }
+}
+
+/// Where the videos go, from top to bottom. The same sizes as `collage_filter` in crates/windows-bridge.
+private func collagePanels(count: Int, canvas: CGSize) -> [CGRect] {
+    let height = Int(canvas.height)
+    let gap = max(4, Int((canvas.height * 0.00625).rounded()) / 2 * 2)
+    let usable = height - gap * (count - 1)
+    let panel = usable / count / 2 * 2
+    let last = (usable - panel * (count - 1)) / 2 * 2
+    return (0..<count).map { index in
+        let size = index == count - 1 ? last : panel
+        // Core Image counts y upwards.
+        return CGRect(x: 0, y: height - index * (panel + gap) - size, width: Int(canvas.width), height: size)
+    }
+}
+
 private func renderEditedMovie(
     asset: AVURLAsset,
     loaded: LoadedAssetMetadata,
@@ -170,21 +301,6 @@ private func renderEditedMovie(
         coverIndex = before
     }
 
-    let reader = try AVAssetReader(asset: asset)
-    reader.timeRange = range
-    let isHDR = loaded.videoFormatDescriptions.first.map {
-        let transfer = CMFormatDescriptionGetExtension($0, extensionKey: kCMFormatDescriptionExtension_TransferFunction) as? String
-        return transfer == (kCVImageBufferTransferFunction_ITU_R_2100_HLG as String)
-            || transfer == (kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ as String)
-    } ?? false
-    let pixelFormat = isHDR ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange : kCVPixelFormatType_32BGRA
-    let videoOutput = AVAssetReaderTrackOutput(
-        track: loaded.videoTrack,
-        outputSettings: [kCVPixelBufferPixelFormatTypeKey as String: Int(pixelFormat)]
-    )
-    guard reader.canAdd(videoOutput) else { throw readFailure(reader) }
-    reader.add(videoOutput)
-
     let writer = try AVAssetWriter(outputURL: outputURL, fileType: .mov)
     let videoInput = AVAssetWriterInput(mediaType: .video, outputSettings: [
         AVVideoCodecKey: AVVideoCodecType.hevc,
@@ -227,53 +343,41 @@ private func renderEditedMovie(
         }
     }
 
-    guard reader.startReading() else { throw readFailure(reader) }
     guard writer.startWriting() else {
         throw writer.error ?? BridgeFailure(code: "write_failed", detail: "Could not start writing the movie")
     }
     writer.startSession(atSourceTime: range.start)
 
-    let orientation: CGImagePropertyOrientation
-    switch ((rotationDegrees(from: loaded.preferredTransform) % 360) + 360) % 360 {
-    case 90: orientation = .right
-    case 180: orientation = .down
-    case 270: orientation = .left
-    default: orientation = .up
-    }
-    var lastRead = range.start
-    func readFrame() -> SourceFrame? {
-        while let sample = videoOutput.copyNextSampleBuffer() {
-            guard let buffer = CMSampleBufferGetImageBuffer(sample) else { continue }
-            lastRead = max(lastRead, CMSampleBufferGetPresentationTimeStamp(sample))
-            let time = CMTimeSubtract(CMSampleBufferGetPresentationTimeStamp(sample), range.start).seconds
-            let image = CIImage(cvPixelBuffer: buffer, options: isHDR ? [.toneMapHDRtoSDR: true] : [.colorSpace: colorSpace(of: buffer)])
-            return SourceFrame(time: max(0, time), image: image.oriented(orientation))
-        }
-        return nil
+    let source = try FrameSource(asset: asset, loaded: loaded, range: range)
+    let extras = try edit.collage.map { try LoopingSource(url: $0) }
+    let screen = CGRect(origin: .zero, size: edit.canvas)
+    let composer = FrameComposer(edit: edit)
+    let panels = extras.isEmpty ? [] : collagePanels(count: extras.count + 1, canvas: edit.canvas)
+    // Each video fills its own panel.
+    let panelComposers = panels.map {
+        FrameComposer(edit: WallpaperEdit(
+            zoom: 1, offsetX: 0, offsetY: 0, blurredBackground: false, settle: 0, canvas: $0.size
+        ))
     }
 
-    let composer = FrameComposer(edit: edit)
-    guard var current = readFrame() else { throw readFailure(reader) }
-    var upcoming = readFrame()
+    func picture(at time: Double, blended: Bool) throws -> CIImage {
+        guard !panels.isEmpty else { return try source.picture(at: time, blended: blended, composer: composer) }
+        var screenImage = CIImage(color: .black).cropped(to: screen)
+        for (index, panel) in panels.enumerated() {
+            let image = index == 0
+                ? try source.picture(at: time, blended: blended, composer: panelComposers[index])
+                : try extras[index - 1].picture(at: time, blended: blended, composer: panelComposers[index])
+            screenImage = image
+                .transformed(by: CGAffineTransform(translationX: panel.minX, y: panel.minY))
+                .composited(over: screenImage)
+        }
+        return screenImage.cropped(to: screen)
+    }
 
     func appendFrame(_ index: Int) throws {
         let time = outputTimes[index]
-        let sourceTime = settling ? curve.sourceTime(time) : time
-        while let next = upcoming, next.time <= sourceTime + 0.001 {
-            current = next
-            upcoming = readFrame()
-        }
-        var image = composer.compose(current.image)
-        if settling, index != coverIndex, let next = upcoming, next.time > current.time {
-            let mix = max(0, min(1, (sourceTime - current.time) / (next.time - current.time)))
-            if mix > 0.02 {
-                let blend = CIFilter.dissolveTransition()
-                blend.inputImage = image
-                blend.targetImage = composer.compose(next.image)
-                blend.time = Float(mix)
-                image = blend.outputImage?.cropped(to: CGRect(origin: .zero, size: edit.canvas)) ?? image
-            }
-        }
+        // The cover stays one real frame, never a blend of two.
+        let image = try picture(at: settling ? curve.sourceTime(time) : time, blended: settling && index != coverIndex)
         var buffer: CVPixelBuffer?
         guard let pool = adaptor.pixelBufferPool,
               CVPixelBufferPoolCreatePixelBuffer(nil, pool, &buffer) == kCVReturnSuccess, let buffer else {
@@ -314,13 +418,12 @@ private func renderEditedMovie(
             }
             if !progressed { usleep(1000) }
         }
-        // nil means "finished" or "failed"; only the status tells them apart.
-        while upcoming != nil { upcoming = readFrame() }
-        guard reader.status == .completed else { throw readFailure(reader) }
+        try source.finish()
         // The frame list was read separately and is complete, so the last picture must be in it.
-        guard let lastFrame = frames.last, CMTimeSubtract(lastRead, range.start).seconds > lastFrame - 0.1 else { throw readFailure(reader) }
+        guard let lastFrame = frames.last, source.lastRead > lastFrame - 0.1 else { throw readFailure(nil) }
     } catch {
-        reader.cancelReading()
+        source.cancel()
+        extras.forEach { $0.cancel() }
         audio?.reader.cancelReading()
         writer.cancelWriting()
         throw error
@@ -349,9 +452,16 @@ public func lp_render_wallpaper_edit(
     _ blurredBackground: Bool,
     _ settle: Double,
     _ canvasWidth: UInt32,
-    _ canvasHeight: UInt32
+    _ canvasHeight: UInt32,
+    _ collagePathsJSON: UnsafePointer<CChar>?
 ) -> UnsafeMutablePointer<CChar> {
-    guard let videoPathPtr, let outputPathPtr else { return jsonError("internal", "Null argument") }
+    guard let videoPathPtr, let outputPathPtr, let collagePathsJSON,
+          let collage = try? JSONDecoder().decode([String].self, from: Data(String(cString: collagePathsJSON).utf8)) else {
+        return jsonError("internal", "Invalid argument")
+    }
+    if let missing = collage.first(where: { !FileManager.default.fileExists(atPath: $0) }) {
+        return jsonError("file_missing", missing)
+    }
     let asset = AVURLAsset(url: URL(fileURLWithPath: String(cString: videoPathPtr)))
     do {
         return jsonSuccess(try renderEditedMovie(
@@ -366,7 +476,8 @@ public func lp_render_wallpaper_edit(
                 offsetY: offsetY,
                 blurredBackground: blurredBackground,
                 settle: settle,
-                canvas: CGSize(width: Int(canvasWidth), height: Int(canvasHeight))
+                canvas: CGSize(width: Int(canvasWidth), height: Int(canvasHeight)),
+                collage: collage.map { URL(fileURLWithPath: $0) }
             ),
             outputURL: URL(fileURLWithPath: String(cString: outputPathPtr))
         ))
@@ -383,14 +494,14 @@ private func writeHighResCoverHeic(
     outputURL: URL,
     pvtURL: URL
 ) throws {
+    // A little after the start of the frame, so rounding cannot pick the frame before it.
+    let insideFrame = CMTime(seconds: max(0, timeSec) + 0.002, preferredTimescale: 90_000)
     if let edit {
         let generator = AVAssetImageGenerator(asset: asset)
         generator.appliesPreferredTrackTransform = true
         generator.requestedTimeToleranceBefore = .zero
         generator.requestedTimeToleranceAfter = .zero
-        let targetTime = CMTime(seconds: max(0.0, timeSec), preferredTimescale: 600)
-        var actualTime = CMTime.zero
-        let srcCG = try generator.copyCGImage(at: targetTime, actualTime: &actualTime)
+        let srcCG = try generator.copyCGImage(at: insideFrame, actualTime: nil)
         let composer = FrameComposer(edit: edit)
         let composed = composer.compose(CIImage(cgImage: srcCG))
         let context = CIContext(options: [.cacheIntermediates: false])
@@ -401,18 +512,14 @@ private func writeHighResCoverHeic(
         guard let dest = CGImageDestinationCreateWithURL(outputURL as CFURL, targetType, 1, nil) else {
             throw BridgeFailure(code: "write_failed", detail: "Could not create the HEIC file")
         }
-        let properties: [CFString: Any] = [
-            kCGImageDestinationLossyCompressionQuality: 1.0,
-            kCGImagePropertyMakerAppleDictionary: ["17": assetIdentifier]
-        ]
-        CGImageDestinationAddImage(dest, finalCG, properties as CFDictionary)
+        CGImageDestinationAddImage(dest, finalCG, coverProperties(assetIdentifier: assetIdentifier))
         guard CGImageDestinationFinalize(dest) else {
             throw BridgeFailure(code: "write_failed", detail: "Could not write the HEIC file")
         }
     } else {
         try writeHeicKeyFrame(
             asset: asset,
-            keyframeSec: timeSec,
+            at: insideFrame,
             assetIdentifier: assetIdentifier,
             outputURL: outputURL
         )

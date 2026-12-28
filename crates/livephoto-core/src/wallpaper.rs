@@ -1,13 +1,70 @@
-use crate::models::{CheckStatus, ClipEdit, VideoMetadata, WallpaperCheckItem, WallpaperReadiness};
+use crate::models::{CheckStatus, ClipEdit, MotionAnalysis, VideoMetadata, WallpaperCheckItem, WallpaperReadiness};
 
-/// The largest frame known to move on the Lock Screen: an iPhone 17 Pro Max (iOS 27.2) stores the video of
-/// its own Live Photos at 1440x1920. It refused 1440x2560 with "does not support resolution >= 4K".
-/// Apple's code suggests the real limit is 2208 a side; raise this only after an iPhone has shown it.
-const LOCK_SCREEN_LONG_SIDE: u32 = 1920;
-const LOCK_SCREEN_SHORT_SIDE: u32 = 1440;
+/// The longest side Apple's frame interpolation accepts. A longer one is refused with "does not support
+/// resolution >= 4K". Measured with the iPhone's own code (iPhone 17 Pro Max, iOS 27.3.1, 28 December 2026).
+const LOCK_SCREEN_MAX_SIDE: u32 = 2208;
+/// The greatest height for a picture narrower than 3:4. Taller ones are accepted, but then nearly always fail
+/// Apple's motion check (`settlingEffectFRCGatingFailure`): 38 of 44 test clips. See `3-traps.md`.
+const LOCK_SCREEN_MAX_TALL_HEIGHT: u32 = 1920;
+
+/// The longest side the Lock Screen can move for a picture of this shape.
+pub fn lock_screen_max_side(width: u32, height: u32) -> u32 {
+    if u64::from(width) * 4 < u64::from(height) * 3 {
+        LOCK_SCREEN_MAX_TALL_HEIGHT
+    } else {
+        LOCK_SCREEN_MAX_SIDE
+    }
+}
+
 const LOCK_SCREEN_MIN_FPS: f64 = 24.0;
 const LOCK_SCREEN_MAX_FPS: f64 = 60.0;
 const LOCK_SCREEN_TARGET_FPS: f64 = 30.0;
+
+/// Judges the brightness change between neighbouring frames (0-255, averaged over an 80x45 grid).
+/// Long freezes and hard cuts are what Lock Screen motion handles badly. An empty list means that there
+/// were not two frames to compare.
+pub fn classify_motion(differences: &[f64]) -> MotionAnalysis {
+    const FROZEN: f64 = 0.15;
+    if differences.is_empty() {
+        return MotionAnalysis { status: CheckStatus::Fail, total_frames: 1, frozen_frames: 0, jump_spikes: 0 };
+    }
+    let (mut frozen, mut run, mut longest_run) = (0u32, 0u32, 0u32);
+    for &difference in differences {
+        run = if difference < FROZEN { run + 1 } else { 0 };
+        frozen += u32::from(run > 0);
+        longest_run = longest_run.max(run);
+    }
+    let mut sorted = differences.to_vec();
+    sorted.sort_by(f64::total_cmp);
+    let cut = (sorted[sorted.len() / 2] * 4.5).max(8.0);
+    let jumps = differences.iter().filter(|&&difference| difference > cut).count() as u32;
+    let frozen_share = f64::from(frozen) / differences.len() as f64;
+    let status = if frozen_share > 0.35 || jumps >= 2 || longest_run >= 12 {
+        CheckStatus::Fail
+    } else if frozen_share > 0.12 || jumps >= 1 || longest_run >= 6 {
+        CheckStatus::Warn
+    } else {
+        CheckStatus::Pass
+    };
+    MotionAnalysis {
+        status,
+        total_frames: differences.len() as u32 + 1,
+        frozen_frames: frozen,
+        jump_spikes: jumps,
+    }
+}
+
+/// How a finished movie's average frame rate is judged. An iPhone's own Live Photos average below 24 fps
+/// (22.6 measured on an iPhone 17 Pro Max), so a low rate is a warning, not a refusal.
+pub fn finished_fps_status(fps: f64) -> CheckStatus {
+    if !fps.is_finite() || fps > LOCK_SCREEN_MAX_FPS + 0.5 {
+        CheckStatus::Fail
+    } else if fps < LOCK_SCREEN_MIN_FPS {
+        CheckStatus::Warn
+    } else {
+        CheckStatus::Pass
+    }
+}
 
 /// The frame rate a clip is adjusted to for smooth Lock Screen playback, or `None` when it is
 /// already within the 24–60 fps range (with a small 0.5 fps margin for VFR 60 fps recordings).
@@ -23,7 +80,7 @@ pub fn lock_screen_fps(fps: f64) -> Option<f64> {
 
 /// High-resolution portrait cover canvas matching `ClipEdit::CANVAS` (884:1920), scaled up to
 /// match the source video's resolution (up to 2x = 1768x3840 for 4K clips) so the still cover
-/// keeps 4K sharpness while the paired `.mov` stays at the Lock-Screen-safe 884x1920 size.
+/// keeps 4K sharpness while the paired `.mov` stays at a size the Lock Screen accepts.
 pub fn high_res_cover_canvas(source_width: u32, source_height: u32) -> (u32, u32) {
     let source_long = f64::from(source_width.max(source_height));
     let scale = (source_long / f64::from(ClipEdit::CANVAS.1)).clamp(1.0, 2.0);
@@ -34,12 +91,12 @@ pub fn high_res_cover_canvas(source_width: u32, source_height: u32) -> (u32, u32
 /// The size a video must shrink to before the Lock Screen can play it, or `None` when it already fits.
 /// The whole picture is kept, in the same shape.
 pub fn lock_screen_size(width: u32, height: u32) -> Option<(u32, u32)> {
-    let (long, short) = (width.max(height), width.min(height));
-    if long <= LOCK_SCREEN_LONG_SIDE && short <= LOCK_SCREEN_SHORT_SIDE {
+    let long = width.max(height);
+    let limit = lock_screen_max_side(width, height);
+    if long <= limit {
         return None;
     }
-    let scale = (f64::from(LOCK_SCREEN_LONG_SIDE) / f64::from(long))
-        .min(f64::from(LOCK_SCREEN_SHORT_SIDE) / f64::from(short));
+    let scale = f64::from(limit) / f64::from(long);
     // Video encoders need even sizes.
     let even = |side: u32| ((f64::from(side) * scale / 2.0).round() as u32 * 2).max(2);
     Some((even(width), even(height)))
@@ -158,7 +215,7 @@ pub fn evaluate_wallpaper_readiness(
         status: if is_portrait { CheckStatus::Pass } else { CheckStatus::Warn },
     });
 
-    // 6. Resolution gating (Apple FRC rejects > 1920x1440 on Lock Screen).
+    // 6. Resolution gating (the limit depends on the shape, see `lock_screen_max_side`).
     // Always listed explicitly so the user can see every iOS Lock Screen condition at a glance.
     if lock_screen_size(meta.width, meta.height).is_some() {
         score = score.saturating_sub(50);
@@ -270,11 +327,17 @@ mod tests {
         assert_eq!(lock_screen_size(1080, 1920), None);
         assert_eq!(lock_screen_size(1920, 1080), None);
         assert_eq!(lock_screen_size(1440, 2560), Some((1080, 1920)));
-        assert_eq!(lock_screen_size(3840, 2160), Some((1920, 1080)));
+        assert_eq!(lock_screen_size(3840, 2160), Some((2208, 1242)));
         assert_eq!(lock_screen_size(1206, 2622), Some((884, 1920)));
         assert_eq!(lock_screen_size(1440, 1920), None);
-        assert_eq!(lock_screen_size(3024, 4032), Some((1440, 1920)));
-        assert_eq!(lock_screen_size(2160, 2160), Some((1440, 1440)));
+        assert_eq!(lock_screen_size(3024, 4032), Some((1656, 2208)));
+        assert_eq!(lock_screen_size(2208, 2208), None);
+        assert_eq!(lock_screen_size(2208, 1242), None);
+        assert_eq!(lock_screen_size(1656, 2208), None);
+        // Refused by the motion check on an iPhone, although Apple accepts the size
+        assert_eq!(lock_screen_size(1242, 2208), Some((1080, 1920)));
+        assert_eq!(lock_screen_size(1500, 2208), Some((1304, 1920)));
+        assert_eq!(lock_screen_size(ClipEdit::CANVAS.0, ClipEdit::CANVAS.1), None);
         assert_eq!(high_res_cover_canvas(1080, 1920), (884, 1920));
         assert_eq!(high_res_cover_canvas(3840, 2160), (1768, 3840));
         assert_eq!(high_res_cover_canvas(2160, 3840), (1768, 3840));

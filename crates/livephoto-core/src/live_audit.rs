@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::models::{CheckStatus, MotionAnalysis, VideoMetadata};
-use crate::wallpaper::lock_screen_size;
+use crate::wallpaper::{finished_fps_status, lock_screen_max_side, lock_screen_size};
 
 /// Parsed QuickTime / ISO BMFF atoms extracted directly from a `.mov` file.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -31,6 +31,8 @@ pub struct StillInspection {
 pub struct AppleAuditFlag {
     pub id: String,
     pub flag_name: String,
+    /// The name comes from Apple's own analyzer (read from macOS 27.3). The others are this app's checks.
+    pub is_apple: bool,
     /// `1` when Apple's settling analyzer would reject/flag this condition; `0` otherwise.
     pub value: u8,
     pub status: CheckStatus,
@@ -72,7 +74,7 @@ pub struct LiveAuditInput {
     pub shown_frame_times: Vec<f64>,
     /// Total video packets including hidden negative-PTS pre-roll packets.
     pub all_packet_count: u32,
-    /// Optional FFmpeg pixel motion scan result.
+    /// Measured motion, when the scan worked.
     pub motion: Option<MotionAnalysis>,
 }
 
@@ -441,9 +443,15 @@ pub fn inspect_still_asset_id(bytes: &[u8]) -> StillInspection {
             }
             pos += 2 + seg_len;
         }
-    } else if let Some(exif_pos) = bytes.windows(6).position(|w| w == b"Exif\0\0") {
-        // HEIC/HEIF stores embedded Exif TIFF blob with "Exif\0\0" prefix
-        inspect_tiff_exif(&bytes[exif_pos + 6..], &mut out);
+    } else {
+        // A HEIC names its items first, so "Exif\0\0" can also match the item list. Only the real block
+        // is followed by a TIFF header.
+        for (start, _) in bytes.windows(6).enumerate().filter(|(_, w)| w == b"Exif\0\0") {
+            inspect_tiff_exif(&bytes[start + 6..], &mut out);
+            if out.asset_id.is_some() || out.exif_date.is_some() {
+                break;
+            }
+        }
     }
 
     // Fallback: locate Apple iOS MakerNote directly in case HEIC/EXIF wrapper differs
@@ -479,6 +487,7 @@ pub fn evaluate_official_live_audit(input: LiveAuditInput) -> LivePhotoAuditRepo
     // 1. settlingEffectInvalidTimeRange (exact elst containment vs exact rational frame PTS)
     let mut timing_delta_ns: Option<i64> = None;
     let mut matched_frame_idx: Option<usize> = None;
+    let mut cover_between_frames = false;
     let invalid_time_range = if let (Some(st), Some(end)) = (still_time_sec, still_end_sec) {
         if !input.shown_frame_times.is_empty() {
             // Find the frame closest to `st` and check if `st <= frame_pts < end` (with 1ns float eps)
@@ -498,7 +507,11 @@ pub fn evaluate_official_live_audit(input: LiveAuditInput) -> LivePhotoAuditRepo
             timing_delta_ns = Some(delta);
             // Apple fails if `elst` starts AFTER the frame's exact PTS (the +354ns bug!)
             // or if the frame lies outside `[st, end)`.
-            !(best_pts >= st - 1e-9 && best_pts < end + 1e-9)
+            let missed = !(best_pts >= st - 1e-9 && best_pts < end + 1e-9);
+            // The iPhone camera takes its still between two video frames (36.7 ms off on an iPhone 17 Pro
+            // Max), so a cover that belongs to no frame is not the rounding bug and only warns.
+            cover_between_frames = missed && (st - best_pts).abs() > 0.001;
+            missed && !cover_between_frames
         } else {
             !(st >= 0.0 && end > st && st < meta.duration_sec)
         }
@@ -507,12 +520,21 @@ pub fn evaluate_official_live_audit(input: LiveAuditInput) -> LivePhotoAuditRepo
     };
     if invalid_time_range {
         score = score.saturating_sub(35);
+    } else if cover_between_frames {
+        score = score.saturating_sub(5);
     }
     flags.push(AppleAuditFlag {
         id: "invalid_time_range".into(),
         flag_name: "settlingEffectInvalidTimeRange".into(),
+        is_apple: true,
         value: u8::from(invalid_time_range),
-        status: if invalid_time_range { CheckStatus::Fail } else { CheckStatus::Pass },
+        status: if invalid_time_range {
+            CheckStatus::Fail
+        } else if cover_between_frames {
+            CheckStatus::Warn
+        } else {
+            CheckStatus::Pass
+        },
         measured: match (still_time_sec, timing_delta_ns) {
             (Some(st), Some(dns)) => format!("still={st:.6}s, delta={dns:+} ns, ts={ts}"),
             (Some(st), None) => format!("still={st:.6}s, ts={ts}"),
@@ -521,7 +543,7 @@ pub fn evaluate_official_live_audit(input: LiveAuditInput) -> LivePhotoAuditRepo
         expected: "elst_start <= exact_frame_pts < elst_end (delta <= 0 ns)".into(),
     });
 
-    // 2. settlingEffectLivePhotoKeyFrameTimeOutOfBound
+    // 2. settlingEffectLivePhotoKeyFrameTimeOutOfBoundFailure
     let keyframe_oob = match still_time_sec {
         Some(st) => st < 0.0 || st >= meta.duration_sec + 0.001,
         None => true,
@@ -531,7 +553,8 @@ pub fn evaluate_official_live_audit(input: LiveAuditInput) -> LivePhotoAuditRepo
     }
     flags.push(AppleAuditFlag {
         id: "keyframe_oob".into(),
-        flag_name: "settlingEffectLivePhotoKeyFrameTimeOutOfBound".into(),
+        flag_name: "settlingEffectLivePhotoKeyFrameTimeOutOfBoundFailure".into(),
+        is_apple: true,
         value: u8::from(keyframe_oob),
         status: if keyframe_oob { CheckStatus::Fail } else { CheckStatus::Pass },
         measured: still_time_sec
@@ -540,7 +563,7 @@ pub fn evaluate_official_live_audit(input: LiveAuditInput) -> LivePhotoAuditRepo
         expected: format!("0.000s <= still < {:.3}s", meta.duration_sec),
     });
 
-    // 3. settlingEffectFRCLeadInInsufficient (>= 14 source frames before cover for 13 FRC pairs)
+    // 3. settlingEffectFRCGatingFailure (>= 14 source frames before cover for 13 FRC pairs)
     let pre_cover_frames: Option<u32> = if let Some(idx) = matched_frame_idx {
         Some(idx as u32)
     } else {
@@ -559,7 +582,8 @@ pub fn evaluate_official_live_audit(input: LiveAuditInput) -> LivePhotoAuditRepo
     };
     flags.push(AppleAuditFlag {
         id: "frc_leadin".into(),
-        flag_name: "settlingEffectFRCLeadInInsufficient".into(),
+        flag_name: "settlingEffectFRCGatingFailure".into(),
+        is_apple: true,
         value: leadin_flag,
         status: leadin_status,
         measured: pre_cover_frames
@@ -587,6 +611,7 @@ pub fn evaluate_official_live_audit(input: LiveAuditInput) -> LivePhotoAuditRepo
     flags.push(AppleAuditFlag {
         id: "metadata_integrity".into(),
         flag_name: "settlingEffectMetadataIntegrityFailure".into(),
+        is_apple: true,
         value: u8::from(meta_fail),
         status: if meta_fail { CheckStatus::Fail } else { CheckStatus::Pass },
         measured: format!(
@@ -600,21 +625,22 @@ pub fn evaluate_official_live_audit(input: LiveAuditInput) -> LivePhotoAuditRepo
         expected: "all 3 Lock Screen atoms present + HEIC/JPG MakerApple[17] == MOV UUID".into(),
     });
 
-    // 5. settlingEffectResolutionGatingFailure (<= 1920x1440)
+    // 5. appResolutionLimit (see `lock_screen_max_side`)
     let res_fail = lock_screen_size(meta.width, meta.height).is_some();
     if res_fail {
         score = score.saturating_sub(40);
     }
     flags.push(AppleAuditFlag {
         id: "resolution_gating".into(),
-        flag_name: "settlingEffectResolutionGatingFailure".into(),
+        flag_name: "appResolutionLimit".into(),
+        is_apple: false,
         value: u8::from(res_fail),
         status: if res_fail { CheckStatus::Fail } else { CheckStatus::Pass },
         measured: format!("{}x{}", meta.width, meta.height),
-        expected: "<= 1920x1440 (FRC rejects >= 4K)".into(),
+        expected: format!("longest side <= {} for this shape", lock_screen_max_side(meta.width, meta.height)),
     });
 
-    // 6. settlingEffectDurationGatingFailure (1.5s - 3.0s)
+    // 6. appDurationRange (1.5s - 3.0s)
     let (dur_flag, dur_status) = if (1.5..=3.0).contains(&meta.duration_sec) {
         (0u8, CheckStatus::Pass)
     } else if (1.0..=3.5).contains(&meta.duration_sec) {
@@ -626,28 +652,35 @@ pub fn evaluate_official_live_audit(input: LiveAuditInput) -> LivePhotoAuditRepo
     };
     flags.push(AppleAuditFlag {
         id: "duration_gating".into(),
-        flag_name: "settlingEffectDurationGatingFailure".into(),
+        flag_name: "appDurationRange".into(),
+        is_apple: false,
         value: dur_flag,
         status: dur_status,
         measured: format!("{:.2}s", meta.duration_sec),
         expected: "1.50s - 3.00s".into(),
     });
 
-    // 7. settlingEffectFPSGatingFailure (24-60.5 fps + clean GOP without excessive hidden pre-roll)
+    // 7. appFrameRateRange (24-60.5 fps + clean GOP without excessive hidden pre-roll)
     let hidden_preroll = input
         .all_packet_count
         .saturating_sub(input.shown_frame_times.len() as u32);
-    let fps_out = !(24.0..=60.5).contains(&meta.fps);
     let preroll_bad = !input.shown_frame_times.is_empty() && hidden_preroll > 4;
-    let fps_fail = fps_out || preroll_bad;
-    if fps_fail {
-        score = score.saturating_sub(20);
-    }
+    // Not proven on an iPhone to be refused, so hidden frames only warn.
+    let fps_status = match finished_fps_status(meta.fps) {
+        CheckStatus::Pass if preroll_bad => CheckStatus::Warn,
+        status => status,
+    };
+    score = score.saturating_sub(match fps_status {
+        CheckStatus::Pass => 0,
+        CheckStatus::Warn => 5,
+        CheckStatus::Fail => 20,
+    });
     flags.push(AppleAuditFlag {
         id: "fps_gating".into(),
-        flag_name: "settlingEffectFPSGatingFailure".into(),
-        value: u8::from(fps_fail),
-        status: if fps_fail { CheckStatus::Fail } else { CheckStatus::Pass },
+        flag_name: "appFrameRateRange".into(),
+        is_apple: false,
+        value: u8::from(fps_status == CheckStatus::Fail),
+        status: fps_status,
         measured: format!("{:.1} fps, hiddenPreRoll={hidden_preroll}", meta.fps),
         expected: "24.0 - 60.0 fps, hiddenPreRoll <= 4".into(),
     });
@@ -670,33 +703,42 @@ pub fn evaluate_official_live_audit(input: LiveAuditInput) -> LivePhotoAuditRepo
                 ),
             )
         }
-        _ => (0u8, CheckStatus::Warn, "not measured on this platform".into()),
+        _ => (0u8, CheckStatus::Warn, "not measured".into()),
     };
     flags.push(AppleAuditFlag {
         id: "video_quality_gating".into(),
         flag_name: "settlingEffectVideoQualityGatingFailure".into(),
+        is_apple: true,
         value: motion_flag,
         status: motion_status,
         measured: motion_measured,
         expected: "smooth motion (low frozen ratio, 0-1 scene cuts)".into(),
     });
 
-    // 9. settlingEffectTimestampIntegrity (valid non-1979 mvhd creation_time & EXIF date)
+    // 9. appCreationDate (valid non-1979 mvhd creation_time & EXIF date)
     let mvhd_date_ok = atoms.mvhd_creation_time > 0;
     let exif_date_ok = input
         .still_info
         .as_ref()
         .map(|s| s.has_exif_date)
         .unwrap_or(true);
-    let ts_fail = !(mvhd_date_ok && exif_date_ok);
-    if ts_fail {
-        score = score.saturating_sub(10);
-    }
+    // A photo without a date still moves, so that alone only warns.
+    let date_status = match (mvhd_date_ok, exif_date_ok) {
+        (true, true) => CheckStatus::Pass,
+        (true, false) => CheckStatus::Warn,
+        (false, _) => CheckStatus::Fail,
+    };
+    score = score.saturating_sub(match date_status {
+        CheckStatus::Pass => 0,
+        CheckStatus::Warn => 5,
+        CheckStatus::Fail => 10,
+    });
     flags.push(AppleAuditFlag {
         id: "timestamp_integrity".into(),
-        flag_name: "settlingEffectTimestampIntegrity".into(),
-        value: u8::from(ts_fail),
-        status: if ts_fail { CheckStatus::Fail } else { CheckStatus::Pass },
+        flag_name: "appCreationDate".into(),
+        is_apple: false,
+        value: u8::from(date_status == CheckStatus::Fail),
+        status: date_status,
         measured: format!(
             "mvhdTime={}, exifDate={}",
             atoms.mvhd_creation_time,
@@ -713,12 +755,13 @@ pub fn evaluate_official_live_audit(input: LiveAuditInput) -> LivePhotoAuditRepo
     let mut dump_lines = Vec::with_capacity(flags.len() + 6);
     dump_lines.push("attributes = {".to_string());
     dump_lines.push("    settlingEffectStatus = {".to_string());
-    for f in &flags {
-        dump_lines.push(format!("        {} = {};", f.flag_name, f.value));
-    }
+    dump_lines.extend(flags.iter().filter(|f| f.is_apple).map(|f| format!("        {} = {};", f.flag_name, f.value)));
+    dump_lines.push("    };".to_string());
+    dump_lines.push("    appChecks = {".to_string());
+    dump_lines.extend(flags.iter().filter(|f| !f.is_apple).map(|f| format!("        {} = {};", f.flag_name, f.value)));
     dump_lines.push("    };".to_string());
     dump_lines.push(format!(
-        "    canEnableSettling = {};",
+        "    canEnableSettlingEffect = {};",
         if can_enable_settling { "YES" } else { "NO" }
     ));
     dump_lines.push("};".to_string());
@@ -869,8 +912,65 @@ mod tests {
         });
         assert!(!report.can_enable_settling);
         let flag_val = |name: &str| report.flags.iter().find(|f| f.flag_name == name).unwrap().value;
-        assert_eq!(flag_val("settlingEffectFRCLeadInInsufficient"), 1);
+        assert_eq!(flag_val("settlingEffectFRCGatingFailure"), 1);
         assert_eq!(flag_val("settlingEffectMetadataIntegrityFailure"), 1);
-        assert_eq!(flag_val("settlingEffectTimestampIntegrity"), 1);
+        assert_eq!(flag_val("appCreationDate"), 1);
+    }
+
+    fn audit(fps: f64, still: StillInspection) -> LivePhotoAuditReport {
+        let frames: Vec<f64> = (0..75).map(|i| f64::from(i) / 30.0).collect();
+        evaluate_official_live_audit(LiveAuditInput {
+            mov_path: "out.mov".into(),
+            still_path: Some("out.heic".into()),
+            metadata: VideoMetadata { fps, ..demo_meta() },
+            mov_atoms: ideal_atoms(),
+            still_info: Some(still),
+            shown_frame_times: frames,
+            all_packet_count: 75,
+            motion: None,
+        })
+    }
+
+    #[test]
+    fn an_iphones_own_low_frame_rate_and_a_missing_date_are_not_refusals() {
+        let id = Some("11111111-2222-3333-4444-555555555555".to_string());
+        let report = audit(22.6, StillInspection { asset_id: id, has_exif_date: false, exif_date: None });
+        assert!(report.can_enable_settling, "{}", report.apple_status_dump);
+        for name in ["fps_gating", "timestamp_integrity"] {
+            let flag = report.flags.iter().find(|f| f.id == name).unwrap();
+            assert_eq!((flag.value, flag.status), (0, CheckStatus::Warn), "{name}");
+        }
+    }
+
+    #[test]
+    fn finds_the_date_in_a_heic_that_names_its_exif_item_first() {
+        let mut tiff = b"MM\0\x2A\0\0\0\x08\0\x01".to_vec();
+        tiff.extend([0x01, 0x32, 0, 2, 0, 0, 0, 20, 0, 0, 0, 26, 0, 0, 0, 0]);
+        tiff.extend(b"2026:12:23 13:52:27\0");
+        // The item list ends its "Exif" entry with an empty name, which looks like the marker.
+        let mut heic = b"\0\0\0\x15infe\x02\0\0\0\0\x31\0\0Exif\0\0\0\0\x15infe\x02".to_vec();
+        heic.extend(b"Exif\0\0");
+        heic.extend(tiff);
+        let found = inspect_still_asset_id(&heic);
+        assert_eq!(found.exif_date.as_deref(), Some("2026:12:23 13:52:27"));
+        assert!(found.has_exif_date);
+    }
+
+    #[test]
+    fn a_cover_between_two_frames_as_the_iphone_camera_takes_it_only_warns() {
+        let mut atoms = ideal_atoms();
+        atoms.still_elst_start_ticks = atoms.still_elst_start_ticks.map(|t| t + 11_289_600 / 60);
+        let report = evaluate_official_live_audit(LiveAuditInput {
+            mov_path: "out.mov".into(),
+            still_path: None,
+            metadata: demo_meta(),
+            mov_atoms: atoms,
+            still_info: None,
+            shown_frame_times: (0..75).map(|i| f64::from(i) / 30.0).collect(),
+            all_packet_count: 75,
+            motion: None,
+        });
+        assert_eq!((report.flags[0].value, report.flags[0].status), (0, CheckStatus::Warn));
+        assert!(report.can_enable_settling, "{}", report.apple_status_dump);
     }
 }

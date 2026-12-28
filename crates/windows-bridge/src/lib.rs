@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use livephoto_core::{
-    CheckStatus, ClipEdit, ConversionResult, DeviceVideoItem, EditedClip, ImportOutcome,
+    ClipEdit, ConversionResult, DeviceVideoItem, EditedClip, ImportOutcome,
     MotionAnalysis, PermissionStatus, PulledVideo, VideoMetadata,
 };
 use serde::Deserialize;
@@ -314,72 +314,17 @@ pub fn analyze_clip_motion(
     Ok(classify_motion_frames(&raw, 80 * 45))
 }
 
+/// Compares each 80x45 grayscale frame with the one before it; the shared rules judge the result.
 fn classify_motion_frames(raw_gray: &[u8], frame_bytes: usize) -> MotionAnalysis {
-    if frame_bytes == 0 {
-        return MotionAnalysis {
-            status: CheckStatus::Fail,
-            total_frames: 0,
-            frozen_frames: 0,
-            jump_spikes: 0,
-        };
-    }
-    let total_frames = (raw_gray.len() / frame_bytes) as u32;
-    if total_frames < 2 {
-        return MotionAnalysis {
-            status: CheckStatus::Fail,
-            total_frames,
-            frozen_frames: 0,
-            jump_spikes: 0,
-        };
-    }
-
-    let mut diffs = Vec::with_capacity((total_frames - 1) as usize);
-    let mut frozen_frames = 0u32;
-    let mut cur_frozen_run = 0u32;
-    let mut max_frozen_run = 0u32;
-
-    for i in 1..(total_frames as usize) {
-        let prev = &raw_gray[(i - 1) * frame_bytes..i * frame_bytes];
-        let curr = &raw_gray[i * frame_bytes..(i + 1) * frame_bytes];
-        let sum_abs: u64 = prev
-            .iter()
-            .zip(curr.iter())
-            .map(|(&a, &b)| u64::from(a.abs_diff(b)))
-            .sum();
-        let mad = sum_abs as f64 / frame_bytes as f64;
-        diffs.push(mad);
-        if mad < 0.15 {
-            frozen_frames += 1;
-            cur_frozen_run += 1;
-            if cur_frozen_run > max_frozen_run {
-                max_frozen_run = cur_frozen_run;
-            }
-        } else {
-            cur_frozen_run = 0;
-        }
-    }
-
-    let mut sorted = diffs.clone();
-    sorted.sort_by(f64::total_cmp);
-    let median_mad = sorted[sorted.len() / 2];
-    let spike_threshold = (median_mad * 4.5).max(8.0);
-    let jump_spikes = diffs.iter().filter(|&&d| d > spike_threshold).count() as u32;
-
-    let frozen_ratio = f64::from(frozen_frames) / diffs.len() as f64;
-    let status = if frozen_ratio > 0.35 || jump_spikes >= 2 || max_frozen_run >= 12 {
-        CheckStatus::Fail
-    } else if frozen_ratio > 0.12 || jump_spikes >= 1 || max_frozen_run >= 6 {
-        CheckStatus::Warn
-    } else {
-        CheckStatus::Pass
-    };
-
-    MotionAnalysis {
-        status,
-        total_frames,
-        frozen_frames,
-        jump_spikes,
-    }
+    let frames: Vec<&[u8]> = raw_gray.chunks_exact(frame_bytes.max(1)).collect();
+    let differences: Vec<f64> = frames
+        .windows(2)
+        .map(|pair| {
+            let total: u64 = pair[0].iter().zip(pair[1]).map(|(&a, &b)| u64::from(a.abs_diff(b))).sum();
+            total as f64 / frame_bytes.max(1) as f64
+        })
+        .collect();
+    livephoto_core::classify_motion(&differences)
 }
 
 /// A small JPEG data URL of an image file, no longer than `max_size` pixels on its long side.
@@ -1149,6 +1094,7 @@ fn base64_encode(input: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use livephoto_core::CheckStatus;
     use serde_json::json;
 
     #[test]
@@ -1371,7 +1317,7 @@ mod tests {
             assert!((result.keyframe_offset_sec - clip.keyframe_sec).abs() < 0.002, "{name}");
         }
 
-        // 3-video vertical Lock Screen triptych collage -> must produce 884x1920 and pass Official Apple Audit!
+        // 3-video vertical Lock Screen triptych collage -> must fill the canvas and pass Official Apple Audit!
         let collage_edit = ClipEdit {
             collage_videos: vec![video.clone(), video.clone()],
             settle: 0.35,

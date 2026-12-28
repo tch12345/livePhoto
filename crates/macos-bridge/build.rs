@@ -38,6 +38,7 @@ fn main() {
             &target_triple,
             "swift/LivePhotoBridge.swift",
             "swift/WallpaperEdit.swift",
+            "swift/ClipAnalysis.swift",
             "-o",
             lib_path.to_str().unwrap(),
         ])
