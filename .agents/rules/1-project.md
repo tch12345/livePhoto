@@ -27,6 +27,7 @@ native Mac feel in English and Simplified Chinese.
 | `ios-companion/`                            | Standalone iPhone & iPad native SwiftUI app (25 Clean/MVVM modules under `Sources/`): on-device Video → Lock Screen Live Photo Studio + iPhone ↔ Android/PC transfers + iPadOS Split View |
 | `android-companion/`                        | Standalone Android Phone & Tablet native Kotlin + Jetpack Compose app (Gradle Kotlin DSL): on-device lossless MediaExtractor/MediaMuxer Video → Samsung SEFT/XMP Motion Photo Studio + CameraX/ZXing QR transfers + tablet NavigationRail |
 | `packaging/`                                | `build-dmg.sh`, `build-windows.ps1`, `build-ios-ipa.sh`, `build-android-apk.sh`, `generate-icon.swift`, `Info.plist`, `*.lproj` permission text |
+| `spec/wallpaper-rules.json` | The Lock Screen limits and example clips. Rust, iPhone, Android and `ui/mock.js` are tested against it. Android does not read the frame rate yet |
 | `tests/i18n.test.mjs`, `tests/qr.test.mjs`  | Language, text, error code, and QR SVG tests |
 | `.github/`                                  | CI, DMG build, test clip generator                                                                                              |
 

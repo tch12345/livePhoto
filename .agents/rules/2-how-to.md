@@ -27,7 +27,8 @@ To add a language, follow `docs/i18n.md`.
 Return a new `code` from Swift (`BridgeFailure`, `jsonError`) or Rust (`CommandError`), then add `problem.<code>` to every language.
 
 ## Add a wallpaper check
-1. Add it in `wallpaper.rs` with a test. Warn lowers the score; Fail also blocks "ready".
+1. Add it in `wallpaper.rs` with a test, and an example clip in `spec/wallpaper-rules.json`. All apps are tested against that file
+   (iPhone: `bash ios-companion/Tests/run.sh`). Warn lowers the score; Fail also blocks "ready".
 2. Add `check.<id>.<status>.label` and `.detail` to every language.
 3. Copy the rule into `mockEvaluateWallpaper` in `mock.js`.
 

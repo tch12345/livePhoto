@@ -320,7 +320,7 @@ enum WallpaperReadiness {
             }
         }
 
-        // 5. Portrait vs Landscape
+        // 5. Portrait vs Landscape: only information. The Lock Screen moves both.
         if meta.isPortrait {
             checks.append(WallpaperCheckItem(
                 id: .aspect,
@@ -329,10 +329,9 @@ enum WallpaperReadiness {
                 detail: L10n.tr("check.aspect.pass.detail", meta.width, meta.height)
             ))
         } else {
-            score = max(0, score - 10)
             checks.append(WallpaperCheckItem(
                 id: .aspect,
-                status: .warn,
+                status: .pass,
                 title: L10n.tr("check.aspect.warn.title"),
                 detail: L10n.tr("check.aspect.warn.detail", meta.width, meta.height)
             ))

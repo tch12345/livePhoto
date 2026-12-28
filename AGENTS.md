@@ -52,7 +52,8 @@ When your change makes one of them wrong, update it in the same change.
   swift .github/scripts/make-test-clip.swift /tmp/clip.mov
   LP_BLACKBOX_VIDEO=/tmp/clip.mov cargo test --workspace
   cargo clippy --workspace --all-targets -- -D warnings
-  node --test tests/i18n.test.mjs
+  node --test tests/*.test.mjs
+  bash ios-companion/Tests/run.sh
   ```
 - Every bug fix has a test that failed before the fix, where it can be tested.
 - UI changes were checked in the real Tauri window, not only in a browser.

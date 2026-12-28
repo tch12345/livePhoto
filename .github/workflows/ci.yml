@@ -23,8 +23,10 @@ jobs:
         with:
           persist-credentials: false
       - run: node --check ui/qr.js
+      - run: node --check ui/mock.js
+      - run: node --check ui/quiet.js
       - run: node --check ui/app.js
-      - run: node --test tests/i18n.test.mjs tests/qr.test.mjs
+      - run: node --test tests/*.test.mjs
 
   lint:
     name: Clippy
@@ -55,3 +57,32 @@ jobs:
           cargo test --locked --workspace
           test -s "$RUNNER_TEMP/out/clip.heic"
           test -s "$RUNNER_TEMP/out/clip.mov"
+
+  ios:
+    name: iPhone app build and rules
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: bash ios-companion/Tests/run.sh
+      - run: bash packaging/build-ios-ipa.sh
+
+  android:
+    name: Android unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.11.1
+      - run: gradle --no-daemon testDebugUnitTest
+        working-directory: android-companion

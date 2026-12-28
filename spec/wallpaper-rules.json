@@ -1,0 +1,36 @@
+{
+  "about": "Lock Screen rules every app must follow. Rust, the iPhone app, the Android app and ui/mock.js are tested against this file. Where the limits come from: .agents/rules/3-traps.md",
+  "limits": {
+    "ideal_min_sec": 1.5,
+    "ideal_max_sec": 3.0,
+    "usable_min_sec": 1.0,
+    "usable_max_sec": 3.5,
+    "tall_max_side": 1920,
+    "other_max_side": 2208,
+    "min_fps": 24,
+    "max_fps": 60,
+    "low_fps_becomes": 30,
+    "leadin_pass_frames": 13.5,
+    "leadin_warn_frames": 8
+  },
+  "cases": [
+    {"name": "tall, largest that moves", "width": 1080, "height": 1920, "fps": 30, "duration_sec": 2.5, "keyframe_sec": 1.9, "not_passed": {}, "score": 100, "ready": true, "resized": null, "adjusted_fps": null},
+    {"name": "tall, too large", "width": 1242, "height": 2208, "fps": 30, "duration_sec": 2.5, "keyframe_sec": 1.9, "not_passed": {"size": "fail"}, "score": 50, "ready": false, "resized": [1080, 1920], "adjusted_fps": null},
+    {"name": "3:4, largest that moves", "width": 1656, "height": 2208, "fps": 30, "duration_sec": 2.5, "keyframe_sec": 1.9, "not_passed": {}, "score": 100, "ready": true, "resized": null, "adjusted_fps": null},
+    {"name": "iPhone photo shape, too large", "width": 3024, "height": 4032, "fps": 30, "duration_sec": 2.5, "keyframe_sec": 1.9, "not_passed": {"size": "fail"}, "score": 50, "ready": false, "resized": [1656, 2208], "adjusted_fps": null},
+    {"name": "landscape loses no points", "width": 1920, "height": 1080, "fps": 30, "duration_sec": 2.5, "keyframe_sec": 1.9, "not_passed": {}, "score": 100, "ready": true, "resized": null, "adjusted_fps": null},
+    {"name": "landscape 4K", "width": 3840, "height": 2160, "fps": 30, "duration_sec": 2.5, "keyframe_sec": 1.9, "not_passed": {"size": "fail"}, "score": 50, "ready": false, "resized": [2208, 1242], "adjusted_fps": null},
+    {"name": "film frame rate", "width": 1080, "height": 1920, "fps": 23.976, "duration_sec": 2.5, "keyframe_sec": 1.9, "not_passed": {"fps": "warn"}, "score": 75, "ready": true, "resized": null, "adjusted_fps": 30},
+    {"name": "slightly above 60 fps", "width": 1080, "height": 1920, "fps": 60.5, "duration_sec": 2.5, "keyframe_sec": 1.9, "not_passed": {}, "score": 100, "ready": true, "resized": null, "adjusted_fps": null},
+    {"name": "slow motion", "width": 1080, "height": 1920, "fps": 120, "duration_sec": 2.5, "keyframe_sec": 1.9, "not_passed": {"fps": "warn"}, "score": 90, "ready": true, "resized": null, "adjusted_fps": 60},
+    {"name": "longest ideal length", "width": 1080, "height": 1920, "fps": 30, "duration_sec": 3.0, "keyframe_sec": 1.9, "not_passed": {}, "score": 100, "ready": true, "resized": null, "adjusted_fps": null},
+    {"name": "a little short", "width": 1080, "height": 1920, "fps": 30, "duration_sec": 1.49, "keyframe_sec": 1.0, "not_passed": {"duration": "warn"}, "score": 85, "ready": true, "resized": null, "adjusted_fps": null},
+    {"name": "longest usable length", "width": 1080, "height": 1920, "fps": 30, "duration_sec": 3.5, "keyframe_sec": 1.9, "not_passed": {"duration": "warn"}, "score": 85, "ready": true, "resized": null, "adjusted_fps": null},
+    {"name": "too long", "width": 1080, "height": 1920, "fps": 30, "duration_sec": 3.51, "keyframe_sec": 1.9, "not_passed": {"duration": "fail"}, "score": 60, "ready": false, "resized": null, "adjusted_fps": null},
+    {"name": "too short", "width": 1080, "height": 1920, "fps": 30, "duration_sec": 0.9, "keyframe_sec": 0.6, "not_passed": {"duration": "fail"}, "score": 60, "ready": false, "resized": null, "adjusted_fps": null},
+    {"name": "just enough frames before the main frame", "width": 1080, "height": 1920, "fps": 30, "duration_sec": 2.5, "keyframe_sec": 0.45, "not_passed": {}, "score": 100, "ready": true, "resized": null, "adjusted_fps": null},
+    {"name": "few frames before the main frame", "width": 1080, "height": 1920, "fps": 30, "duration_sec": 2.5, "keyframe_sec": 0.44, "not_passed": {"leadin": "warn"}, "score": 85, "ready": true, "resized": null, "adjusted_fps": null},
+    {"name": "too few frames before the main frame", "width": 1080, "height": 1920, "fps": 30, "duration_sec": 2.5, "keyframe_sec": 0.26, "not_passed": {"leadin": "fail"}, "score": 60, "ready": false, "resized": null, "adjusted_fps": null},
+    {"name": "main frame outside the clip", "width": 1080, "height": 1920, "fps": 30, "duration_sec": 2.5, "keyframe_sec": 2.6, "not_passed": {"keyframe": "fail"}, "score": 65, "ready": false, "resized": null, "adjusted_fps": null}
+  ]
+}
