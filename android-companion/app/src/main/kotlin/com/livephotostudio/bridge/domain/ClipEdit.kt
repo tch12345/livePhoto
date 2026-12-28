@@ -126,22 +126,25 @@ fun limitFraming(
 }
 
 data class ClipEdit(
-    /** false keeps the shape of the video. */
-    val framed: Boolean = false,
     val framing: PanelFraming = PanelFraming(),
     val blurredBackground: Boolean = true,
-    val curve: MotionCurve = MotionCurve.LINEAR,
-    val strength: Double = DEFAULT_STRENGTH,
+    val curve: MotionCurve = MotionCurve.EASE_OUT,
+    /** 0 is the original speed. */
+    val strength: Double = 0.0,
     val layout: CollageLayout = CollageLayout.ROWS,
     /** The added videos, shown after the main one. */
     val collageVideos: List<StudioVideoInfo> = emptyList(),
     /** One entry per panel, the main video first. */
     val panels: List<PanelFraming> = List(MAX_VIDEOS) { PanelFraming() },
 ) {
+    /** A picture that fills the screen in its own place is not a change. */
+    val framed: Boolean get() = framing != PanelFraming()
     val isCollage: Boolean get() = collageVideos.isNotEmpty()
     val changesSpeed: Boolean get() = curve != MotionCurve.LINEAR && strength > 0.001
 
-    /** An edited clip is written once in the shape of the Lock Screen. Any other clip is copied as it is. */
+    /** The picture is placed on the Lock Screen canvas. A curve alone keeps the shape of the video. */
+    val usesCanvas: Boolean get() = framed || isCollage
+
     val isEdited: Boolean get() = framed || isCollage || changesSpeed
 
     fun panelRects(): List<PixelRect> = if (isCollage) {
@@ -171,9 +174,9 @@ data class ClipEdit(
     companion object {
         const val MAX_ZOOM = 3.0
         const val MAX_VIDEOS = 3
-        const val MIN_STRENGTH = 0.05
         const val MAX_STRENGTH = 0.8
-        const val DEFAULT_STRENGTH = 0.5
+        /** The strength a newly chosen curve starts with. */
+        const val NEW_STRENGTH = 0.5
     }
 }
 
@@ -183,31 +186,50 @@ fun fitZoom(video: StudioVideoInfo): Double {
     return min(shape, 1 / shape)
 }
 
-/** The times of the written frames, and which one is the cover. */
-class OutputFrames(val times: List<Double>, val coverIndex: Int, val blended: Boolean) {
+/**
+ * The times of the written frames, and which one is the cover. [sources] are the times at which the frames of the video
+ * are shown, without the repeated ones.
+ */
+class OutputFrames(val times: List<Double>, val coverIndex: Int, val blended: Boolean, val sources: List<Double>) {
     val cover: Double get() = times[coverIndex]
 }
 
 /**
  * @param frames times of the source frames, from 0, in order
  * @param wantedCover the chosen moment; the frame on screen at that moment becomes the cover
+ * @param knownFps the frame rate of the video, 0 when it is not known
+ * @param repeated times of the frames that only repeat the one before. They are left out, and the others are spaced evenly
  */
-fun planOutputFrames(frames: List<Double>, duration: Double, wantedCover: Double, changesSpeed: Boolean): OutputFrames {
-    val cover = frames.lastOrNull { it <= wantedCover + 0.001 } ?: frames.first()
-    val sourceFps = frames.size / duration
-    // The Lock Screen needs 24 to 60 fps.
+fun planOutputFrames(
+    frames: List<Double>,
+    duration: Double,
+    wantedCover: Double,
+    changesSpeed: Boolean,
+    knownFps: Double = 0.0,
+    repeated: List<Double> = emptyList(),
+): OutputFrames {
+    val kept = frames.filter { frame -> repeated.none { abs(it - frame) < 0.001 } }
+    val cover = kept.lastOrNull { it <= wantedCover + 0.001 } ?: kept.first()
+    val isRepaired = kept.size < frames.size
+    val shown = if (isRepaired) evenlySpaced(kept, cover, duration) else frames
+    val sourceFps = kept.size / duration
     val rate = when {
-        changesSpeed -> 60.0
-        sourceFps < 23.5 -> 30.0
-        sourceFps > 60.9 -> 60.0
-        else -> null
-    } ?: return OutputFrames(frames, frames.indexOf(cover), blended = false)
+        changesSpeed -> LockScreen.MAX_FPS
+        // A counted rate is not exact, so it gets some room.
+        isRepaired || knownFps <= 0.0 -> when {
+            sourceFps < LockScreen.MIN_FPS - 0.5 -> LockScreen.TARGET_FPS
+            sourceFps > LockScreen.MAX_FPS + 0.9 -> LockScreen.MAX_FPS
+            else -> null
+        }
+        else -> LockScreen.adjustedFps(knownFps)
+    } ?: return OutputFrames(shown, shown.indexOf(cover), blended = false, sources = shown)
 
     val before = (cover * rate).roundToInt()
     val after = max(1, floor((duration - cover) * rate + 1e-6).toInt())
     val times = (0 until before).map { cover * it / before } +
         (0 until after).map { cover + (duration - cover) * it / after }
-    return OutputFrames(times, before, blended = changesSpeed || rate > sourceFps + 0.5)
+    // Filling up a slow video by repeating frames would stutter, so frames in between are mixed.
+    return OutputFrames(times, before, blended = changesSpeed || rate > sourceFps + 0.5, sources = shown)
 }
 
 /**
@@ -243,6 +265,35 @@ fun isCutOff(length: Long, read: (Long, Int) -> ByteArray?): Boolean {
     return at > length
 }
 
-/** The video that ends up in the photo: as it is, or in the shape of the Lock Screen after a change. */
-fun writtenVideo(video: StudioVideoInfo, edit: ClipEdit): StudioVideoInfo =
-    if (edit.isEdited) video.copy(width = StudioCanvas.WIDTH, height = StudioCanvas.HEIGHT, rotationDegrees = 0) else video
+/** The video that ends up in the photo. [keepOriginal] copies it as it is. */
+fun writtenVideo(video: StudioVideoInfo, edit: ClipEdit, keepOriginal: Boolean): StudioVideoInfo {
+    if (keepOriginal) return video
+    val (width, height) = video.displayWidth to video.displayHeight
+    val size = when {
+        edit.usesCanvas -> PixelSize(StudioCanvas.WIDTH, StudioCanvas.HEIGHT)
+        else -> LockScreen.smallerSize(width, height)
+            ?: (if (edit.changesSpeed) LockScreen.enlargedSize(width, height) else null)
+            ?: PixelSize(width, height)
+    }
+    return video.copy(
+        width = size.width,
+        height = size.height,
+        rotationDegrees = 0,
+        fps = when {
+            video.fps <= 0.0 -> 0.0
+            edit.changesSpeed -> LockScreen.MAX_FPS
+            else -> LockScreen.adjustedFps(video.fps) ?: video.fps
+        },
+    )
+}
+
+/** Whether a clip has to be encoded. Any other clip is copied as it is. */
+fun needsEncoding(video: StudioVideoInfo, edit: ClipEdit, keepOriginal: Boolean, hasRepeats: Boolean): Boolean =
+    !keepOriginal && (
+        edit.isEdited || hasRepeats || LockScreen.adjustedFps(video.fps) != null ||
+            LockScreen.smallerSize(video.displayWidth, video.displayHeight) != null
+        )
+
+/** Too small for the Lock Screen unless the motion is smoothed. */
+fun isSmallVideo(video: StudioVideoInfo, edit: ClipEdit): Boolean =
+    !edit.usesCanvas && LockScreen.enlargedSize(video.displayWidth, video.displayHeight) != null

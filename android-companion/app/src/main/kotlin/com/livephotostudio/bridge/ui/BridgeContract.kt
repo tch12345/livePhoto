@@ -3,24 +3,27 @@ package com.livephotostudio.bridge.ui
 import android.graphics.Bitmap
 import com.livephotostudio.bridge.domain.BridgeTab
 import com.livephotostudio.bridge.domain.ClipEdit
+import com.livephotostudio.bridge.domain.FrameMotion
 import com.livephotostudio.bridge.domain.HostSessionInfo
 import com.livephotostudio.bridge.domain.PickedMedia
 import com.livephotostudio.bridge.domain.RecentHistoryItem
-import com.livephotostudio.bridge.domain.SavedMedia
 import com.livephotostudio.bridge.domain.ScanPurpose
+import com.livephotostudio.bridge.domain.ClipTrim
 import com.livephotostudio.bridge.domain.StudioCreatedResult
+import com.livephotostudio.bridge.domain.StudioPreviewMode
+import com.livephotostudio.bridge.domain.StudioReadinessReport
+import com.livephotostudio.bridge.domain.StudioTool
 import com.livephotostudio.bridge.domain.StudioTrimPlan
 import com.livephotostudio.bridge.domain.StudioVideoInfo
-import com.livephotostudio.bridge.domain.TransferSubTab
+import com.livephotostudio.bridge.domain.evaluateStudioReadiness
+import com.livephotostudio.bridge.domain.TransferPeer
+import com.livephotostudio.bridge.domain.isSmallVideo
+import com.livephotostudio.bridge.domain.needsEncoding
+import com.livephotostudio.bridge.domain.writtenVideo
 import com.livephotostudio.bridge.media.PreviewClip
 
-/**
- * Typed UI status/error banner model (rendered via localized Android string resources).
- */
-sealed class BridgeBanner {
-    data class Success(val message: String) : BridgeBanner()
-    data class Error(val message: String) : BridgeBanner()
-}
+/** How the last transfer ended. [savedUri] is the photo that arrived. */
+data class TransferNotice(val message: String, val isError: Boolean, val savedUri: String? = null)
 
 /** Frames for one playback of the preview, the main video first. A new [id] starts it from the beginning. */
 data class StudioPlayback(val id: Int, val clips: List<PreviewClip>)
@@ -30,7 +33,7 @@ data class StudioPlayback(val id: Int, val clips: List<PreviewClip>)
  */
 data class BridgeUiState(
     val selectedTab: BridgeTab = BridgeTab.STUDIO,
-    val transferSubTab: TransferSubTab = TransferSubTab.SCAN,
+    val transferPeer: TransferPeer = TransferPeer.IPHONE,
     // Studio state
     val studioVideo: StudioVideoInfo? = null,
     val studioPlan: StudioTrimPlan? = null,
@@ -45,28 +48,61 @@ data class BridgeUiState(
     val studioPlayback: StudioPlayback? = null,
     val isLoadingPlayback: Boolean = false,
     val studioLoop: Boolean = false,
+    val studioPreviewMode: StudioPreviewMode = StudioPreviewMode.LOCK_SCREEN,
+    val studioTool: StudioTool = StudioTool.TIMELINE,
+    /** Copies the video as it is and leaves the adjustments out. */
+    val studioKeepOriginal: Boolean = false,
+    /** How evenly the chosen clip moves, or null when it was not measured. */
+    val studioMotion: FrameMotion? = null,
+    val isProbing: Boolean = false,
+    val isCreating: Boolean = false,
+    val creationStatus: String = "",
+    val creationProgress: Float = 0f,
+    val studioError: String? = null,
     // Transfer state (Scan + Host QR)
     val activeScanPurpose: ScanPurpose? = null,
     val selectedMedia: PickedMedia? = null,
     val manualUrl: String = "",
-    val lastSavedMedia: SavedMedia? = null,
     val hostSession: HostSessionInfo? = null,
     val hostQrBitmap: Bitmap? = null,
+    /** The shared photo, or the last one that arrived. */
+    val hostPreview: Bitmap? = null,
+    val isTransferring: Boolean = false,
+    val transferStatus: String? = null,
+    val transferProgress: Float? = null,
+    val transferNotice: TransferNotice? = null,
     // Recent history state
     val recentItems: List<RecentHistoryItem> = emptyList(),
-    // Shared busy / banner state
-    val isBusy: Boolean = false,
-    val busyLabel: String? = null,
-    val progress: Float? = null,
-    val banner: BridgeBanner? = null,
-)
+) {
+    /** The adjustments that are really used. */
+    val activeEdit: ClipEdit get() = if (studioKeepOriginal) ClipEdit() else studioEdit
+
+    /** Whether the photo gets a newly written video, or an exact copy. */
+    val willEncode: Boolean
+        get() {
+            val hasRepeats = !activeEdit.isCollage && studioMotion?.repeated?.isNotEmpty() == true
+            return studioVideo?.let { needsEncoding(it, activeEdit, studioKeepOriginal, hasRepeats) } ?: false
+        }
+
+    /** A small video moves on the Lock Screen only when its motion is smoothed. */
+    val isTooSmall: Boolean
+        get() = studioVideo?.let { !activeEdit.changesSpeed && isSmallVideo(it, activeEdit) } ?: false
+
+    val studioReadiness: StudioReadinessReport?
+        get() {
+            val video = studioVideo ?: return null
+            val plan = studioPlan ?: return null
+            val report = evaluateStudioReadiness(writtenVideo(video, activeEdit, studioKeepOriginal), plan)
+            return studioMotion?.let { report.adding(it, repaired = !studioKeepOriginal && !activeEdit.isCollage) } ?: report
+        }
+}
 
 /**
  * Unidirectional UI events dispatched from Composables and Activity to [BridgeViewModel].
  */
 sealed class BridgeUiEvent {
     data class SelectTab(val tab: BridgeTab) : BridgeUiEvent()
-    data class SelectTransferSubTab(val subTab: TransferSubTab) : BridgeUiEvent()
+    data class SelectTransferPeer(val peer: TransferPeer) : BridgeUiEvent()
 
     // Share Sheet intake
     data class IncomingSharedMedia(
@@ -76,8 +112,12 @@ sealed class BridgeUiEvent {
 
     // Standalone Studio events
     data class StudioVideoPicked(val uriString: String) : BridgeUiEvent()
-    data class StudioStartChanged(val startMs: Long) : BridgeUiEvent()
-    data class StudioDurationChanged(val clipDurationMs: Long) : BridgeUiEvent()
+    data class StudioRangeChanged(val span: ClipTrim.Span, val part: ClipTrim.Part) : BridgeUiEvent()
+    /** While a finger is down the preview follows it; afterwards it shows the main frame again. */
+    data class StudioScrubbing(val isHeld: Boolean) : BridgeUiEvent()
+    data class StudioPreviewModeSelected(val mode: StudioPreviewMode) : BridgeUiEvent()
+    data class StudioToolSelected(val tool: StudioTool) : BridgeUiEvent()
+    data class StudioKeepOriginalChanged(val keep: Boolean) : BridgeUiEvent()
     data class StudioKeyframeChanged(val keyframeMs: Long) : BridgeUiEvent()
     data class StudioDurationAndKeyframeChanged(
         val clipDurationMs: Long,
@@ -88,13 +128,14 @@ sealed class BridgeUiEvent {
     /** A finger moved the picture by a share of its panel, and two fingers changed its size. */
     data class StudioPictureMoved(val x: Double, val y: Double, val zoom: Double) : BridgeUiEvent()
     data class StudioPanelSelected(val panel: Int) : BridgeUiEvent()
-    /** [panel] is the video to replace, or null to add one. */
-    data class StudioCollageVideoPicked(val uriString: String, val panel: Int?) : BridgeUiEvent()
+    data class StudioCollageVideoPicked(val uriString: String) : BridgeUiEvent()
     data class StudioCollageVideoRemoved(val panel: Int) : BridgeUiEvent()
+    /** Shows the chosen motion once more. */
+    data object StudioReplay : BridgeUiEvent()
     data object StudioPlayClicked : BridgeUiEvent()
     data class StudioPlaybackEnded(val id: Int) : BridgeUiEvent()
     data object StudioLoopClicked : BridgeUiEvent()
-    data object StudioApplyRecommended : BridgeUiEvent()
+    data object StudioFixClicked : BridgeUiEvent()
     data object StudioCreateMotionPhoto : BridgeUiEvent()
     data object StudioClearVideo : BridgeUiEvent()
 
@@ -102,7 +143,9 @@ sealed class BridgeUiEvent {
     data class OpenScanner(val purpose: ScanPurpose) : BridgeUiEvent()
     data object CloseScanner : BridgeUiEvent()
     data class QrScanned(val rawContent: String) : BridgeUiEvent()
-    data class MediaPickedForSend(val uriString: String, val fromShareSheet: Boolean = false) : BridgeUiEvent()
+    /** [toLink] sends to the pasted link instead of opening the scanner. */
+    data class MediaPickedForSend(val uriString: String, val toLink: Boolean) : BridgeUiEvent()
+    data object ForgetSelectedMedia : BridgeUiEvent()
     data class MediaPickedForHost(val uriString: String) : BridgeUiEvent()
     data class ManualUrlChanged(val value: String) : BridgeUiEvent()
     data object ManualReceiveClicked : BridgeUiEvent()
@@ -123,5 +166,5 @@ sealed class BridgeUiEvent {
     ) : BridgeUiEvent()
 
     data class DeleteRecentItem(val id: String) : BridgeUiEvent()
-    data object DismissBanner : BridgeUiEvent()
+    data object ClearRecent : BridgeUiEvent()
 }

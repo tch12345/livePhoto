@@ -14,14 +14,20 @@ import com.livephotostudio.bridge.codec.MotionPhotoCodec
 import com.livephotostudio.bridge.data.RecentHistoryStore
 import com.livephotostudio.bridge.domain.ClipEdit
 import com.livephotostudio.bridge.domain.MediaRepository
+import com.livephotostudio.bridge.domain.MotionPassVerdict
+import com.livephotostudio.bridge.domain.PixelSize
 import com.livephotostudio.bridge.domain.RecentHistoryItem
 import com.livephotostudio.bridge.domain.RecentItemSource
 import com.livephotostudio.bridge.domain.StudioCreatedResult
 import com.livephotostudio.bridge.domain.StudioTrimPlan
 import com.livephotostudio.bridge.domain.StudioVideoInfo
 import com.livephotostudio.bridge.domain.TransferProtocol
+import com.livephotostudio.bridge.domain.averageRate
 import com.livephotostudio.bridge.domain.evaluateStudioReadiness
+import com.livephotostudio.bridge.domain.isSmallVideo
+import com.livephotostudio.bridge.domain.needsEncoding
 import com.livephotostudio.bridge.domain.writtenVideo
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -30,6 +36,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.nio.ByteBuffer
+import java.util.Locale
 import java.util.UUID
 import kotlin.math.roundToLong
 
@@ -44,6 +51,7 @@ object VideoMotionPhotoCreator {
     private const val MIN_MUX_BUFFER_BYTES = 1024 * 1024
     private const val MAX_MUX_BUFFER_BYTES = 8 * 1024 * 1024
     private const val COVER_JPEG_QUALITY = 95
+    private const val RATE_FRAMES = 300
 
     /**
      * Reads video duration, dimensions, rotation, display name, and file size via
@@ -113,11 +121,51 @@ object VideoMotionPhotoCreator {
                     height = height,
                     rotationDegrees = normalizedRotation,
                     fileSizeBytes = fileSizeBytes.coerceAtLeast(0L),
-                )
+                ).withStreamFacts(context, uri, retriever)
             } finally {
                 runCatching { retriever.release() }
             }
         }
+
+    /** Adds the frame rate, codec, HDR and sound. A file that does not say them can still be used. */
+    private fun StudioVideoInfo.withStreamFacts(
+        context: Context,
+        uri: Uri,
+        retriever: MediaMetadataRetriever,
+    ): StudioVideoInfo {
+        var rate = 0.0
+        val format = runCatching {
+            openTrack(context, uri, "video/")?.let { (extractor, format) ->
+                try {
+                    rate = averageRate(extractor)
+                } finally {
+                    extractor.release()
+                }
+                format
+            }
+        }.getOrNull()
+        val transfer = format?.takeIf { it.containsKey(MediaFormat.KEY_COLOR_TRANSFER) }?.getInteger(MediaFormat.KEY_COLOR_TRANSFER)
+        return copy(
+            fps = rate,
+            codec = when (val mime = format?.getString(MediaFormat.KEY_MIME)) {
+                null -> ""
+                MediaFormat.MIMETYPE_VIDEO_AVC -> "H264"
+                else -> mime.substringAfter('/').substringAfterLast('.').uppercase(Locale.US)
+            },
+            isHdr = transfer == MediaFormat.COLOR_TRANSFER_ST2084 || transfer == MediaFormat.COLOR_TRANSFER_HLG,
+            hasAudio = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO) == "yes",
+        )
+    }
+
+    /** Counted from the frames themselves: many files say nothing about it, or only a rounded number. */
+    private fun averageRate(extractor: MediaExtractor): Double {
+        val times = ArrayList<Long>()
+        while (extractor.sampleTime >= 0 && times.size < RATE_FRAMES) {
+            times += extractor.sampleTime
+            if (!extractor.advance()) return averageRate(times, isWhole = true)
+        }
+        return averageRate(times, isWhole = times.size < RATE_FRAMES)
+    }
 
     /**
      * Extracts a preview Bitmap at [timeUs] scaled within [maxDimension] px for responsive UI scrubbing.
@@ -201,7 +249,8 @@ object VideoMotionPhotoCreator {
      * Losslessly trims the selected video window into a clean ISO MP4, extracts a full-resolution
      * JPEG cover frame, packages both via [MotionPhotoCodec.build] (Samsung SEFT + Google XMP),
      * re-verifies the output bytes, saves to Android Gallery, and records a local copy in history.
-     * Only a clip with changes ([ClipEdit.isEdited]) is encoded, once, by [EditRenderer].
+     * A clip with changes, or one the iPhone Lock Screen could not move well ([needsEncoding]), is encoded once by
+     * [EditRenderer]. [keepOriginal] always copies.
      */
     suspend fun createMotionPhoto(
         context: Context,
@@ -211,6 +260,8 @@ object VideoMotionPhotoCreator {
         mediaRepository: MediaRepository,
         historyStore: RecentHistoryStore,
         edit: ClipEdit = ClipEdit(),
+        keepOriginal: Boolean = false,
+        onStart: (Boolean) -> Unit = {},
         onStepProgress: (Float) -> Unit = {},
     ): StudioCreatedResult = withContext(Dispatchers.IO) {
         val stagingDir = File(context.cacheDir, "studio-staging").apply { mkdirs() }
@@ -218,12 +269,31 @@ object VideoMotionPhotoCreator {
         val tempMotion = File.createTempFile("studio-motion-", ".jpg", stagingDir)
 
         try {
-            val rendered = if (edit.isEdited) {
+            // Repeated frames make the motion stutter, so an encoded clip leaves them out. A clip that cannot be measured is
+            // converted as it is, and the videos of a collage share one set of frame times.
+            val repeated = if (keepOriginal || edit.isCollage) {
+                emptyList()
+            } else {
+                try {
+                    MotionMeter.measure(context, uri, plan.startMs * 1000L, plan.endMs * 1000L) { ensureActive() }.repeatedTimes
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    emptyList()
+                }
+            }
+            val written = writtenVideo(videoInfo, edit, keepOriginal)
+            val isEncoded = needsEncoding(videoInfo, edit, keepOriginal, repeated.isNotEmpty())
+            onStart(isEncoded)
+            val rendered = if (isEncoded) {
                 EditRenderer.render(
                     context = context,
                     video = videoInfo,
                     plan = plan,
                     edit = edit,
+                    // An encoder needs even sides.
+                    size = PixelSize(written.displayWidth / 2 * 2, written.displayHeight / 2 * 2),
+                    repeated = repeated,
                     output = tempMp4,
                     checkpoint = { ensureActive() },
                     onProgress = { onStepProgress(0.05f + 0.55f * it) },
@@ -292,8 +362,9 @@ object VideoMotionPhotoCreator {
                 bytes = motionPhotoBytes,
             )
 
-            val written = writtenVideo(videoInfo, edit)
             val readiness = evaluateStudioReadiness(written, plan)
+            // A small picture only moves on the Lock Screen when the motion is smoothed.
+            val verdict = if (!edit.changesSpeed && isSmallVideo(videoInfo, edit)) MotionPassVerdict.FAIL else readiness.verdict
             val historyItem = RecentHistoryItem(
                 id = historyId,
                 createdAtEpochMs = System.currentTimeMillis(),
@@ -307,7 +378,7 @@ object VideoMotionPhotoCreator {
                 source = RecentItemSource.STUDIO_CREATED,
                 hasSamsungSeft = true,
                 readinessScore = readiness.score,
-                passVerdict = readiness.verdict,
+                passVerdict = verdict,
             )
             historyStore.addItem(historyItem)
             onStepProgress(1.0f)
@@ -325,7 +396,8 @@ object VideoMotionPhotoCreator {
                 height = written.displayHeight,
                 keyframeOffsetMs = exactKeyframeOffsetUs / 1000L,
                 readinessScore = readiness.score,
-                passVerdict = readiness.verdict,
+                passVerdict = verdict,
+                encoded = isEncoded,
             )
         } finally {
             tempMp4.delete()

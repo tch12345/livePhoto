@@ -7,8 +7,7 @@ import org.junit.Test
 
 /**
  * Compares the "ready for iPhone" answer with `spec/wallpaper-rules.json`, which all apps share.
- * This app does not read the frame rate and measures the lead-in in time (0.45 s is 13.5 frames at 30 fps),
- * so clips outside 24-60 fps are left out here.
+ * The score differs on purpose: a too large video still moves in the Android Gallery.
  */
 class WallpaperRulesTest {
 
@@ -26,8 +25,8 @@ class WallpaperRulesTest {
         assertEquals(number(spec, "ideal_max_sec") * 1000, StudioTrimDefaults.MAX_CLIP_MS.toDouble(), 0.0)
 
         // Every example clip is on a line of its own.
-        val cases = spec.lines().filter { "\"name\"" in it && "\"adjusted_fps\": null" in it }
-        assertTrue("only ${cases.size} clips found", cases.size >= 16)
+        val cases = spec.lines().filter { "\"name\"" in it }
+        assertTrue("only ${cases.size} clips found", cases.size >= 18)
         var compared = 0
         for (case in cases) {
             val clipMs = Math.round(number(case, "duration_sec") * 1000)
@@ -42,11 +41,19 @@ class WallpaperRulesTest {
                 height = number(case, "height").toInt(),
                 rotationDegrees = 0,
                 fileSizeBytes = 1L,
+                fps = number(case, "fps"),
             )
             val report = evaluateStudioReadiness(video, clampTrimWindow(10_000L, 0L, clipMs, keyframeMs))
             assertEquals(case, "\"not_passed\": {}" in case, report.iphoneLockScreenPass)
             compared += 1
+
+            // What an encoded clip becomes.
+            val written = writtenVideo(video, ClipEdit(), keepOriginal = false)
+            val size = Regex("\"resized\": \\[([0-9]+), ([0-9]+)]").find(case)?.groupValues?.drop(1)?.map { it.toInt() }
+            assertEquals(case, size ?: listOf(video.width, video.height), listOf(written.width, written.height))
+            val rate = if ("\"adjusted_fps\": null" in case) video.fps else number(case, "adjusted_fps")
+            assertEquals(case, rate, written.fps, 0.0)
         }
-        assertTrue("only $compared clips compared", compared >= 12)
+        assertTrue("only $compared clips compared", compared >= 14)
     }
 }

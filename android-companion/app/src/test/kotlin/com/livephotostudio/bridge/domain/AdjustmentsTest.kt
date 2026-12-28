@@ -81,8 +81,8 @@ class AdjustmentsTest {
     fun onlyARealChangeCountsAsEdited() {
         assertFalse(ClipEdit().isEdited)
         assertFalse(ClipEdit(curve = MotionCurve.EASE_IN, strength = 0.0).isEdited)
-        assertTrue(ClipEdit(curve = MotionCurve.EASE_IN).isEdited)
-        assertTrue(ClipEdit(framed = true).isEdited)
+        assertTrue(ClipEdit(curve = MotionCurve.EASE_IN, strength = 0.5).isEdited)
+        assertTrue(ClipEdit(framing = PanelFraming(zoom = 0.8)).isEdited)
     }
 
     @Test

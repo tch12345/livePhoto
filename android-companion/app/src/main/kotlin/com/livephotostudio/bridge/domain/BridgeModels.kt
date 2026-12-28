@@ -11,9 +11,22 @@ enum class BridgeTab {
     RECENT,
 }
 
-enum class TransferSubTab {
-    SCAN,
-    HOST,
+/** The device on the other side of a transfer. */
+enum class TransferPeer {
+    IPHONE,
+    COMPUTER,
+}
+
+/** The picture on the stage: the unchanged video, or the phone with every change. */
+enum class StudioPreviewMode {
+    ORIGINAL,
+    LOCK_SCREEN,
+}
+
+enum class StudioTool {
+    TIMELINE,
+    FRAMING,
+    MOTION,
 }
 
 enum class ScanPurpose {
@@ -39,7 +52,6 @@ data class PickedMedia(
     val mimeType: String,
     val motionPhotoInfo: MotionPhotoInfo?,
     val isVideo: Boolean,
-    val fromShareSheet: Boolean = false,
 ) {
     val isVerifiedMotionPhoto: Boolean get() = motionPhotoInfo != null
 }
@@ -61,6 +73,8 @@ data class HostSessionInfo(
     val sharedFilename: String? = null,
     val transferCount: Int = 0,
     val lastEventFilename: String? = null,
+    /** The latest upload could not be saved. */
+    val lastUploadFailed: Boolean = false,
 ) {
     val activeEndpoint: LanEndpoint
         get() = endpoints[selectedEndpointIndex.coerceIn(0, (endpoints.size - 1).coerceAtLeast(0))]

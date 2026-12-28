@@ -20,7 +20,7 @@ import java.io.IOException
 import java.nio.ByteBuffer
 import kotlin.math.abs
 
-private const val STALL_MS = 10_000L
+internal const val STALL_MS = 10_000L
 
 internal fun MediaFormat.number(key: String): Int? = if (containsKey(key)) runCatching { getInteger(key) }.getOrNull() else null
 
@@ -88,6 +88,45 @@ private fun fileIsCutOff(context: Context, uri: Uri): Boolean = runCatching {
     }
 }.getOrNull() ?: false
 
+/** Starts a decoder of this phone that accepts the format. [configured] is called before it starts. */
+internal fun startDecoder(format: MediaFormat, surface: Surface?, configured: (MediaCodec) -> Unit = {}): MediaCodec {
+    val mime = format.getString(MediaFormat.KEY_MIME)!!
+    val all = MediaCodecList(MediaCodecList.REGULAR_CODECS)
+    val names = listOfNotNull(all.findDecoderForFormat(format)) + all.codecInfos
+        .filter { !it.isEncoder && it.supportedTypes.any { type -> type.equals(mime, ignoreCase = true) } }
+        .map { it.name }
+    var problem: Exception? = null
+    for (name in names.distinct()) {
+        var codec: MediaCodec? = null
+        try {
+            codec = MediaCodec.createByCodecName(name)
+            codec.configure(format, surface, null, 0)
+            configured(codec)
+            codec.start()
+            return codec
+        } catch (e: Exception) {
+            problem = e
+            codec?.release()
+        }
+    }
+    throw IOException("This phone cannot decode $mime", problem)
+}
+
+/** Gives a decoder the next piece of the file, if it has room. Returns whether it did. */
+internal fun MediaExtractor.feed(codec: MediaCodec, onEnd: () -> Unit): Boolean {
+    val index = codec.dequeueInputBuffer(0)
+    if (index < 0) return false
+    val size = readSampleData(codec.getInputBuffer(index)!!, 0)
+    if (size < 0) {
+        codec.queueInputBuffer(index, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+        onEnd()
+    } else {
+        codec.queueInputBuffer(index, 0, size, sampleTime, 0)
+        advance()
+    }
+    return true
+}
+
 /**
  * Decodes one part of a video in order and hands out its frames as upright pictures. Moments must not go back,
  * except through [restart]. Everything here belongs to the thread of the current [GlContext].
@@ -102,11 +141,11 @@ internal class VideoFrames(
     rotationDegrees: Int,
     mipmaps: Boolean,
     callbacks: Handler,
+    /** The frames to use. Others in this part of the video are left out. */
+    private val storedTimes: List<Long> = frameTimesUs(context, uri, startUs, endUs),
+    /** When each of them is shown, in seconds from the start. */
+    val times: List<Double> = storedTimes.map { maxOf(0L, it - startUs) / 1e6 },
 ) : Closeable {
-    private val storedTimes = frameTimesUs(context, uri, startUs, endUs)
-
-    /** When each frame is shown, in seconds from the start. */
-    val times: List<Double> = storedTimes.map { maxOf(0L, it - startUs) / 1e6 }
 
     private val opened = openTrack(context, uri, "video/") ?: throw IOException("No video track found")
     private val extractor = opened.first
@@ -138,44 +177,24 @@ internal class VideoFrames(
             }
         }, callbacks)
         try {
-            decoder = startDecoder(opened.second)
+            val format = opened.second
+            val source = format.number(MediaFormat.KEY_COLOR_TRANSFER)
+            val isHdr = source == MediaFormat.COLOR_TRANSFER_HLG || source == MediaFormat.COLOR_TRANSFER_ST2084
+            format.setInteger(MediaFormat.KEY_ROTATION, 0) // the shader turns the picture
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                format.setInteger(MediaFormat.KEY_ALLOW_FRAME_DROP, 0)
+                if (isHdr) format.setInteger(MediaFormat.KEY_COLOR_TRANSFER_REQUEST, MediaFormat.COLOR_TRANSFER_SDR_VIDEO)
+            }
+            decoder = startDecoder(format, surface) { codec ->
+                val converts = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                    codec.inputFormat.number(MediaFormat.KEY_COLOR_TRANSFER_REQUEST) == MediaFormat.COLOR_TRANSFER_SDR_VIDEO
+                transfer = if (!isHdr || converts) 0 else if (source == MediaFormat.COLOR_TRANSFER_HLG) 1 else 2
+            }
             begin()
         } catch (e: Exception) {
             close()
             throw e
         }
-    }
-
-    private fun startDecoder(format: MediaFormat): MediaCodec {
-        val mime = format.getString(MediaFormat.KEY_MIME)!!
-        val source = format.number(MediaFormat.KEY_COLOR_TRANSFER)
-        val isHdr = source == MediaFormat.COLOR_TRANSFER_HLG || source == MediaFormat.COLOR_TRANSFER_ST2084
-        format.setInteger(MediaFormat.KEY_ROTATION, 0) // the shader turns the picture
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            format.setInteger(MediaFormat.KEY_ALLOW_FRAME_DROP, 0)
-            if (isHdr) format.setInteger(MediaFormat.KEY_COLOR_TRANSFER_REQUEST, MediaFormat.COLOR_TRANSFER_SDR_VIDEO)
-        }
-        val all = MediaCodecList(MediaCodecList.REGULAR_CODECS)
-        val names = listOfNotNull(all.findDecoderForFormat(format)) + all.codecInfos
-            .filter { !it.isEncoder && it.supportedTypes.any { type -> type.equals(mime, ignoreCase = true) } }
-            .map { it.name }
-        var problem: Exception? = null
-        for (name in names.distinct()) {
-            var codec: MediaCodec? = null
-            try {
-                codec = MediaCodec.createByCodecName(name)
-                codec.configure(format, surface, null, 0)
-                val converts = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-                    codec.inputFormat.number(MediaFormat.KEY_COLOR_TRANSFER_REQUEST) == MediaFormat.COLOR_TRANSFER_SDR_VIDEO
-                transfer = if (!isHdr || converts) 0 else if (source == MediaFormat.COLOR_TRANSFER_HLG) 1 else 2
-                codec.start()
-                return codec
-            } catch (e: Exception) {
-                problem = e
-                codec?.release()
-            }
-        }
-        throw IOException("This phone cannot decode $mime", problem)
     }
 
     private fun begin() {
@@ -224,7 +243,7 @@ internal class VideoFrames(
         val codec = decoder!!
         var movedAt = SystemClock.elapsedRealtime()
         while (!outputDone) {
-            if (feed(codec)) movedAt = SystemClock.elapsedRealtime()
+            if (!inputDone && extractor.feed(codec) { inputDone = true }) movedAt = SystemClock.elapsedRealtime()
             val buffer = codec.dequeueOutputBuffer(info, 5_000)
             if (buffer >= 0) {
                 movedAt = SystemClock.elapsedRealtime()
@@ -244,21 +263,6 @@ internal class VideoFrames(
             }
         }
         return -1
-    }
-
-    private fun feed(codec: MediaCodec): Boolean {
-        if (inputDone) return false
-        val index = codec.dequeueInputBuffer(0)
-        if (index < 0) return false
-        val size = extractor.readSampleData(codec.getInputBuffer(index)!!, 0)
-        if (size < 0) {
-            codec.queueInputBuffer(index, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
-            inputDone = true
-        } else {
-            codec.queueInputBuffer(index, 0, size, extractor.sampleTime, 0)
-            extractor.advance()
-        }
-        return true
     }
 
     private fun copyInto(picture: GlPicture) {

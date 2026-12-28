@@ -35,9 +35,11 @@ enum class StudioCheckStatus {
 
 enum class StudioCheckId {
     DURATION,
+    FRAME_RATE,
+    MAIN_FRAME,
     COVER_LEADIN,
     IPHONE_RESOLUTION,
-    ANDROID_GALLERY,
+    MOTION,
 }
 
 data class StudioReadinessCheck(
@@ -51,7 +53,21 @@ data class StudioReadinessReport(
     val androidGalleryPass: Boolean,
     val iphoneLockScreenPass: Boolean,
     val checks: List<StudioReadinessCheck>,
-)
+) {
+    /** The report with the measured smoothness. [repaired] clips are written without their repeated frames. */
+    fun adding(motion: FrameMotion, repaired: Boolean): StudioReadinessReport {
+        val status = motion.smoothed?.status.takeIf { repaired } ?: motion.status
+        return copy(
+            verdict = when {
+                status == StudioCheckStatus.FAIL -> MotionPassVerdict.FAIL
+                status == StudioCheckStatus.WARN && verdict == MotionPassVerdict.PASS -> MotionPassVerdict.CAUTION
+                else -> verdict
+            },
+            iphoneLockScreenPass = iphoneLockScreenPass && status == StudioCheckStatus.PASS,
+            checks = checks + StudioReadinessCheck(StudioCheckId.MOTION, status),
+        )
+    }
+}
 
 data class StudioVideoInfo(
     val uriString: String,
@@ -61,6 +77,11 @@ data class StudioVideoInfo(
     val height: Int,
     val rotationDegrees: Int,
     val fileSizeBytes: Long,
+    /** Average pictures a second, 0 when the file does not say. */
+    val fps: Double = 0.0,
+    val codec: String = "",
+    val isHdr: Boolean = false,
+    val hasAudio: Boolean = false,
 ) {
     val normalizedRotation: Int
         get() = ((rotationDegrees % 360) + 360) % 360
@@ -109,6 +130,8 @@ data class StudioCreatedResult(
     val keyframeOffsetMs: Long,
     val readinessScore: Int = 100,
     val passVerdict: MotionPassVerdict = MotionPassVerdict.PASS,
+    /** false when the video was copied as it is. */
+    val encoded: Boolean = false,
 )
 
 enum class RecentItemSource {
@@ -207,6 +230,20 @@ fun recommendedTrimWindow(durationMs: Long, startMs: Long = 0L): StudioTrimPlan 
     )
 }
 
+/** Pictures before the main frame, counted at 30 a second when the frame rate is not known. */
+fun leadInFrames(video: StudioVideoInfo, plan: StudioTrimPlan): Double =
+    plan.keyframeOffsetSec * if (video.fps > 0) video.fps else 30.0
+
+/** The clip after "Fix for iPhone": only the values that miss the rules change. */
+fun fixedTrimWindow(video: StudioVideoInfo, plan: StudioTrimPlan): StudioTrimPlan {
+    val length = if (plan.isGoldenRange) plan.clipDurationMs else minOf(StudioTrimDefaults.RECOMMENDED_CLIP_MS, video.durationMs)
+    val start = plan.startMs.coerceAtMost((video.durationMs - length).coerceAtLeast(0L))
+    val moved = clampTrimWindow(video.durationMs, start, length, plan.keyframeMs)
+    if (leadInFrames(video, moved) >= 13.5) return moved
+    val main = start + (length * StudioTrimDefaults.RECOMMENDED_KEYFRAME_RATIO).roundToLong()
+    return clampTrimWindow(video.durationMs, start, length, main)
+}
+
 /**
  * Evaluates both Android Gallery (Samsung SEFT + Google XMP) readiness and cross-platform
  * iPhone Lock Screen transfer readiness (1.5–3.0s duration, >=0.45s cover lead-in, size).
@@ -232,23 +269,41 @@ fun evaluateStudioReadiness(
     }
     checks.add(StudioReadinessCheck(StudioCheckId.DURATION, durationStatus))
 
-    // 2. Cover lead-in check (~14 frames / 0.45s before cover for Apple FRC settling)
+    // 2. Frame rate, when the file says it
+    val rateStatus = when {
+        video.fps <= 0.0 -> null
+        video.fps < LockScreen.MIN_FPS -> {
+            score = (score - 25).coerceAtLeast(0)
+            StudioCheckStatus.WARN
+        }
+        video.fps > LockScreen.MAX_FPS + 0.5 -> {
+            score = (score - 10).coerceAtLeast(0)
+            StudioCheckStatus.WARN
+        }
+        else -> StudioCheckStatus.PASS
+    }
+    rateStatus?.let { checks.add(StudioReadinessCheck(StudioCheckId.FRAME_RATE, it)) }
+
+    // 3. The trim controls keep the main frame inside the clip
+    checks.add(StudioReadinessCheck(StudioCheckId.MAIN_FRAME, StudioCheckStatus.PASS))
+
+    // 4. Frames before the main frame, which the iPhone Lock Screen needs to settle
+    val leadIn = leadInFrames(video, plan)
     val leadinStatus = when {
-        plan.keyframeOffsetMs >= 450L -> StudioCheckStatus.PASS
-        plan.keyframeOffsetMs >= 250L -> {
+        leadIn >= 13.5 -> StudioCheckStatus.PASS
+        leadIn >= 8.0 -> {
             score = (score - 15).coerceAtLeast(0)
             StudioCheckStatus.WARN
         }
         else -> {
-            score = (score - 30).coerceAtLeast(0)
+            score = (score - 40).coerceAtLeast(0)
             StudioCheckStatus.FAIL
         }
     }
     checks.add(StudioReadinessCheck(StudioCheckId.COVER_LEADIN, leadinStatus))
 
-    // 3. Cross-platform iPhone Lock Screen resolution cap: 1920 for pictures narrower than 3:4, otherwise 2208
-    val longSide = maxOf(video.displayWidth, video.displayHeight)
-    val withinIphoneCap = longSide <= if (video.displayWidth * 4 < video.displayHeight * 3) 1920 else 2208
+    // 5. Cross-platform iPhone Lock Screen resolution cap: 1920 for pictures narrower than 3:4, otherwise 2208
+    val withinIphoneCap = LockScreen.smallerSize(video.displayWidth, video.displayHeight) == null
     val resStatus = if (withinIphoneCap) {
         StudioCheckStatus.PASS
     } else {
@@ -257,17 +312,10 @@ fun evaluateStudioReadiness(
     }
     checks.add(StudioReadinessCheck(StudioCheckId.IPHONE_RESOLUTION, resStatus))
 
-    // 4. Android Samsung SEFT + Google XMP packaging check
     val androidPass = plan.clipDurationMs >= StudioTrimDefaults.MIN_CLIP_MS
-    checks.add(
-        StudioReadinessCheck(
-            StudioCheckId.ANDROID_GALLERY,
-            if (androidPass) StudioCheckStatus.PASS else StudioCheckStatus.FAIL,
-        ),
-    )
-
     val iphonePass = durationStatus == StudioCheckStatus.PASS &&
         leadinStatus == StudioCheckStatus.PASS &&
+        rateStatus != StudioCheckStatus.WARN &&
         withinIphoneCap
 
     val hasFail = checks.any { it.status == StudioCheckStatus.FAIL }

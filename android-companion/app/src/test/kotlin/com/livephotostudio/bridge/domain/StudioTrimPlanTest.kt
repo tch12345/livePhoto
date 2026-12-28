@@ -179,6 +179,13 @@ class StudioTrimPlanTest {
         assertTrue(report4K.androidGalleryPass)
         assertFalse(report4K.iphoneLockScreenPass)
 
+        // At 60 fps the same 14 frames need half the time, and fewer than 24 pictures a second only warn
+        val quickPlan = clampTrimWindow(6000L, 0L, 2500L, 300L)
+        assertEquals(MotionPassVerdict.PASS, evaluateStudioReadiness(portrait1080.copy(fps = 60.0), quickPlan).verdict)
+        val slow = evaluateStudioReadiness(portrait1080.copy(fps = 15.0), goldenPlan)
+        assertEquals(MotionPassVerdict.CAUTION, slow.verdict)
+        assertEquals(75, slow.score)
+
         // Very short clip (< 500ms) fails both platforms
         val tinyVideo = portrait1080.copy(durationMs = 300L)
         val tinyPlan = recommendedTrimWindow(durationMs = 300L)
@@ -186,5 +193,20 @@ class StudioTrimPlanTest {
         assertEquals(MotionPassVerdict.FAIL, tinyReport.verdict)
         assertFalse(tinyReport.androidGalleryPass)
         assertFalse(tinyReport.iphoneLockScreenPass)
+    }
+
+    @Test
+    fun fixedTrimWindow_changesOnlyWhatMissesTheRules() {
+        val video = StudioVideoInfo("content://media/1", "clip.mp4", 4000L, 1080, 1920, 0, 1L, fps = 30.0)
+        val good = clampTrimWindow(4000L, 500L, 1800L, 1500L)
+        assertEquals(good, fixedTrimWindow(video, good))
+
+        val short = fixedTrimWindow(video, clampTrimWindow(4000L, 0L, 1200L, 200L))
+        assertEquals(2500L, short.clipDurationMs)
+        assertEquals(1875L, short.keyframeMs)
+
+        val atTheEnd = fixedTrimWindow(video, clampTrimWindow(4000L, 3000L, 1000L, 3900L))
+        assertEquals(1500L, atTheEnd.startMs)
+        assertEquals(3900L, atTheEnd.keyframeMs)
     }
 }

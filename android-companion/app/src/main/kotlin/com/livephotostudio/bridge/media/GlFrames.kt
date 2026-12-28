@@ -13,6 +13,7 @@ import android.view.Surface
 import com.livephotostudio.bridge.domain.ClipEdit
 import com.livephotostudio.bridge.domain.PanelFraming
 import com.livephotostudio.bridge.domain.PixelRect
+import com.livephotostudio.bridge.domain.PixelSize
 import com.livephotostudio.bridge.domain.StudioCanvas
 import com.livephotostudio.bridge.domain.StudioVideoInfo
 import com.livephotostudio.bridge.domain.drawnRect
@@ -224,22 +225,26 @@ internal class GlProgram(fragment: String) : Closeable {
 /** Two neighbouring frames of a video, and how much of the second one is mixed in. */
 internal class ShownFrame(val first: GlPicture, val second: GlPicture, val share: Float)
 
-/** Places frames on the Lock Screen canvas, the same way as the preview and the desktop apps. */
+/**
+ * Places frames on the Lock Screen canvas, the same way as the preview and the desktop apps. Without a changed framing
+ * the picture fills a canvas in the shape of the video.
+ */
 internal class FrameComposer(
     private val edit: ClipEdit,
     private val videos: List<StudioVideoInfo>,
+    size: PixelSize,
 ) : Closeable {
     private val mixer = GlProgram(GlShaders.MIX)
     private val blur = GlProgram(GlShaders.BLUR)
-    private val panels = edit.panelRects()
-    val canvas = GlPicture(StudioCanvas.WIDTH, StudioCanvas.HEIGHT)
+    val canvas = GlPicture(size.width, size.height)
+    private val panels = if (edit.usesCanvas) edit.panelRects() else listOf(whole(canvas))
 
     /** The whole video at 100%, behind a smaller one. */
     private val backdropRect: PixelRect? = videos.first().let { video ->
         val front = edit.drawn(0, video)
         val covers = front.x <= 0.5 && front.y <= 0.5 &&
             front.x + front.width >= StudioCanvas.WIDTH - 0.5 && front.y + front.height >= StudioCanvas.HEIGHT - 0.5
-        if (edit.isCollage || covers || !edit.blurredBackground) {
+        if (!edit.usesCanvas || edit.isCollage || covers || !edit.blurredBackground) {
             null
         } else {
             drawnRect(
@@ -262,7 +267,7 @@ internal class FrameComposer(
             panels.forEachIndexed { index, panel ->
                 GLES20.glScissor(panel.x.toInt(), panel.y.toInt(), panel.width.toInt(), panel.height.toInt())
                 backdropRect?.let { mix(ShownFrame(small[0], small[0], 0f), it, canvas, BACKDROP_LIGHT) }
-                val drawn = edit.drawn(index, videos[index])
+                val drawn = if (edit.usesCanvas) edit.drawn(index, videos[index]) else panel
                 mix(frames[index], drawn.copy(x = panel.x + drawn.x, y = panel.y + drawn.y), canvas, 1f)
             }
             GLES20.glDisable(GLES20.GL_SCISSOR_TEST)

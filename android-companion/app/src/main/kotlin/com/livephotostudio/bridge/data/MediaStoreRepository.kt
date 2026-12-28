@@ -35,7 +35,7 @@ class MediaStoreRepository(
         private const val MAX_INSPECT_BYTES = 120L * 1024L * 1024L
     }
 
-    override suspend fun inspectMedia(uriString: String, fromShareSheet: Boolean): PickedMedia =
+    override suspend fun inspectMedia(uriString: String): PickedMedia =
         withContext(Dispatchers.IO) {
             val uri = Uri.parse(uriString)
             if (uri.scheme.equals("file", ignoreCase = true) && !uri.path.isNullOrBlank()) {
@@ -57,7 +57,6 @@ class MediaStoreRepository(
                     mimeType = mimeType,
                     motionPhotoInfo = motionInfo,
                     isVideo = isVideo,
-                    fromShareSheet = fromShareSheet,
                 )
             }
 
@@ -108,7 +107,6 @@ class MediaStoreRepository(
                 mimeType = mimeType,
                 motionPhotoInfo = motionInfo,
                 isVideo = isVideo,
-                fromShareSheet = fromShareSheet,
             )
         }
 

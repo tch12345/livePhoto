@@ -15,7 +15,7 @@ import android.os.HandlerThread
 import android.os.SystemClock
 import android.view.Surface
 import com.livephotostudio.bridge.domain.ClipEdit
-import com.livephotostudio.bridge.domain.StudioCanvas
+import com.livephotostudio.bridge.domain.PixelSize
 import com.livephotostudio.bridge.domain.StudioTrimPlan
 import com.livephotostudio.bridge.domain.StudioVideoInfo
 import com.livephotostudio.bridge.domain.planOutputFrames
@@ -32,8 +32,8 @@ import kotlin.math.roundToLong
 internal class RenderedClip(val coverJpeg: ByteArray, val coverSec: Double)
 
 /**
- * Writes an edited clip once: frames are decoded, placed with OpenGL and encoded, and the sound is copied.
- * Uses only the Android SDK. A clip without changes never comes here, see [VideoMotionPhotoCreator].
+ * Writes a clip once: frames are decoded, placed with OpenGL and encoded, and the sound is copied.
+ * Uses only the Android SDK. A clip that needs no change never comes here, see [VideoMotionPhotoCreator].
  */
 internal object EditRenderer {
 
@@ -43,6 +43,9 @@ internal object EditRenderer {
         video: StudioVideoInfo,
         plan: StudioTrimPlan,
         edit: ClipEdit,
+        size: PixelSize,
+        /** Times of the frames to leave out, in seconds from the start of the clip. */
+        repeated: List<Double>,
         output: File,
         checkpoint: () -> Unit,
         onProgress: (Float) -> Unit,
@@ -50,33 +53,35 @@ internal object EditRenderer {
         val startUs = plan.startMs * 1000
         val lengthUs = plan.clipDurationMs * 1000
         val length = lengthUs / 1e6
-        val sourceTimes = frameTimesUs(context, Uri.parse(video.uriString), startUs, startUs + lengthUs)
-            .map { max(0L, it - startUs) / 1e6 }
-        val frames = planOutputFrames(sourceTimes, length, plan.keyframeOffsetSec, edit.changesSpeed)
+        val stored = frameTimesUs(context, Uri.parse(video.uriString), startUs, startUs + lengthUs)
+            .associateBy { max(0L, it - startUs) / 1e6 }
+        val frames = planOutputFrames(
+            stored.keys.toList(), length, plan.keyframeOffsetSec, edit.changesSpeed, video.fps, repeated,
+        )
+        val used = stored.filterKeys { time -> repeated.none { abs(it - time) < 0.001 } }.values.toList()
         var coverJpeg: ByteArray? = null
 
         val callbacks = HandlerThread("studio-frames").apply { start() }
         val open = ArrayList<Closeable>()
         fun <T : Closeable> T.kept(): T = also { open += it }
         try {
-            val movie = MovieWriter(context, video, startUs, lengthUs, frames.times.size / length, output).kept()
+            val movie = MovieWriter(context, video, startUs, lengthUs, frames.times.size / length, size, output).kept()
             val gl = GlContext(movie.surface).kept()
             val videos = listOf(video) + edit.collageVideos
-            val composer = FrameComposer(edit, videos).kept()
+            val composer = FrameComposer(edit, videos, size).kept()
             val sources = videos.mapIndexed { index, one ->
-                val drawn = edit.drawn(index, one)
-                // Halving first keeps large videos sharp and small in memory.
-                val divider = if (drawn.width <= one.displayWidth * 0.5) 2 else 1
+                // Halving first keeps large videos sharp and small in memory. Without framing the cover keeps the full
+                // size of the video, as long as OpenGL can hold it.
+                val isHalved = if (edit.usesCanvas) {
+                    edit.drawn(index, one).width <= one.displayWidth * 0.5
+                } else {
+                    max(one.displayWidth, one.displayHeight) > 4096
+                }
+                val divider = if (isHalved) 2 else 1
                 Source(
-                    VideoFrames(
-                        context, Uri.parse(one.uriString),
-                        startUs = if (index == 0) startUs else 0L,
-                        endUs = if (index == 0) startUs + lengthUs else minOf(lengthUs, one.durationMs * 1000),
-                        width = max(1, one.displayWidth / divider),
-                        height = max(1, one.displayHeight / divider),
-                        rotationDegrees = one.normalizedRotation,
-                        mipmaps = gl.hasMipmaps,
-                        callbacks = Handler(callbacks.looper),
+                    openFrames(
+                        context, one, divider, gl.hasMipmaps, Handler(callbacks.looper), startUs,
+                        lengthUs, main = if (index == 0) used to frames.sources else null,
                     ).kept(),
                     // The main video ends together with the clip.
                     if (index == 0) Double.POSITIVE_INFINITY else max(0.1, one.durationMs / 1000.0),
@@ -88,8 +93,11 @@ internal object EditRenderer {
                 val moment = edit.sourceTime(length, frames.cover, time)
                 // The cover stays one real frame, never a mix of two.
                 val blended = frames.blended && index != frames.coverIndex
-                composer.compose(sources.map { it.show(moment, blended) })
-                if (index == frames.coverIndex) coverJpeg = jpeg(composer.canvas.toBitmap())
+                val shown = sources.map { it.show(moment, blended) }
+                composer.compose(shown)
+                if (index == frames.coverIndex) {
+                    coverJpeg = jpeg((if (edit.usesCanvas) composer.canvas else shown[0].first).toBitmap())
+                }
                 composer.toScreen()
                 checkGl("write picture")
                 gl.send((time * 1e6).roundToLong())
@@ -103,8 +111,30 @@ internal object EditRenderer {
             open.asReversed().forEach { runCatching { it.close() } }
             callbacks.quitSafely()
         }
-        verify(output, frames.times)
+        verify(output, size, frames.times)
         return RenderedClip(coverJpeg ?: throw IOException("The main frame is missing"), frames.cover)
+    }
+
+    /** [main] holds the used frames of the main video and when they are shown. The other videos start at their beginning. */
+    private fun openFrames(
+        context: Context,
+        video: StudioVideoInfo,
+        divider: Int,
+        mipmaps: Boolean,
+        callbacks: Handler,
+        startUs: Long,
+        lengthUs: Long,
+        main: Pair<List<Long>, List<Double>>?,
+    ): VideoFrames {
+        val uri = Uri.parse(video.uriString)
+        val width = max(1, video.displayWidth / divider)
+        val height = max(1, video.displayHeight / divider)
+        val turned = video.normalizedRotation
+        return if (main != null) {
+            VideoFrames(context, uri, startUs, startUs + lengthUs, width, height, turned, mipmaps, callbacks, main.first, main.second)
+        } else {
+            VideoFrames(context, uri, 0L, minOf(lengthUs, video.durationMs * 1000), width, height, turned, mipmaps, callbacks)
+        }
     }
 
     /** A video that starts again when it is shorter than the clip. */
@@ -131,7 +161,7 @@ internal object EditRenderer {
     }
 
     /** Reopens the movie: its size and every frame, with its time, must be right. */
-    private fun verify(file: File, wanted: List<Double>) {
+    private fun verify(file: File, wantedSize: PixelSize, wanted: List<Double>) {
         val extractor = MediaExtractor()
         try {
             extractor.setDataSource(file.absolutePath)
@@ -139,8 +169,8 @@ internal object EditRenderer {
                 extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true
             } ?: throw IOException("The new video has no pictures")
             val format = extractor.getTrackFormat(track)
-            val size = format.number(MediaFormat.KEY_WIDTH) to format.number(MediaFormat.KEY_HEIGHT)
-            if (size != StudioCanvas.WIDTH to StudioCanvas.HEIGHT) throw IOException("The new video has a wrong size: $size")
+            val size = PixelSize(format.number(MediaFormat.KEY_WIDTH) ?: 0, format.number(MediaFormat.KEY_HEIGHT) ?: 0)
+            if (size != wantedSize) throw IOException("The new video has a wrong size: $size")
             extractor.selectTrack(track)
             val times = ArrayList<Double>()
             while (extractor.sampleTime >= 0) {
@@ -163,6 +193,7 @@ private class MovieWriter(
     private val startUs: Long,
     private val lengthUs: Long,
     fps: Double,
+    private val size: PixelSize,
     output: File,
 ) : Closeable {
     private val sound: Pair<MediaExtractor, MediaFormat>? = openTrack(context, Uri.parse(video.uriString), "audio/")
@@ -190,7 +221,7 @@ private class MovieWriter(
 
     /** HEVC like the desktop apps, or H.264 on a phone that cannot encode it. */
     private fun startEncoder(fps: Double): MediaCodec {
-        val wanted = (StudioCanvas.WIDTH * StudioCanvas.HEIGHT * max(24.0, fps) * 0.25).coerceIn(24e6, 80e6).roundToInt()
+        val wanted = (size.width * size.height * max(24.0, fps) * 0.25).coerceIn(24e6, 80e6).roundToInt()
         val all = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.filter { it.isEncoder }
         val candidates = listOf(MediaFormat.MIMETYPE_VIDEO_HEVC, MediaFormat.MIMETYPE_VIDEO_AVC).flatMap { mime ->
             all.filter { codec -> codec.supportedTypes.any { it.equals(mime, ignoreCase = true) } }.map { it to mime }
@@ -204,8 +235,8 @@ private class MovieWriter(
             var input: Surface? = null
             try {
                 val limits = codec.getCapabilitiesForType(mime).videoCapabilities
-                if (!limits.isSizeSupported(StudioCanvas.WIDTH, StudioCanvas.HEIGHT)) continue
-                val format = MediaFormat.createVideoFormat(mime, StudioCanvas.WIDTH, StudioCanvas.HEIGHT).apply {
+                if (!limits.isSizeSupported(size.width, size.height)) continue
+                val format = MediaFormat.createVideoFormat(mime, size.width, size.height).apply {
                     setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
                     setInteger(MediaFormat.KEY_BIT_RATE, limits.bitrateRange.clamp(wanted))
                     setInteger(MediaFormat.KEY_FRAME_RATE, max(24, fps.roundToInt()))

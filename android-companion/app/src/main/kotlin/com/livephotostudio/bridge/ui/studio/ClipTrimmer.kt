@@ -1,0 +1,302 @@
+package com.livephotostudio.bridge.ui.studio
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Menu
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.livephotostudio.bridge.R
+import com.livephotostudio.bridge.domain.ClipTrim
+import com.livephotostudio.bridge.domain.ClipTrim.Part
+import com.livephotostudio.bridge.domain.ClipTrim.Span
+import com.livephotostudio.bridge.ui.components.RowOrStack
+import com.livephotostudio.bridge.ui.components.holdAndDrag
+import com.livephotostudio.bridge.ui.components.shrinkToFit
+import com.livephotostudio.bridge.ui.theme.App
+import com.livephotostudio.bridge.ui.theme.Type
+import com.livephotostudio.bridge.ui.theme.digits
+import com.livephotostudio.bridge.ui.theme.weight
+
+private val HANDLE = 14.dp
+private val INSET = ClipTrim.REACH.dp
+
+/**
+ * Trims the clip: two handles, the bar between them, and 0.1 s buttons for the last bit. The strip is a close-up around
+ * the clip; the thin bar below it is the whole video. The same as `ClipTrimmer.swift`.
+ */
+@Composable
+internal fun ClipTrimmer(
+    trim: ClipTrim,
+    span: Span,
+    mainSec: Double,
+    isIdeal: Boolean,
+    onChange: (Span, Part) -> Unit,
+    onHold: (Boolean) -> Unit,
+) {
+    val colors = App.colors
+    val haptics = LocalHapticFeedback.current
+    val clipLabel = stringResource(R.string.timeline_clip)
+    val latestTrim by rememberUpdatedState(trim)
+    val latest by rememberUpdatedState(span)
+    val change by rememberUpdatedState(onChange)
+    val hold by rememberUpdatedState(onHold)
+    var heldPart by remember { mutableStateOf<Part?>(null) }
+    var heldView by remember { mutableStateOf<Span?>(null) }
+    var isScrubbing by remember { mutableStateOf(false) }
+
+    fun send(next: Span, part: Part) {
+        if (next != latest) change(next, part)
+    }
+
+    fun nudge(part: Part, direction: Int) = send(latestTrim.moved(latest, part, direction * ClipTrim.NUDGE_STEP), part)
+
+    val view = heldView?.let { ClipTrim.following(span, it) } ?: trim.closeUp(span)
+
+    @Composable
+    fun time(seconds: Double, isHeld: Boolean, style: TextStyle) = Text(
+        ClipTrim.shortText(seconds),
+        style = style.digits().weight(FontWeight.SemiBold),
+        color = if (isHeld) colors.accent else colors.label,
+        maxLines = 1,
+        softWrap = false,
+    )
+
+    @Composable
+    fun nudgeButton(part: Part, direction: Int, title: String) {
+        val label = if (direction < 0) "−0.1s" else "+0.1s"
+        Box(
+            Modifier.heightIn(min = 44.dp).widthIn(min = 48.dp).clip(RoundedCornerShape(10.dp)).background(colors.well)
+                .clickable(role = Role.Button) {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    nudge(part, direction)
+                }
+                .semantics { contentDescription = "$title $label" }
+                .padding(horizontal = 4.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(label, style = Type.caption.digits().weight(FontWeight.SemiBold), color = colors.accent, maxLines = 1, softWrap = false)
+        }
+    }
+
+    @Composable
+    fun edge(part: Part, title: String, seconds: Double) = Row(
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        nudgeButton(part, -1, title)
+        Column(
+            Modifier.widthIn(min = 40.dp).clearAndSetSemantics {},
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Text(title, style = Type.caption2, color = colors.secondary, maxLines = 1, softWrap = false)
+            time(seconds, heldPart == part, Type.caption)
+        }
+        nudgeButton(part, 1, title)
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        // Above the strip, where the finger does not cover it. The buttons move the whole clip.
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            nudgeButton(Part.WINDOW, -1, clipLabel)
+            Column(
+                Modifier.weight(1f).clearAndSetSemantics {},
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Row(
+                    Modifier.shrinkToFit(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    val whole = isScrubbing || heldPart == Part.WINDOW
+                    time(span.start, whole || heldPart == Part.START, Type.body)
+                    Text("→", style = Type.body.weight(FontWeight.SemiBold), color = colors.secondary)
+                    time(span.end, whole || heldPart == Part.END, Type.body)
+                }
+                Text(
+                    ClipTrim.shortText(span.length),
+                    style = Type.caption.digits(),
+                    color = if (isIdeal) colors.secondary else colors.orange,
+                )
+            }
+            nudgeButton(Part.WINDOW, 1, clipLabel)
+        }
+
+        BoxWithConstraints(
+            Modifier.fillMaxWidth().height(56.dp)
+                .semantics(mergeDescendants = true) {
+                    contentDescription = clipLabel
+                    stateDescription = "${ClipTrim.timeText(span.start)} – ${ClipTrim.timeText(span.end)}"
+                    customActions = listOf(
+                        CustomAccessibilityAction("$clipLabel +0.1s") { nudge(Part.WINDOW, 1); true },
+                        CustomAccessibilityAction("$clipLabel −0.1s") { nudge(Part.WINDOW, -1); true },
+                    )
+                }
+                .pointerInput(Unit) {
+                    val inset = INSET.toPx()
+                    val width = size.width - inset * 2
+                    var fromX = 0f
+                    var from = latest
+                    holdAndDrag(
+                        onStart = { x, _ ->
+                            val shown = latestTrim.closeUp(latest)
+                            fun at(sec: Double) = (width * ((sec - shown.start) / shown.length)).toFloat() / density
+                            val part = ClipTrim.part((x - inset) / density, at(latest.start), at(latest.end))
+                            if (part != null) {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                fromX = x
+                                from = latest
+                                heldView = shown
+                                heldPart = part
+                                hold(true)
+                            }
+                            part != null
+                        },
+                        onMove = { x, _ ->
+                            val part = heldPart
+                            val shown = heldView
+                            if (part != null && shown != null) {
+                                send(latestTrim.moved(from, part, ((x - fromX) / width).toDouble() * shown.length), part)
+                            }
+                        },
+                        onEnd = {
+                            heldPart = null
+                            heldView = null
+                            hold(false)
+                        },
+                    )
+                },
+        ) {
+            // Room on both sides keeps a handle's whole touch area inside the strip, away from the screen edge.
+            val width = maxWidth - INSET * 2
+            fun x(sec: Double) = INSET + width * ((sec - view.start) / view.length.coerceAtLeast(0.01)).toFloat()
+            val startX = x(span.start)
+            val endX = x(span.end)
+            Box(
+                Modifier.fillMaxSize().padding(horizontal = INSET - HANDLE)
+                    .background(colors.well, RoundedCornerShape(10.dp)),
+            )
+            Box(
+                Modifier.offset(x = startX).width((endX - startX).coerceAtLeast(1.dp)).fillMaxHeight()
+                    .background(colors.accent.copy(alpha = if (heldPart == Part.WINDOW) 0.34f else 0.2f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(Modifier.align(Alignment.TopCenter).fillMaxWidth().height(3.dp).background(colors.accent))
+                Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(3.dp).background(colors.accent))
+                Icon(Icons.Rounded.Menu, null, tint = colors.accent, modifier = Modifier.size(16.dp))
+            }
+            Box(
+                Modifier.offset(x = x(mainSec).coerceIn(startX + 1.dp, maxOf(startX + 1.dp, endX - 4.dp)))
+                    .width(3.dp).fillMaxHeight().padding(vertical = 6.dp).background(colors.yellow, CircleShape),
+            )
+            Handle(isStart = true, isHeld = heldPart == Part.START, Modifier.offset(x = startX - HANDLE))
+            Handle(isStart = false, isHeld = heldPart == Part.END, Modifier.offset(x = endX))
+        }
+
+        if (trim.hasOverview) {
+            BoxWithConstraints(
+                Modifier.fillMaxWidth().height(44.dp)
+                    .clearAndSetSemantics {} // the strip above moves the same clip
+                    .pointerInput(Unit) {
+                        val inset = INSET.toPx()
+                        val width = size.width - inset * 2
+                        fun follow(x: Float) {
+                            val middle = ((x - inset) / width).toDouble() * latestTrim.total
+                            val start = middle - latest.length / 2
+                            send(latestTrim.moved(latest, Part.WINDOW, start - latest.start), Part.WINDOW)
+                        }
+                        holdAndDrag(
+                            onStart = { x, _ ->
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                isScrubbing = true
+                                hold(true)
+                                follow(x)
+                                true
+                            },
+                            onMove = { x, _ -> follow(x) },
+                            onEnd = {
+                                isScrubbing = false
+                                hold(false)
+                            },
+                        )
+                    },
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                val width = maxWidth - INSET * 2
+                val clip = maxOf(12.dp, width * (span.length / trim.total).toFloat())
+                val place = (width - clip) * (span.start / (trim.total - span.length).coerceAtLeast(0.01)).toFloat()
+                Box(
+                    Modifier.fillMaxWidth().padding(horizontal = INSET).height(6.dp)
+                        .background(colors.label.copy(alpha = 0.12f), CircleShape),
+                )
+                Box(
+                    Modifier.offset(x = INSET + place).size(clip, if (isScrubbing) 14.dp else 10.dp)
+                        .background(colors.accent, CircleShape),
+                )
+            }
+        }
+
+        RowOrStack(fill = false) {
+            edge(Part.START, stringResource(R.string.timeline_start), span.start)
+            edge(Part.END, stringResource(R.string.timeline_end), span.end)
+        }
+    }
+}
+
+/** Rounded on the outer side only, so handles and bar read as one frame. */
+@Composable
+private fun Handle(isStart: Boolean, isHeld: Boolean, modifier: Modifier) {
+    val shape = if (isStart) {
+        RoundedCornerShape(topStart = 8.dp, bottomStart = 8.dp)
+    } else {
+        RoundedCornerShape(topEnd = 8.dp, bottomEnd = 8.dp)
+    }
+    Box(
+        modifier.width(HANDLE).fillMaxHeight().graphicsLayer { scaleY = if (isHeld) 1.12f else 1f }
+            .background(App.colors.accent, shape),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(Modifier.size(3.dp, 20.dp).background(Color.White, CircleShape))
+    }
+}

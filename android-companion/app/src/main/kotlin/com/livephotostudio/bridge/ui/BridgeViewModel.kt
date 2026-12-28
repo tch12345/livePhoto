@@ -11,22 +11,32 @@ import com.livephotostudio.bridge.data.MediaStoreRepository
 import com.livephotostudio.bridge.data.RecentHistoryStore
 import com.livephotostudio.bridge.domain.BridgeTab
 import com.livephotostudio.bridge.domain.ClipEdit
+import com.livephotostudio.bridge.domain.ClipTrim
 import com.livephotostudio.bridge.domain.HostMode
 import com.livephotostudio.bridge.domain.HostSessionInfo
+import com.livephotostudio.bridge.domain.LockScreen
 import com.livephotostudio.bridge.domain.MediaRepository
 import com.livephotostudio.bridge.domain.MotionPassVerdict
 import com.livephotostudio.bridge.domain.PanelFraming
 import com.livephotostudio.bridge.domain.PixelRect
 import com.livephotostudio.bridge.domain.RecentHistoryItem
 import com.livephotostudio.bridge.domain.RecentItemSource
+import com.livephotostudio.bridge.domain.SavedMedia
 import com.livephotostudio.bridge.domain.ScanPurpose
+import com.livephotostudio.bridge.domain.StudioPreviewMode
+import com.livephotostudio.bridge.domain.StudioTool
+import com.livephotostudio.bridge.domain.StudioTrimPlan
 import com.livephotostudio.bridge.domain.StudioVideoInfo
 import com.livephotostudio.bridge.domain.TransferProtocol
-import com.livephotostudio.bridge.domain.TransferSubTab
 import com.livephotostudio.bridge.domain.clampTrimWindow
 import com.livephotostudio.bridge.domain.fitZoom
+import com.livephotostudio.bridge.domain.fixedTrimWindow
+import com.livephotostudio.bridge.domain.isSmallVideo
 import com.livephotostudio.bridge.domain.limitFraming
+import com.livephotostudio.bridge.domain.needsEncoding
 import com.livephotostudio.bridge.domain.recommendedTrimWindow
+import com.livephotostudio.bridge.domain.writtenVideo
+import com.livephotostudio.bridge.media.MotionMeter
 import com.livephotostudio.bridge.media.PreviewClip
 import com.livephotostudio.bridge.media.PreviewLoader
 import com.livephotostudio.bridge.media.VideoMotionPhotoCreator
@@ -53,6 +63,7 @@ import java.io.RandomAccessFile
 import java.nio.charset.StandardCharsets
 import java.util.Locale
 import java.util.UUID
+import kotlin.math.roundToLong
 
 /**
  * Unidirectional Data Flow (UDF) ViewModel coordinating the standalone on-device Motion Photo
@@ -71,6 +82,10 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
     private var activeServer: LocalHttpServer? = null
     private var hostedTempFile: File? = null
     private var previewExtractJob: Job? = null
+    private var motionJob: Job? = null
+    private var isScrubbing = false
+    private var isReadingLive = false
+    private var wantedLiveMs: Long? = null
     private var playbackJob: Job? = null
     private var playbackId = 0
     private var playbackClips: Map<String, PreviewClip> = emptyMap()
@@ -87,10 +102,11 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
 
     fun onEvent(event: BridgeUiEvent) {
         when (event) {
-            is BridgeUiEvent.SelectTab -> _uiState.update { it.copy(selectedTab = event.tab) }
-            is BridgeUiEvent.SelectTransferSubTab -> _uiState.update {
-                it.copy(transferSubTab = event.subTab)
+            is BridgeUiEvent.SelectTab -> {
+                if (event.tab != _uiState.value.selectedTab) stopPreview()
+                _uiState.update { it.copy(selectedTab = event.tab) }
             }
+            is BridgeUiEvent.SelectTransferPeer -> _uiState.update { it.copy(transferPeer = event.peer) }
 
             is BridgeUiEvent.IncomingSharedMedia -> handleIncomingSharedMedia(
                 uriString = event.uriString,
@@ -105,8 +121,9 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
             }
             is BridgeUiEvent.StudioPictureMoved -> movePicture(event)
             is BridgeUiEvent.StudioPanelSelected -> _uiState.update { it.copy(studioPanel = event.panel) }
-            is BridgeUiEvent.StudioCollageVideoPicked -> addCollageVideo(event.uriString, event.panel)
+            is BridgeUiEvent.StudioCollageVideoPicked -> addCollageVideo(event.uriString)
             is BridgeUiEvent.StudioCollageVideoRemoved -> removeCollageVideo(event.panel)
+            BridgeUiEvent.StudioReplay -> playPreview()
             BridgeUiEvent.StudioPlayClicked -> {
                 val state = _uiState.value
                 if (state.studioPlayback != null || state.isLoadingPlayback) stopPreview() else playPreview()
@@ -116,14 +133,21 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
                 _uiState.update { it.copy(studioLoop = !it.studioLoop) }
                 if (_uiState.value.studioLoop && _uiState.value.studioPlayback == null) playPreview()
             }
-            is BridgeUiEvent.StudioStartChanged -> updateStudioStart(event.startMs)
-            is BridgeUiEvent.StudioDurationChanged -> updateStudioDuration(event.clipDurationMs)
-            is BridgeUiEvent.StudioKeyframeChanged -> updateStudioKeyframe(event.keyframeMs)
-            is BridgeUiEvent.StudioDurationAndKeyframeChanged -> updateStudioDurationAndKeyframe(
-                clipDurationMs = event.clipDurationMs,
-                keyframeMs = event.keyframeMs,
-            )
-            BridgeUiEvent.StudioApplyRecommended -> applyStudioRecommended()
+            is BridgeUiEvent.StudioRangeChanged -> updateRange(event.span, event.part)
+            is BridgeUiEvent.StudioScrubbing -> setScrubbing(event.isHeld)
+            is BridgeUiEvent.StudioKeyframeChanged -> updateMainFrame(event.keyframeMs)
+            is BridgeUiEvent.StudioDurationAndKeyframeChanged -> updateMainFrame(event.keyframeMs, event.clipDurationMs)
+            is BridgeUiEvent.StudioPreviewModeSelected -> {
+                stopPreview()
+                _uiState.update { it.copy(studioPreviewMode = event.mode) }
+            }
+            is BridgeUiEvent.StudioToolSelected -> _uiState.update { it.copy(studioTool = event.tool) }
+            is BridgeUiEvent.StudioKeepOriginalChanged -> {
+                stopPreview()
+                _uiState.update { it.copy(studioKeepOriginal = event.keep, studioCreatedResult = null) }
+                refreshStills(debounceMs = 0L)
+            }
+            BridgeUiEvent.StudioFixClicked -> fixForIphone()
             BridgeUiEvent.StudioCreateMotionPhoto -> createStudioMotionPhoto()
             BridgeUiEvent.StudioClearVideo -> clearStudioVideo()
 
@@ -131,11 +155,8 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
             is BridgeUiEvent.OpenScanner -> openScanner(event.purpose)
             BridgeUiEvent.CloseScanner -> _uiState.update { it.copy(activeScanPurpose = null) }
             is BridgeUiEvent.QrScanned -> handleScannedQr(event.rawContent)
-            is BridgeUiEvent.MediaPickedForSend -> inspectPickedMediaForSend(
-                uriString = event.uriString,
-                fromShareSheet = event.fromShareSheet,
-                switchToTransfer = true,
-            )
+            is BridgeUiEvent.MediaPickedForSend -> prepareSend(event.uriString, toLink = event.toLink)
+            BridgeUiEvent.ForgetSelectedMedia -> _uiState.update { it.copy(selectedMedia = null) }
 
             is BridgeUiEvent.MediaPickedForHost -> startHostSendSession(event.uriString)
             is BridgeUiEvent.ManualUrlChanged -> _uiState.update { it.copy(manualUrl = event.value) }
@@ -153,11 +174,14 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
 
             is BridgeUiEvent.ScanSendExistingMotionPhoto -> {
                 val uri = resolveShareableUri(event.localCopyPath, event.contentUri)
-                prepareAndScanSend(uri)
+                prepareSend(uri, toLink = false)
             }
 
             is BridgeUiEvent.DeleteRecentItem -> deleteRecentItem(event.id)
-            BridgeUiEvent.DismissBanner -> _uiState.update { it.copy(banner = null) }
+            BridgeUiEvent.ClearRecent -> viewModelScope.launch {
+                val left = historyStore.clear()
+                _uiState.update { it.copy(recentItems = left) }
+            }
         }
     }
 
@@ -180,13 +204,11 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
             loadStudioVideo(uriString)
             inspectPickedMediaForSend(
                 uriString = uriString,
-                fromShareSheet = true,
                 switchToTransfer = false,
             )
         } else {
             inspectPickedMediaForSend(
                 uriString = uriString,
-                fromShareSheet = true,
                 switchToTransfer = true,
             )
         }
@@ -194,15 +216,14 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun loadStudioVideo(uriString: String) {
         previewExtractJob?.cancel()
+        motionJob?.cancel()
         viewModelScope.launch {
             stopPreview()
             _uiState.update {
                 it.copy(
                     selectedTab = BridgeTab.STUDIO,
-                    isBusy = true,
-                    busyLabel = appContext.getString(R.string.studio_status_probing),
-                    progress = null,
-                    banner = null,
+                    isProbing = true,
+                    studioError = null,
                     studioCreatedResult = null,
                 )
             }
@@ -215,134 +236,147 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
                         studioVideo = info,
                         studioPlan = plan,
                         studioCoverPreview = null,
-                        studioEdit = ClipEdit(),
+                        studioEdit = ClipEdit(
+                            strength = if (isSmallVideo(info, ClipEdit())) LockScreen.SMALL_VIDEO_STRENGTH else 0.0,
+                        ),
                         studioPanel = 0,
                         studioCollageStills = emptyMap(),
+                        studioKeepOriginal = false,
+                        studioMotion = null,
                         isLoadingPreview = true,
-                        isBusy = false,
-                        busyLabel = null,
+                        isProbing = false,
                     )
                 }
                 refreshStills(debounceMs = 0L)
+                measureMotion()
             } catch (e: Exception) {
                 _uiState.update {
                     it.copy(
-                        isBusy = false,
-                        busyLabel = null,
+                        isProbing = false,
                         isLoadingPreview = false,
+                        studioError = appContext.getString(R.string.studio_error_probe, e.message ?: e.javaClass.simpleName),
                     )
                 }
-                showError(
-                    appContext.getString(
-                        R.string.studio_error_probe_failed,
-                        e.message ?: "unreadable video",
-                    ),
-                )
             }
         }
     }
 
-    private fun updateStudioStart(startMs: Long) {
-        stopPreview()
+    /** The main frame stays where it is as long as the clip still contains it, and moves with the whole clip. */
+    private fun updateRange(span: ClipTrim.Span, part: ClipTrim.Part) {
         val video = _uiState.value.studioVideo ?: return
         val current = _uiState.value.studioPlan ?: return
-        val desiredKeyframe = startMs + current.keyframeOffsetMs
-        val updated = clampTrimWindow(
-            durationMs = video.durationMs,
-            startMs = startMs,
-            clipDurationMs = current.clipDurationMs,
-            keyframeMs = desiredKeyframe,
+        val startMs = (span.start * 1000).roundToLong()
+        val lengthMs = (span.length * 1000).roundToLong()
+        val main = if (part == ClipTrim.Part.WINDOW) current.keyframeMs + startMs - current.startMs else current.keyframeMs
+        val plan = clampTrimWindow(video.durationMs, startMs, lengthMs, main)
+        val lastFrameMs = (1500 / (if (video.fps > 0) video.fps else 30.0)).roundToLong()
+        changePlan(
+            plan,
+            // A finger on a handle wants to see where the clip starts or ends.
+            shownMs = when (part) {
+                ClipTrim.Part.START -> plan.startMs
+                ClipTrim.Part.END -> maxOf(plan.startMs, plan.endMs - lastFrameMs)
+                ClipTrim.Part.WINDOW -> plan.keyframeMs
+            },
         )
-        _uiState.update {
-            it.copy(
-                studioPlan = updated,
-                studioCreatedResult = null,
-            )
+    }
+
+    private fun updateMainFrame(keyframeMs: Long, clipDurationMs: Long? = null) {
+        val video = _uiState.value.studioVideo ?: return
+        val current = _uiState.value.studioPlan ?: return
+        val plan = clampTrimWindow(video.durationMs, current.startMs, clipDurationMs ?: current.clipDurationMs, keyframeMs)
+        // A longer clip can move its start; the main frame keeps its place in the clip.
+        val moved = if (plan.startMs == current.startMs) {
+            plan
+        } else {
+            clampTrimWindow(video.durationMs, plan.startMs, plan.clipDurationMs, keyframeMs + plan.startMs - current.startMs)
         }
-        if (updated.keyframeMs != current.keyframeMs) {
-            refreshStills(debounceMs = 90L)
+        changePlan(moved, shownMs = moved.keyframeMs)
+    }
+
+    /** [shownMs] is the frame to show while a finger is down. */
+    private fun changePlan(plan: StudioTrimPlan, shownMs: Long) {
+        val old = _uiState.value.studioPlan
+        if (plan == old || _uiState.value.isCreating) return
+        stopPreview()
+        _uiState.update { it.copy(studioPlan = plan, studioCreatedResult = null) }
+        if (plan.startMs != old?.startMs || plan.endMs != old.endMs) measureMotion()
+        if (isScrubbing) showLive(shownMs) else refreshStills(debounceMs = 85L)
+    }
+
+    /** Reads the chosen clip once the finger rests. The last result stays until then, so nothing flickers. */
+    private fun measureMotion() {
+        motionJob?.cancel()
+        val video = _uiState.value.studioVideo ?: return
+        val plan = _uiState.value.studioPlan ?: return
+        motionJob = viewModelScope.launch {
+            delay(350L)
+            val motion = withContext(Dispatchers.IO) {
+                try {
+                    MotionMeter.measure(appContext, Uri.parse(video.uriString), plan.startMs * 1000L, plan.endMs * 1000L) {
+                        ensureActive()
+                    }.motion
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null // such a clip is converted as it is
+                }
+            }
+            _uiState.update { it.copy(studioMotion = motion) }
         }
     }
 
-    private fun updateStudioDuration(clipDurationMs: Long) {
-        stopPreview()
-        val video = _uiState.value.studioVideo ?: return
-        val current = _uiState.value.studioPlan ?: return
-        val updated = clampTrimWindow(
-            durationMs = video.durationMs,
-            startMs = current.startMs,
-            clipDurationMs = clipDurationMs,
-            keyframeMs = current.keyframeMs,
-        )
-        _uiState.update {
-            it.copy(
-                studioPlan = updated,
-                studioCreatedResult = null,
-            )
-        }
-        if (updated.keyframeMs != current.keyframeMs) {
-            refreshStills(debounceMs = 90L)
+    private fun setScrubbing(isHeld: Boolean) {
+        if (isHeld == isScrubbing) return
+        isScrubbing = isHeld
+        if (!isHeld) {
+            wantedLiveMs = null
+            refreshStills(debounceMs = 85L)
         }
     }
 
-    private fun updateStudioKeyframe(keyframeMs: Long) {
-        stopPreview()
+    /** Reads one small frame at a time and always continues with the newest position, so the picture keeps moving. */
+    private fun showLive(timeMs: Long) {
+        previewExtractJob?.cancel()
+        _uiState.update { it.copy(isLoadingPreview = false) }
+        wantedLiveMs = timeMs
+        if (isReadingLive) return
         val video = _uiState.value.studioVideo ?: return
-        val current = _uiState.value.studioPlan ?: return
-        val updated = clampTrimWindow(
-            durationMs = video.durationMs,
-            startMs = current.startMs,
-            clipDurationMs = current.clipDurationMs,
-            keyframeMs = keyframeMs,
-        )
-        _uiState.update {
-            it.copy(
-                studioPlan = updated,
-                studioCreatedResult = null,
-            )
-        }
-        if (updated.keyframeMs != current.keyframeMs) {
-            refreshStills(debounceMs = 90L)
+        isReadingLive = true
+        viewModelScope.launch {
+            try {
+                while (true) {
+                    val next = wantedLiveMs ?: break
+                    wantedLiveMs = null
+                    val still = VideoMotionPhotoCreator.extractCoverFrame(
+                        appContext, Uri.parse(video.uriString), next * 1000L, maxDimension = 640,
+                    ) ?: continue
+                    if (isScrubbing && _uiState.value.studioVideo?.uriString == video.uriString) {
+                        _uiState.update { it.copy(studioCoverPreview = still) }
+                    }
+                }
+            } finally {
+                isReadingLive = false
+            }
         }
     }
 
-    private fun updateStudioDurationAndKeyframe(clipDurationMs: Long, keyframeMs: Long) {
-        stopPreview()
+    private fun fixForIphone() {
         val video = _uiState.value.studioVideo ?: return
-        val current = _uiState.value.studioPlan ?: return
-        val updated = clampTrimWindow(
-            durationMs = video.durationMs,
-            startMs = current.startMs,
-            clipDurationMs = clipDurationMs,
-            keyframeMs = keyframeMs,
-        )
-        _uiState.update {
-            it.copy(
-                studioPlan = updated,
-                studioCreatedResult = null,
-            )
+        val plan = _uiState.value.studioPlan ?: return
+        val state = _uiState.value
+        if (state.isCreating) return
+        // Size and frame rate can only change when the video is encoded.
+        if (state.studioKeepOriginal && needsEncoding(video, ClipEdit(), keepOriginal = false, hasRepeats = false)) {
+            onEvent(BridgeUiEvent.StudioKeepOriginalChanged(false))
         }
-        if (updated.keyframeMs != current.keyframeMs) {
-            refreshStills(debounceMs = 90L)
-        }
-    }
-
-    private fun applyStudioRecommended() {
-        stopPreview()
-        val video = _uiState.value.studioVideo ?: return
-        val currentStart = _uiState.value.studioPlan?.startMs ?: 0L
-        val updated = recommendedTrimWindow(video.durationMs, startMs = currentStart)
-        _uiState.update {
-            it.copy(
-                studioPlan = updated,
-                studioCreatedResult = null,
-            )
-        }
-        refreshStills(debounceMs = 0L)
+        val fixed = fixedTrimWindow(writtenVideo(video, _uiState.value.activeEdit, _uiState.value.studioKeepOriginal), plan)
+        changePlan(fixed, shownMs = fixed.keyframeMs)
     }
 
     private fun clearStudioVideo() {
         previewExtractJob?.cancel()
+        motionJob?.cancel()
         stopPreview()
         playbackClips = emptyMap()
         _uiState.update {
@@ -355,6 +389,9 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
                 studioCollageStills = emptyMap(),
                 isLoadingPreview = false,
                 studioCreatedResult = null,
+                studioError = null,
+                studioTool = StudioTool.TIMELINE,
+                studioMotion = null,
             )
         }
     }
@@ -369,9 +406,9 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
             val state = _uiState.value
             val video = state.studioVideo ?: return@launch
             val plan = state.studioPlan ?: return@launch
-            val edit = state.studioEdit
+            val edit = state.activeEdit
             _uiState.update { it.copy(isLoadingPreview = true) }
-            val main = readStill(video.uriString, plan.keyframeMs * 1000L, exact = edit.isEdited)
+            val main = readStill(video.uriString, plan.keyframeMs * 1000L, exact = state.willEncode)
             _uiState.update { it.copy(studioCoverPreview = main ?: it.studioCoverPreview) }
             for (added in edit.collageVideos) {
                 val still = readStill(added.uriString, plan.keyframeOffsetMs % added.durationMs * 1000L, exact = true)
@@ -396,13 +433,16 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
     private fun changeEdit(change: (ClipEdit) -> ClipEdit) {
         val before = _uiState.value
         val video = before.studioVideo ?: return
-        if (before.isBusy) return
+        if (before.isCreating || before.studioKeepOriginal) return
         val changed = limited(change(before.studioEdit), video)
+        if (changed == before.studioEdit) return
+        stopPreview()
         _uiState.update {
             it.copy(
                 studioEdit = changed,
                 studioPanel = it.studioPanel.coerceAtMost(changed.collageVideos.size),
                 studioCreatedResult = null,
+                studioPreviewMode = StudioPreviewMode.LOCK_SCREEN,
             )
         }
         if (changed.isEdited != before.studioEdit.isEdited || changed.collageVideos != before.studioEdit.collageVideos) {
@@ -434,27 +474,22 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
         if (edit.isCollage) {
             edit.copy(panels = edit.panels.mapIndexed { index, one -> if (index == panel) moved else one })
         } else {
-            edit.copy(framed = true, framing = moved)
+            edit.copy(framing = moved)
         }
     }
 
-    private fun addCollageVideo(uriString: String, panel: Int?) {
+    private fun addCollageVideo(uriString: String) {
         stopPreview()
         viewModelScope.launch {
             try {
                 val info = VideoMotionPhotoCreator.probeVideo(appContext, Uri.parse(uriString))
                 if (info.width <= 0 || info.height <= 0) throw IOException("no picture size")
-                val videos = _uiState.value.studioEdit.collageVideos
-                val index = (panel ?: (videos.size + 1)).coerceIn(1, ClipEdit.MAX_VIDEOS - 1)
-                changeEdit { edit ->
-                    edit.copy(
-                        collageVideos = edit.collageVideos.take(index - 1) + info + edit.collageVideos.drop(index),
-                        panels = edit.panels.mapIndexed { i, one -> if (i == index) PanelFraming() else one },
-                    )
-                }
-                _uiState.update { it.copy(studioPanel = index.coerceAtMost(it.studioEdit.collageVideos.size)) }
+                if (_uiState.value.studioEdit.collageVideos.size >= ClipEdit.MAX_VIDEOS - 1) return@launch
+                // The framing of a single video does not carry over: every panel starts filled.
+                changeEdit { edit -> edit.copy(framing = PanelFraming(), collageVideos = edit.collageVideos + info) }
+                _uiState.update { it.copy(studioPanel = it.studioEdit.collageVideos.size, studioError = null) }
             } catch (e: Exception) {
-                showError(appContext.getString(R.string.studio_error_probe_failed, e.message ?: "unreadable video"))
+                showStudioError(appContext.getString(R.string.studio_error_probe, e.message ?: e.javaClass.simpleName))
             }
         }
     }
@@ -467,6 +502,7 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
                 panels = edit.panels.filterIndexed { index, _ -> index != panel } + PanelFraming(),
             )
         }
+        _uiState.update { it.copy(studioPanel = 0) }
     }
 
     private fun stopPreview() {
@@ -480,17 +516,19 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
         val state = _uiState.value
         val video = state.studioVideo ?: return
         val plan = state.studioPlan ?: return
-        val edit = state.studioEdit
-        if (state.isBusy) return
+        val isLockScreen = state.studioPreviewMode == StudioPreviewMode.LOCK_SCREEN
+        val inCollage = isLockScreen && state.activeEdit.isCollage
+        val added = if (inCollage) state.activeEdit.collageVideos else emptyList()
+        if (state.isCreating) return
         playbackJob = viewModelScope.launch {
             _uiState.update { it.copy(isLoadingPlayback = true) }
             try {
-                val longSide = if (edit.isCollage) 400 else 560
+                val longSide = if (inCollage) 400 else 560
                 val coverUs = plan.keyframeOffsetMs * 1000L + 1000L
-                val clips = (listOf(video) + edit.collageVideos).mapIndexed { index, one ->
+                val clips = (listOf(video) + added).mapIndexed { index, one ->
                     val startUs = if (index == 0) plan.startMs * 1000L else 0L
                     val endUs = if (index == 0) startUs + coverUs else minOf(coverUs, one.durationMs * 1000L)
-                    val backdrops = !edit.isCollage
+                    val backdrops = isLockScreen && !inCollage
                     val key = "${one.uriString} $startUs $endUs $longSide $backdrops"
                     key to (playbackClips[key] ?: withContext(Dispatchers.Default) {
                         PreviewLoader.load(appContext, one, startUs, endUs, longSide, backdrops) { ensureActive() }
@@ -505,31 +543,28 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
                 throw e
             } catch (e: Exception) {
                 _uiState.update { it.copy(isLoadingPlayback = false) }
-                showError(appContext.getString(R.string.studio_error_preview))
+                showStudioError(appContext.getString(R.string.studio_error_preview))
             }
         }
     }
 
     private fun createStudioMotionPhoto() {
+        val state = _uiState.value
+        val video = state.studioVideo ?: return
+        val plan = state.studioPlan ?: return
+        if (state.isCreating || plan.clipDurationMs <= 0L) return
         stopPreview()
-        val video = _uiState.value.studioVideo ?: return
-        val plan = _uiState.value.studioPlan ?: return
-        if (plan.clipDurationMs <= 0L) {
-            showError(appContext.getString(R.string.studio_error_create_failed, "invalid clip range"))
-            return
+        val edit = state.activeEdit
+        _uiState.update {
+            it.copy(
+                isCreating = true,
+                creationStatus = appContext.getString(creationText(state.willEncode)),
+                creationProgress = 0.05f,
+                studioError = null,
+                studioCreatedResult = null,
+            )
         }
-
         viewModelScope.launch {
-            _uiState.update {
-                it.copy(
-                    isBusy = true,
-                    busyLabel = appContext.getString(
-                        if (it.studioEdit.isEdited) R.string.studio_status_rendering else R.string.studio_status_creating,
-                    ),
-                    progress = 0.08f,
-                    banner = null,
-                )
-            }
             try {
                 val result = VideoMotionPhotoCreator.createMotionPhoto(
                     context = appContext,
@@ -538,45 +573,39 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
                     plan = plan,
                     mediaRepository = mediaRepository,
                     historyStore = historyStore,
-                    edit = _uiState.value.studioEdit,
-                    onStepProgress = { pct ->
-                        _uiState.update { it.copy(progress = pct) }
+                    edit = edit,
+                    keepOriginal = state.studioKeepOriginal,
+                    onStart = { isEncoded ->
+                        _uiState.update { it.copy(creationStatus = appContext.getString(creationText(isEncoded))) }
+                    },
+                    onStepProgress = { share ->
+                        _uiState.update {
+                            it.copy(
+                                creationProgress = share,
+                                creationStatus = if (share >= 0.9f) appContext.getString(R.string.create_saving) else it.creationStatus,
+                            )
+                        }
                     },
                 )
                 val updatedHistory = historyStore.loadAll()
-                val msg = appContext.getString(
-                    R.string.studio_status_created_ok,
-                    "${result.relativePath}/${result.filename}",
-                    TransferProtocol.formatByteSize(result.fileSizeBytes),
-                )
                 _uiState.update {
-                    it.copy(
-                        isBusy = false,
-                        busyLabel = null,
-                        progress = null,
-                        studioCreatedResult = result,
-                        recentItems = updatedHistory,
-                        banner = BridgeBanner.Success(msg),
-                    )
+                    it.copy(isCreating = false, studioCreatedResult = result, recentItems = updatedHistory)
                 }
             } catch (e: Exception) {
-                _uiState.update { it.copy(isBusy = false, busyLabel = null, progress = null) }
-                showError(
-                    appContext.getString(
-                        R.string.studio_error_create_failed,
-                        e.message ?: "muxer error",
-                    ),
-                )
+                _uiState.update { it.copy(isCreating = false) }
+                showStudioError(appContext.getString(R.string.studio_error_create, e.message ?: e.javaClass.simpleName))
             }
         }
     }
+
+    private fun creationText(isEncoded: Boolean) = if (isEncoded) R.string.create_encoding else R.string.create_copying
 
     private fun openScanner(purpose: ScanPurpose) {
         if (purpose == ScanPurpose.SEND_MEDIA && _uiState.value.selectedMedia == null) {
             showError(appContext.getString(R.string.error_no_file_selected))
             return
         }
-        _uiState.update { it.copy(activeScanPurpose = purpose, banner = null) }
+        _uiState.update { it.copy(activeScanPurpose = purpose, transferNotice = null) }
     }
 
     private fun handleScannedQr(rawContent: String) {
@@ -588,77 +617,51 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    private fun inspectPickedMediaForSend(
-        uriString: String,
-        fromShareSheet: Boolean,
-        switchToTransfer: Boolean,
-    ) {
+    private fun inspectPickedMediaForSend(uriString: String, switchToTransfer: Boolean) {
         viewModelScope.launch {
-            if (switchToTransfer) {
-                _uiState.update {
-                    it.copy(
-                        selectedTab = BridgeTab.TRANSFER,
-                        transferSubTab = TransferSubTab.SCAN,
-                        isBusy = true,
-                        busyLabel = null,
-                        progress = null,
-                        banner = null,
-                    )
-                }
-            }
+            if (switchToTransfer) startTransfer()
             try {
-                val media = mediaRepository.inspectMedia(uriString, fromShareSheet = fromShareSheet)
-                _uiState.update { state ->
-                    state.copy(
-                        selectedMedia = media,
-                        isBusy = if (switchToTransfer) false else state.isBusy,
-                    )
-                }
+                val media = mediaRepository.inspectMedia(uriString)
+                _uiState.update { it.copy(selectedMedia = media) }
+                if (switchToTransfer) finishTransfer()
             } catch (e: Exception) {
-                if (switchToTransfer) {
-                    _uiState.update { it.copy(isBusy = false) }
-                    showError(
-                        appContext.getString(
-                            R.string.error_transfer_failed,
-                            e.message ?: "read error",
-                        ),
-                    )
-                }
+                if (switchToTransfer) failTransfer(e)
             }
         }
     }
 
-    private fun prepareAndScanSend(uriString: String) {
+    /** Reads the file, then sends it to the pasted link or opens the scanner for the other device's code. */
+    private fun prepareSend(uriString: String, toLink: Boolean) {
         viewModelScope.launch {
-            _uiState.update {
-                it.copy(
-                    selectedTab = BridgeTab.TRANSFER,
-                    transferSubTab = TransferSubTab.SCAN,
-                    isBusy = true,
-                    busyLabel = null,
-                    banner = null,
-                )
-            }
+            startTransfer()
             try {
-                val media = mediaRepository.inspectMedia(uriString, fromShareSheet = false)
-                _uiState.update {
-                    it.copy(
-                        selectedMedia = media,
-                        isBusy = false,
-                        activeScanPurpose = ScanPurpose.SEND_MEDIA,
-                    )
-                }
+                val media = mediaRepository.inspectMedia(uriString)
+                _uiState.update { it.copy(selectedMedia = media) }
+                finishTransfer()
+                if (toLink) sendToUrl(_uiState.value.manualUrl) else openScanner(ScanPurpose.SEND_MEDIA)
             } catch (e: Exception) {
-                _uiState.update { it.copy(isBusy = false) }
-                showError(
-                    appContext.getString(
-                        R.string.error_transfer_failed,
-                        e.message ?: "read error",
-                    ),
-                )
+                failTransfer(e)
             }
         }
     }
+
+    private fun startTransfer(status: String? = null, progress: Float? = null) = _uiState.update {
+        it.copy(
+            selectedTab = BridgeTab.TRANSFER,
+            isTransferring = true,
+            transferStatus = status,
+            transferProgress = progress,
+            transferNotice = null,
+        )
+    }
+
+    private fun finishTransfer(notice: TransferNotice? = null) = _uiState.update {
+        it.copy(isTransferring = false, transferStatus = null, transferProgress = null, transferNotice = notice)
+    }
+
+    private fun failTransfer(e: Exception) = finishTransfer(
+        TransferNotice(appContext.getString(R.string.error_transfer, e.message ?: e.javaClass.simpleName), isError = true),
+    )
 
     private fun receiveFromUrl(rawUrl: String) {
         val normalized = TransferProtocol.normalizeBaseUrl(rawUrl)
@@ -668,29 +671,22 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
         }
 
         viewModelScope.launch {
-            _uiState.update {
-                it.copy(
-                    isBusy = true,
-                    busyLabel = appContext.getString(R.string.status_downloading),
-                    progress = 0f,
-                    banner = null,
-                )
-            }
+            startTransfer(appContext.getString(R.string.status_downloading), progress = 0f)
             var tempFile: File? = null
             try {
                 val downloaded = transferClient.downloadMotionPhoto(
                     scannedUrl = normalized,
                     cacheDir = appContext.cacheDir,
                     onProgress = { pct ->
-                        _uiState.update { it.copy(progress = pct) }
+                        _uiState.update { it.copy(transferProgress = pct) }
                     },
                 )
                 tempFile = downloaded.tempFile
 
                 _uiState.update {
                     it.copy(
-                        busyLabel = appContext.getString(R.string.status_saving_gallery),
-                        progress = null,
+                        transferStatus = appContext.getString(R.string.status_saving_gallery),
+                        transferProgress = null,
                     )
                 }
                 val saved = mediaRepository.saveMotionPhotoToGallery(
@@ -703,19 +699,10 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
                     "${saved.relativePath}/${saved.displayName}",
                     TransferProtocol.formatByteSize(saved.sizeBytes),
                 )
-                _uiState.update {
-                    it.copy(
-                        isBusy = false,
-                        busyLabel = null,
-                        progress = null,
-                        lastSavedMedia = saved,
-                        recentItems = updatedHistory,
-                        banner = BridgeBanner.Success(savedMsg),
-                    )
-                }
+                _uiState.update { it.copy(recentItems = updatedHistory) }
+                finishTransfer(TransferNotice(savedMsg, isError = false, savedUri = saved.uriString))
             } catch (e: Exception) {
-                _uiState.update { it.copy(isBusy = false, busyLabel = null, progress = null) }
-                showError(appContext.getString(R.string.error_transfer_failed, e.message ?: "network error"))
+                failTransfer(e)
             } finally {
                 tempFile?.delete()
             }
@@ -735,14 +722,7 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
         }
 
         viewModelScope.launch {
-            _uiState.update {
-                it.copy(
-                    isBusy = true,
-                    busyLabel = appContext.getString(R.string.status_uploading, media.displayName),
-                    progress = 0f,
-                    banner = null,
-                )
-            }
+            startTransfer(appContext.getString(R.string.status_uploading, media.displayName), progress = 0f)
             var stagingFile: File? = null
             try {
                 stagingFile = mediaRepository.copyToTempFile(media.uriString, "send-")
@@ -751,22 +731,13 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
                     file = stagingFile,
                     filename = media.displayName,
                     onProgress = { pct ->
-                        _uiState.update { it.copy(progress = pct) }
+                        _uiState.update { it.copy(transferProgress = pct) }
                     },
                 )
-                _uiState.update {
-                    it.copy(
-                        isBusy = false,
-                        busyLabel = null,
-                        progress = null,
-                        banner = BridgeBanner.Success(
-                            appContext.getString(R.string.status_uploaded_ok, media.displayName),
-                        ),
-                    )
-                }
+                _uiState.update { it.copy(selectedMedia = null) }
+                finishTransfer(TransferNotice(appContext.getString(R.string.status_uploaded, media.displayName), isError = false))
             } catch (e: Exception) {
-                _uiState.update { it.copy(isBusy = false, busyLabel = null, progress = null) }
-                showError(appContext.getString(R.string.error_transfer_failed, e.message ?: "upload error"))
+                failTransfer(e)
             } finally {
                 stagingFile?.delete()
             }
@@ -776,26 +747,16 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
     private fun startHostSendSession(uriString: String) {
         viewModelScope.launch {
             stopHostServer()
-            _uiState.update {
-                it.copy(
-                    selectedTab = BridgeTab.TRANSFER,
-                    transferSubTab = TransferSubTab.HOST,
-                    isBusy = true,
-                    busyLabel = null,
-                    banner = null,
-                )
-            }
+            startTransfer()
             try {
                 val endpoints = withContext(Dispatchers.IO) { NetworkUtils.discoverLanEndpoints() }
                 if (endpoints.isEmpty()) {
-                    _uiState.update { it.copy(isBusy = false) }
                     showError(appContext.getString(R.string.error_no_network))
                     return@launch
                 }
 
                 val media = mediaRepository.inspectMedia(uriString)
                 if (!media.isVerifiedMotionPhoto) {
-                    _uiState.update { it.copy(isBusy = false) }
                     showError(appContext.getString(R.string.error_not_motion_photo))
                     return@launch
                 }
@@ -842,19 +803,19 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
                 val qrBitmap = withContext(Dispatchers.Default) {
                     QrCodeBitmap.generate(session.shareUrl)
                 }
+                val preview = historyStore.loadThumbnail(stagingFile)
                 _uiState.update {
                     it.copy(
-                        selectedTab = BridgeTab.TRANSFER,
-                        transferSubTab = TransferSubTab.HOST,
-                        isBusy = false,
+                        isTransferring = false,
                         hostSession = session,
                         hostQrBitmap = qrBitmap,
+                        hostPreview = preview,
+                        selectedMedia = null,
                     )
                 }
             } catch (e: Exception) {
                 stopHostServer()
-                _uiState.update { it.copy(isBusy = false) }
-                showError(appContext.getString(R.string.error_server_failed, e.message ?: "unknown"))
+                showError(appContext.getString(R.string.error_server, e.message ?: e.javaClass.simpleName))
             }
         }
     }
@@ -862,19 +823,10 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
     private fun startHostReceiveSession() {
         viewModelScope.launch {
             stopHostServer()
-            _uiState.update {
-                it.copy(
-                    selectedTab = BridgeTab.TRANSFER,
-                    transferSubTab = TransferSubTab.HOST,
-                    isBusy = true,
-                    busyLabel = null,
-                    banner = null,
-                )
-            }
+            startTransfer()
             try {
                 val endpoints = withContext(Dispatchers.IO) { NetworkUtils.discoverLanEndpoints() }
                 if (endpoints.isEmpty()) {
-                    _uiState.update { it.copy(isBusy = false) }
                     showError(appContext.getString(R.string.error_no_network))
                     return@launch
                 }
@@ -891,26 +843,31 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
                             val updatedHistory = runBlocking {
                                 recordReceivedHistory(tempFile, saved)
                             }
+                            val preview = runBlocking { historyStore.loadThumbnail(tempFile) }
                             _uiState.update { state ->
                                 val session = state.hostSession ?: return@update state
                                 state.copy(
-                                    lastSavedMedia = saved,
                                     recentItems = updatedHistory,
+                                    hostPreview = preview,
                                     hostSession = session.copy(
                                         transferCount = session.transferCount + 1,
                                         lastEventFilename = saved.displayName,
+                                        lastUploadFailed = false,
                                     ),
-                                    banner = BridgeBanner.Success(
+                                    transferNotice = TransferNotice(
                                         appContext.getString(
                                             R.string.status_saved_gallery,
                                             "${saved.relativePath}/${saved.displayName}",
                                             TransferProtocol.formatByteSize(saved.sizeBytes),
                                         ),
+                                        isError = false,
+                                        savedUri = saved.uriString,
                                     ),
                                 )
                             }
                             true to "Saved ${saved.displayName}"
                         } catch (e: Exception) {
+                            _uiState.update { it.copy(hostSession = it.hostSession?.copy(lastUploadFailed = true)) }
                             false to (e.message ?: "Failed to save to gallery")
                         }
                     },
@@ -929,24 +886,21 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
                 }
                 _uiState.update {
                     it.copy(
-                        selectedTab = BridgeTab.TRANSFER,
-                        transferSubTab = TransferSubTab.HOST,
-                        isBusy = false,
+                        isTransferring = false,
                         hostSession = session,
                         hostQrBitmap = qrBitmap,
                     )
                 }
             } catch (e: Exception) {
                 stopHostServer()
-                _uiState.update { it.copy(isBusy = false) }
-                showError(appContext.getString(R.string.error_server_failed, e.message ?: "unknown"))
+                showError(appContext.getString(R.string.error_server, e.message ?: e.javaClass.simpleName))
             }
         }
     }
 
     private suspend fun recordReceivedHistory(
         sourceFile: File,
-        saved: com.livephotostudio.bridge.domain.SavedMedia,
+        saved: SavedMedia,
     ): List<RecentHistoryItem> = withContext(Dispatchers.IO) {
         val id = UUID.randomUUID().toString()
         val localCopy = runCatching {
@@ -1026,11 +980,15 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
         activeServer = null
         hostedTempFile?.delete()
         hostedTempFile = null
-        _uiState.update { it.copy(hostSession = null, hostQrBitmap = null) }
+        _uiState.update { it.copy(hostSession = null, hostQrBitmap = null, hostPreview = null) }
     }
 
     private fun showError(message: String) {
-        _uiState.update { it.copy(banner = BridgeBanner.Error(message)) }
+        finishTransfer(TransferNotice(message, isError = true))
+    }
+
+    private fun showStudioError(message: String) {
+        _uiState.update { it.copy(studioError = message) }
     }
 
     override fun onCleared() {

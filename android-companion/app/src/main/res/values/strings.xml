@@ -2,201 +2,233 @@
 <resources>
     <string name="app_name">LivePhoto Studio</string>
 
-    <!-- Main navigation (3 tabs) -->
+    <!-- Navigation -->
     <string name="nav_studio">Studio</string>
     <string name="nav_transfer">Transfer</string>
     <string name="nav_recent">Recent</string>
+    <string name="nav_transfer_active">Transfer server active</string>
+    <string name="help_label">More information</string>
 
-    <!-- Transfer sub-tabs (Compact phone layout) -->
-    <string name="tab_scan">Scan Transfer</string>
-    <string name="tab_host">Host QR</string>
+    <!-- Studio: start -->
+    <string name="studio_close">Close Video</string>
+    <string name="studio_change">Change Video</string>
+    <string name="menu_photos">Choose from Gallery</string>
+    <string name="menu_files">Open from Files</string>
+    <string name="empty_title">Make a Motion Photo</string>
+    <string name="empty_subtitle">Turn a video into a moving photo.</string>
+    <string name="empty_reading">Reading the video…</string>
+    <string name="empty_choose">Choose Video</string>
+    <string name="empty_more">How it works</string>
+    <string name="feature_quality_title">Original quality</string>
+    <string name="feature_quality_detail">The video is copied without re-encoding unless you change the picture or the motion.</string>
+    <string name="feature_gallery_title">Made for your Gallery</string>
+    <string name="feature_gallery_detail">The data Samsung Gallery and Google Photos need to play the motion is added for you.</string>
+    <string name="feature_iphone_title">Works on iPhone too</string>
+    <string name="feature_iphone_detail">Send it by QR code. The iPhone app saves it as a Live Photo.</string>
 
-    <!-- Studio tab -->
-    <string name="studio_empty_title">Create Motion Photos On-Device</string>
-    <string name="studio_empty_desc">Turn any video on your phone or tablet into a lossless Motion Photo compatible with Samsung Gallery, Google Photos, Xiaomi, OPPO, vivo, and iPhone Lock Screen transfer — zero PC required.</string>
-    <string name="studio_action_pick_video">Pick Video</string>
-    <string name="studio_action_change_video">Change Video</string>
-    <string name="studio_action_clear_video">Clear</string>
-    <string name="studio_chip_seft_xmp">Samsung SEFT + XMP</string>
-    <string name="studio_badge_live">LIVE</string>
-    <string name="studio_badge_lossless">Lossless Remux · Zero Re-encode</string>
-    <string name="studio_timeline_title">Trim &amp; Cover Frame</string>
-    <string name="studio_action_optimal">Optimal 2.5s</string>
-    <string name="studio_slider_start">Clip Start</string>
-    <string name="studio_slider_duration">Clip Duration</string>
-    <string name="studio_slider_cover">Cover Frame</string>
-    <string name="studio_golden_pill">1.5–3.0s Golden</string>
-    <string name="studio_grade_golden_title">Optimal Motion &amp; Wallpaper Range</string>
-    <string name="studio_grade_golden_desc">1.5–3.0s clips play smoothly in Samsung/Google Gallery and transfer cleanly to iPhone Lock Screen wallpapers.</string>
-    <string name="studio_grade_short_title">Short Clip (Under 1.5s)</string>
-    <string name="studio_grade_short_desc">Valid as a Motion Photo, though 1.5–3.0s gives smoother playback and better iPhone Lock Screen support.</string>
-    <string name="studio_grade_too_short_title">Very Short Video (Under 0.5s)</string>
-    <string name="studio_grade_too_short_desc">The source video is shorter than 0.5s. The full clip will be packaged losslessly.</string>
-    <string name="studio_verdict_pass">PASS · Ready (%1$d/100)</string>
-    <string name="studio_verdict_caution">RISK · Check Notes (%1$d/100)</string>
-    <string name="studio_verdict_fail">FAIL · Needs Fix (%1$d/100)</string>
-    <string name="studio_pill_android_pass">Android Gallery: PASS</string>
-    <string name="studio_pill_android_fail">Android Gallery: FAIL</string>
-    <string name="studio_pill_iphone_pass">iPhone Lock Screen: PASS</string>
-    <string name="studio_pill_iphone_caution">iPhone Lock Screen: RISK</string>
-    <string name="studio_check_duration_pass">Duration 1.5–3.0s optimal</string>
-    <string name="studio_check_duration_warn">Duration under 1.5s (1.5–3.0s recommended)</string>
-    <string name="studio_check_duration_fail">Duration under 0.5s (too short for motion)</string>
-    <string name="studio_check_leadin_pass">Cover lead-in OK (&gt;=0.45s before cover)</string>
-    <string name="studio_check_leadin_warn">Cover lead-in tight (move cover later for iPhone)</string>
-    <string name="studio_check_leadin_fail">Cover too close to start (&lt;0.25s; tap Optimal 2.5s)</string>
-    <string name="studio_check_iphone_res_pass">Size fits iPhone Lock Screen (tall &lt;=1920, others &lt;=2208)</string>
-    <string name="studio_check_iphone_res_warn">4K+ plays on Android; iPhone Lock Screen resizes on transfer</string>
-    <string name="studio_check_android_pass">Samsung SEFT + Google XMP dual metadata</string>
-    <string name="studio_check_android_fail">Clip too short for Android Motion Photo</string>
-    <string name="badge_pass_score">PASS · %1$d</string>
-    <string name="badge_caution_score">RISK · %1$d</string>
-    <string name="badge_fail_score">FAIL · %1$d</string>
-    <string name="studio_xypad_title">2D Animation Pad (X/Y)</string>
-    <string name="studio_xypad_readout">Cover %1$d%% · %2$s</string>
-    <string name="studio_xypad_pass_zone">PASS ZONE</string>
-    <string name="studio_xypad_axis_x">X: Cover Frame →</string>
-    <string name="studio_xypad_axis_y">↑ Y: Length</string>
-    <string name="studio_xypad_preset_snappy">Snappy 1.8s</string>
-    <string name="studio_xypad_preset_balanced">Balanced 2.5s</string>
-    <string name="studio_xypad_preset_cinema">Cinema 3.0s</string>
-    <string name="studio_meta_title">Clip Details</string>
-    <string name="studio_meta_source_duration">Source %1$s</string>
-    <string name="studio_action_create">Create &amp; Save Motion Photo</string>
-    <string name="studio_result_title">Motion Photo Saved to Gallery</string>
-    <string name="studio_result_meta">Video %1$s · Total %2$s · Cover +%3$s</string>
-    <string name="studio_action_send_iphone_scan">Send to iPhone (Scan)</string>
-    <string name="studio_action_host_qr">Host Share QR</string>
-    <string name="studio_action_open_gallery">Open in Gallery</string>
-    <string name="studio_status_probing">Reading video metadata…</string>
-    <string name="studio_status_creating">Remuxing clip &amp; packaging Motion Photo…</string>
-    <string name="studio_status_created_ok">Saved Motion Photo to %1$s (%2$s)</string>
-    <string name="studio_error_probe_failed">Could not open video: %1$s</string>
-    <string name="studio_error_create_failed">Motion Photo creation failed: %1$s</string>
+    <!-- Studio: preview -->
+    <string name="preview_original">Original</string>
+    <string name="preview_lock_screen">Lock Screen</string>
+    <string name="preview_loading">Loading…</string>
+    <string name="preview_a11y">Preview at %1$s</string>
+    <string name="preview_play">Play Preview</string>
+    <string name="preview_stop">Stop Preview</string>
+    <string name="preview_loop">Loop the preview</string>
+    <string name="fullscreen_open">Full Screen</string>
+    <string name="fullscreen_close">Close Full Screen</string>
+    <string name="video_fps">%1$d fps</string>
+    <string name="video_sound">Sound</string>
 
-    <!-- Studio: Fit, Motion and Collage -->
-    <string name="studio_adjust_fit">Fit</string>
-    <string name="studio_adjust_motion">Motion</string>
-    <string name="studio_adjust_collage">Collage</string>
-    <string name="studio_action_play">Play Preview</string>
-    <string name="studio_action_stop">Stop</string>
-    <string name="studio_action_loop">Loop</string>
-    <string name="studio_fit_original">Original</string>
-    <string name="studio_fit_fill">Fill Screen</string>
-    <string name="studio_fit_whole">Whole Video</string>
-    <string name="studio_fit_size">Size</string>
-    <string name="studio_fit_background">Background</string>
-    <string name="studio_fit_blur">Blur</string>
-    <string name="studio_fit_black">Black</string>
-    <string name="studio_fit_hint">Drag the picture to move it, pinch to resize.</string>
-    <string name="studio_fit_original_hint">Keeps the shape of the video.</string>
-    <string name="studio_panel_top">Top</string>
-    <string name="studio_panel_middle">Middle</string>
-    <string name="studio_panel_bottom">Bottom</string>
-    <string name="studio_panel_left">Left</string>
-    <string name="studio_panel_right">Right</string>
-    <string name="studio_panel_zoom">Zoom</string>
-    <string name="studio_panel_reset">Reset Panel</string>
-    <string name="studio_curve_linear">Linear</string>
-    <string name="studio_curve_fast_start">Fast Start</string>
-    <string name="studio_curve_fast_end">Fast End</string>
-    <string name="studio_curve_smooth_s">Smooth S</string>
-    <string name="studio_curve_linear_hint">The original speed.</string>
-    <string name="studio_curve_fast_start_hint">Starts fast, then slows into the main frame.</string>
-    <string name="studio_curve_fast_end_hint">Starts slowly, then speeds up into the main frame.</string>
-    <string name="studio_curve_smooth_s_hint">Slow at both ends, fast in the middle.</string>
-    <string name="studio_curve_strength">Strength</string>
-    <string name="studio_curve_off">Off</string>
-    <string name="studio_collage_stacked">Stacked</string>
-    <string name="studio_collage_side_by_side">Side-by-Side</string>
-    <string name="studio_collage_add">Add Video</string>
-    <string name="studio_collage_change">Change</string>
-    <string name="studio_collage_remove">Remove collage video</string>
-    <string name="studio_collage_hint">Up to 3 videos in one wallpaper. A shorter one starts again.</string>
-    <string name="studio_badge_rendered">Encoded once with your changes</string>
-    <string name="studio_status_rendering">Applying your changes…</string>
+    <!-- Studio: timeline -->
+    <string name="tool_timeline">Timeline</string>
+    <string name="tool_framing">Framing</string>
+    <string name="tool_motion">Motion</string>
+    <string name="timeline_start">Start</string>
+    <string name="timeline_end">End</string>
+    <string name="timeline_clip">Clip range</string>
+    <string name="timeline_main">Main Frame</string>
+    <string name="timeline_help">Drag a blue handle to change the start or end, or the bar between them to move the whole clip. On the green pad, drag the dot: right for a later main frame, up for a longer clip. The green area is best for the iPhone Lock Screen (1.5–3.0s). The motion stops at the main frame.</string>
+    <string name="pad_zone">Best for iPhone</string>
+    <string name="pad_axis_x">Main frame →</string>
+    <string name="pad_axis_y">↑ Length</string>
+    <string name="pad_a11y">Pad for the main frame and the length of the clip</string>
+    <string name="pad_later">Later main frame</string>
+    <string name="pad_earlier">Earlier main frame</string>
+    <string name="pad_longer">Longer clip</string>
+    <string name="pad_shorter">Shorter clip</string>
+    <string name="pad_short">Short 1.8s</string>
+    <string name="pad_medium">Medium 2.5s</string>
+    <string name="pad_long">Long 3.0s</string>
+
+    <!-- Studio: framing and motion -->
+    <string name="tool_keeps_original">Turn off “Keep original video” to change this</string>
+    <string name="framing_help">Drag the picture to move it and pinch to resize it. Add up to 2 more videos for a collage, then tap a video to adjust only that one. A shorter video starts again when it ends. The video is encoded once.</string>
+    <string name="motion_help">Choose how the speed changes on the way to the main frame. The length and the sound stay the same. The video is encoded once.</string>
+    <string name="adjust_size">Size</string>
+    <string name="adjust_fill">Fill Screen</string>
+    <string name="adjust_fit">Whole Video</string>
+    <string name="adjust_background">Background</string>
+    <string name="adjust_blur">Blur</string>
+    <string name="adjust_black">Black</string>
+    <string name="adjust_strength">Strength</string>
+    <string name="curve_linear">Linear</string>
+    <string name="curve_fast_start">Fast Start</string>
+    <string name="curve_fast_end">Fast End</string>
+    <string name="curve_smooth">Smooth</string>
+    <string name="collage_stacked">Stacked</string>
+    <string name="collage_side_by_side">Side-by-Side</string>
+    <string name="collage_add">Add Video</string>
+    <string name="collage_main">Video</string>
+    <string name="collage_top">Top</string>
+    <string name="collage_middle">Middle</string>
+    <string name="collage_bottom">Bottom</string>
+    <string name="collage_left">Left</string>
+    <string name="collage_right">Right</string>
+    <string name="collage_reset">Reset Panel</string>
+    <string name="collage_remove">Remove Video</string>
+
+    <!-- Studio: checks -->
+    <string name="verdict_pass">Ready for iPhone Lock Screen</string>
+    <string name="verdict_risk">Ready, with a warning</string>
+    <string name="verdict_fail">May not move on the iPhone Lock Screen</string>
+    <string name="verdict_score_a11y">iPhone Lock Screen score %1$d out of 100</string>
+    <string name="checks_passed">Checks passed: %1$d</string>
+    <string name="check_length">Length</string>
+    <string name="check_length_value">%1$.2fs</string>
+    <string name="check_length_warn">%1$.2fs. 1.5–3.0s works best</string>
+    <string name="check_length_fail">%1$.2fs. Choose 1.5–3.0s</string>
+    <string name="check_rate">Frame rate</string>
+    <string name="check_rate_high">High frame rate</string>
+    <string name="check_rate_low">Low frame rate</string>
+    <string name="check_rate_high_detail">%1$.0f fps. The iPhone limit is 60</string>
+    <string name="check_rate_low_detail">%1$.1f fps. At least 24 moves smoothly</string>
+    <string name="check_rate_adjusted">Adjusted frame rate</string>
+    <string name="check_main">Main frame</string>
+    <string name="check_main_value">+%1$.2fs</string>
+    <string name="check_before">Frames before main frame</string>
+    <string name="check_before_warn">Main frame a little early</string>
+    <string name="check_before_warn_detail">%1$d frames before it. 14 or more works best</string>
+    <string name="check_before_fail">Main frame too early</string>
+    <string name="check_before_fail_detail">%1$d frames before it. Move it later</string>
+    <string name="check_size">Size</string>
+    <string name="check_size_smaller">%1$s (photo stays %2$s)</string>
+    <string name="check_size_warn">Large for the iPhone Lock Screen</string>
+    <string name="check_size_warn_detail">%1$s. The iPhone app makes it smaller</string>
+    <string name="check_motion">Smooth motion</string>
+    <string name="check_motion_value">%1$d frames</string>
+    <string name="check_motion_warn">%1$d still frames, %2$d cuts. It may stutter</string>
+    <string name="check_motion_fail">%1$d still frames, %2$d cuts. Choose another part</string>
+    <string name="fix_button">Fix for iPhone</string>
+    <string name="fix_video">Video</string>
+
+    <!-- Studio: create and result -->
+    <string name="keep_title">Keep original video</string>
+    <string name="keep_help">On: the video is copied without re-encoding, so no quality is lost. The iPhone app makes a video smaller when it is too large for the Lock Screen. Off: it is encoded once in high quality when it needs a change to fit. The photo keeps its full size unless you change the framing.</string>
+    <string name="keep_encoded">Encoded once to fit the iPhone Lock Screen</string>
+    <string name="keep_copied">Copied as it is, with no quality loss</string>
+    <string name="keep_small">Small video: motion may not work on the iPhone Lock Screen</string>
+    <string name="create_button">Create Motion Photo</string>
+    <string name="create_copying">Copying the video…</string>
+    <string name="create_encoding">Encoding the video…</string>
+    <string name="create_saving">Saving to Gallery…</string>
+    <string name="result_title">Saved to Gallery</string>
+    <string name="result_not_ready">It may not move on the iPhone Lock Screen</string>
+    <string name="result_original">Original quality</string>
+    <string name="result_encoded">Encoded once</string>
+    <string name="result_send_iphone">Send to iPhone</string>
+    <string name="open_gallery">Open Gallery</string>
+    <string name="result_details">Technical details</string>
+    <string name="result_file">File</string>
+    <string name="result_folder">Folder</string>
+    <string name="result_total">File size</string>
+    <string name="result_video">Video inside</string>
+    <string name="studio_error_probe">Could not open the video: %1$s</string>
+    <string name="studio_error_create">Could not create the Motion Photo: %1$s</string>
     <string name="studio_error_preview">The preview could not be played.</string>
 
-    <!-- Recent tab -->
-    <string name="recent_title">Recent Motion Photos</string>
-    <string name="recent_empty_title">No Recent Motion Photos Yet</string>
-    <string name="recent_empty_desc">Motion Photos you create in Studio or receive from iPhone/PC appear here for one-tap Gallery viewing and instant QR sharing.</string>
-    <string name="recent_action_go_studio">Open Studio</string>
-    <string name="recent_source_studio">Created in Studio</string>
+    <!-- Recent -->
+    <string name="recent_count">%1$d items</string>
+    <string name="recent_clear">Clear</string>
+    <string name="recent_clear_title">Clear Recent History?</string>
+    <string name="recent_clear_message">Your photos in the Gallery are not deleted.</string>
+    <string name="cancel">Cancel</string>
+    <string name="recent_delete">Delete</string>
+    <string name="recent_empty_title">Nothing here yet</string>
+    <string name="recent_empty_text">Motion Photos you create or receive are kept here.</string>
+    <string name="recent_open_studio">Open Studio</string>
+    <string name="recent_source_studio">Studio</string>
     <string name="recent_source_received">Received</string>
-    <string name="recent_badge_seft">Samsung SEFT + XMP</string>
-    <string name="recent_badge_xmp">Google XMP</string>
-    <string name="recent_action_gallery">Gallery</string>
-    <string name="recent_action_host_qr">Share QR</string>
-    <string name="recent_action_scan_send">Scan-Send</string>
-    <string name="recent_action_delete">Remove from history</string>
-    <string name="error_open_gallery">Unable to open this photo in Gallery.</string>
+    <string name="recent_not_iphone">May not move on iPhone Lock Screen</string>
+    <string name="recent_not_samsung">May not move in Samsung Gallery</string>
+    <string name="recent_share_a11y">Send %1$s by QR code</string>
+    <string name="error_open_gallery">The Gallery could not open this photo.</string>
 
-    <!-- Scan tab: Receive -->
-    <string name="receive_card_title">Scan to Receive Motion Photo</string>
-    <string name="receive_card_desc">Scan a QR code from LivePhoto Studio (PC/Mac), iPhone LivePhoto Receiver, or another Android to save directly into your Gallery.</string>
-    <string name="action_scan_receive">Scan QR to Receive</string>
-
-    <!-- Scan tab: Send -->
-    <string name="send_card_title">Send Motion Photo via QR</string>
-    <string name="send_card_desc">Pick an Android Motion Photo (or video) and scan the Upload QR on iPhone or PC to transfer losslessly over Wi-Fi.</string>
-    <string name="action_pick_media">Pick Motion Photo / Video</string>
-    <string name="action_change_media">Change File</string>
-    <string name="action_scan_send">Scan QR to Send</string>
-    <string name="badge_motion_verified">Motion Photo Verified (MP4 %1$s)</string>
-    <string name="badge_video_file">Video File (%1$s)</string>
-    <string name="badge_still_only">Standard JPEG (no embedded video)</string>
-    <string name="shared_from_sheet">Received from Share Sheet</string>
-
-    <!-- Scan tab: Manual URL -->
-    <string name="manual_url_title">Manual LAN Link</string>
-    <string name="manual_url_hint">http://192.168.x.x:port/token/</string>
-    <string name="action_manual_receive">Download</string>
-    <string name="action_manual_send">Upload</string>
-
-    <!-- Host tab -->
-    <string name="host_send_title">Share Motion Photo via QR</string>
-    <string name="host_send_desc">Pick a Motion Photo from Gallery to host a local Wi-Fi QR code. iPhone, PC, or any browser can scan and download it.</string>
-    <string name="action_host_send">Pick &amp; Create QR</string>
-    <string name="host_receive_title">Receive via Local QR</string>
-    <string name="host_receive_desc">Open a local upload QR code on this device so iPhone, PC, or another phone can send Motion Photos directly into DCIM/LivePhotoStudio.</string>
-    <string name="action_host_receive">Start Receive QR</string>
-
-    <!-- Active host session -->
-    <string name="host_active_sending">Sharing Motion Photo</string>
-    <string name="host_active_receiving">Waiting for Motion Photos</string>
-    <string name="host_scan_hint_send">Scan with iPhone, PC, or Android on the same Wi-Fi / Hotspot</string>
-    <string name="host_scan_hint_receive">Scan with another phone or open the link in a browser to upload</string>
-    <string name="host_downloads_count">Downloads: %1$d</string>
-    <string name="host_received_count">Saved to Gallery: %1$d</string>
-    <string name="action_copy_link">Copy Link</string>
-    <string name="action_stop_server">Stop Sharing</string>
-    <string name="link_copied">LAN link copied</string>
-    <string name="endpoint_hotspot">Hotspot (%1$s)</string>
-    <string name="endpoint_wifi">Wi-Fi (%1$s)</string>
+    <!-- Transfer -->
+    <string name="peer_iphone">iPhone</string>
+    <string name="peer_computer">Computer</string>
+    <string name="card_send_iphone">Send to iPhone</string>
+    <string name="card_send_iphone_text">Scan the code in the iPhone app</string>
+    <string name="card_send_iphone_help">On the iPhone, open Transfer in LivePhoto Studio and choose Receive from Android. Pick a Motion Photo here, then scan the code. The iPhone saves it as a Live Photo.</string>
+    <string name="card_receive_iphone">Receive from iPhone</string>
+    <string name="card_receive_iphone_text">Saved as a Motion Photo</string>
+    <string name="card_receive_iphone_help">On the iPhone, open Transfer in LivePhoto Studio, choose Send to Android and pick a Live Photo. Then scan its code here. It is saved to your Gallery as a Motion Photo.</string>
+    <string name="browser_prompt">Or without an app, in a browser</string>
+    <string name="card_show_send">Send with a Code</string>
+    <string name="card_show_send_text">The other device opens it in a browser</string>
+    <string name="card_show_send_help">Pick a Motion Photo to show a QR code here. Any phone or computer on the same network can scan it and download the original file. An iPhone browser saves a photo that does not move; use Send to iPhone for a Live Photo.</string>
+    <string name="card_show_receive">Receive with a Code</string>
+    <string name="card_show_receive_text">The other device uploads it in a browser</string>
+    <string name="card_show_receive_help">Shows a QR code here. Another phone or computer scans it and uploads an original Motion Photo, which is saved to your Gallery.</string>
+    <string name="wifi_tip">Use the same Wi-Fi or hotspot.</string>
+    <string name="card_receive_pc">Receive from Computer</string>
+    <string name="card_receive_pc_text">Scan the code in LivePhoto Studio</string>
+    <string name="card_receive_pc_help">On your Mac or PC, choose Send to Phone in LivePhoto Studio and scan its code. The Motion Photo is saved to your Gallery.</string>
+    <string name="card_send_pc">Send to Computer</string>
+    <string name="card_send_pc_text">Sends the original file</string>
+    <string name="card_send_pc_help">On your Mac or PC, choose Import from Phone in LivePhoto Studio. Pick a Motion Photo or video here, then scan the code. The file is sent unchanged.</string>
+    <string name="link_prompt">Or paste the link</string>
+    <string name="link_example">http://192.168.x.x:port/…</string>
+    <string name="link_receive">Receive</string>
+    <string name="link_send">Send</string>
+    <string name="file_motion">Motion Photo · %1$s</string>
+    <string name="file_video">Video · %1$s</string>
+    <string name="file_still">Photo without motion · %1$s</string>
+    <string name="file_forget">Do not send this file</string>
+    <string name="session_sending">Send with a Code</string>
+    <string name="session_receiving">Receive with a Code</string>
+    <string name="session_wait_send">Scan with the other device to save it.</string>
+    <string name="session_wait_receive">Scan with the other device, then choose a Motion Photo.</string>
+    <string name="session_downloads">Downloads: %1$d</string>
+    <string name="session_saved">Saved to Gallery: %1$d</string>
+    <string name="session_failed">Could not save it. Upload an original Motion Photo.</string>
+    <string name="session_latest">Last saved</string>
+    <string name="session_qr">QR code</string>
+    <string name="session_copy">Copy Link</string>
+    <string name="session_copied">Copied</string>
+    <string name="session_stop">Stop</string>
+    <string name="network_hotspot">Hotspot (%1$s)</string>
+    <string name="network_wifi">Wi-Fi (%1$s)</string>
 
     <!-- Scanner -->
-    <string name="scanner_title_receive">Scan Sender QR Code</string>
-    <string name="scanner_title_send">Scan Receiver QR Code</string>
-    <string name="scanner_hint">Point camera at the QR code shown on iPhone, PC, or Android</string>
-    <string name="scanner_permission_needed">Camera permission is needed to scan LAN transfer QR codes.</string>
-    <string name="action_grant_camera">Grant Camera Permission</string>
+    <string name="scanner_title_receive">Scan the Sender’s Code</string>
+    <string name="scanner_title_send">Scan the Receiver’s Code</string>
+    <string name="scanner_hint">Point the camera at the QR code on the other device</string>
+    <string name="scanner_permission_needed">The camera is needed to scan the QR code.</string>
+    <string name="action_grant_camera">Allow Camera</string>
     <string name="action_close">Close</string>
 
-    <!-- Status & errors -->
-    <string name="status_downloading">Downloading Motion Photo…</string>
-    <string name="status_uploading">Uploading %1$s…</string>
+    <!-- Transfer status and errors -->
+    <string name="status_working">Preparing…</string>
+    <string name="status_downloading">Receiving the Motion Photo…</string>
+    <string name="status_uploading">Sending %1$s…</string>
     <string name="status_saving_gallery">Saving to Gallery…</string>
     <string name="status_saved_gallery">Saved to %1$s (%2$s)</string>
-    <string name="status_uploaded_ok">Sent %1$s successfully</string>
-    <string name="status_dismiss">Dismiss</string>
+    <string name="status_uploaded">Sent %1$s</string>
     <string name="status_host_expired">Sharing stopped after 10 minutes. Start it again to continue.</string>
-    <string name="error_no_network">No Wi-Fi or Hotspot LAN IPv4 address found. Connect to Wi-Fi or enable Hotspot and retry.</string>
-    <string name="error_invalid_url">Invalid LAN transfer URL. Please scan a LivePhoto Studio / Receiver QR code.</string>
-    <string name="error_no_file_selected">Please pick a Motion Photo or video first.</string>
-    <string name="error_not_motion_photo">The selected JPEG does not contain an embedded Motion Photo video.</string>
-    <string name="error_transfer_failed">Transfer failed: %1$s</string>
-    <string name="error_server_failed">Could not start local server: %1$s</string>
-    <string name="studio_fullscreen_open">Full-Screen Inspect</string>
-    <string name="studio_fullscreen_close">Close Full Screen</string>
+    <string name="error_no_network">No Wi-Fi or hotspot found. Connect to Wi-Fi or turn on the hotspot, then try again.</string>
+    <string name="error_invalid_url">This is not a LivePhoto Studio code or link.</string>
+    <string name="error_no_file_selected">Choose a Motion Photo or video first.</string>
+    <string name="error_not_motion_photo">This photo has no motion. Choose an original Motion Photo.</string>
+    <string name="error_transfer">Transfer failed: %1$s</string>
+    <string name="error_server">Could not start sharing: %1$s</string>
 </resources>

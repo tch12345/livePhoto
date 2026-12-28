@@ -72,6 +72,15 @@ class RecentHistoryStore(
         }
     }
 
+    /** Empties the list and removes the app's own copies. The photos in the Gallery stay. */
+    suspend fun clear(): List<RecentHistoryItem> = withContext(Dispatchers.IO) {
+        synchronized(lock) {
+            readAllLocked().forEach { item -> item.localCopyPath?.let { runCatching { File(it).delete() } } }
+            writeAllLocked(emptyList())
+            emptyList()
+        }
+    }
+
     suspend fun saveLocalCopy(id: String, filename: String, bytes: ByteArray): File =
         withContext(Dispatchers.IO) {
             val dir = copiesDir()
@@ -127,6 +136,8 @@ class RecentHistoryStore(
                 decodeSampledUri(uri, targetPx)
             }.getOrNull()
         }
+
+    suspend fun loadThumbnail(file: File): Bitmap? = withContext(Dispatchers.IO) { decodeSampledFile(file, 240) }
 
     private fun decodeSampledFile(file: File, targetPx: Int): Bitmap? {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }

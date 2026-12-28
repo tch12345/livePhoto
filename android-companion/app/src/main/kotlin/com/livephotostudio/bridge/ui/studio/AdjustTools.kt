@@ -1,0 +1,350 @@
+package com.livephotostudio.bridge.ui.studio
+
+import android.graphics.Bitmap
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import com.livephotostudio.bridge.R
+import com.livephotostudio.bridge.domain.ClipEdit
+import com.livephotostudio.bridge.domain.CollageLayout
+import com.livephotostudio.bridge.domain.MotionCurve
+import com.livephotostudio.bridge.domain.PanelFraming
+import com.livephotostudio.bridge.domain.StudioCanvas
+import com.livephotostudio.bridge.domain.StudioTrimPlan
+import com.livephotostudio.bridge.domain.StudioVideoInfo
+import com.livephotostudio.bridge.domain.fitZoom
+import com.livephotostudio.bridge.ui.BridgeUiEvent
+import com.livephotostudio.bridge.ui.BridgeUiState
+import com.livephotostudio.bridge.ui.components.AppSlider
+import com.livephotostudio.bridge.ui.components.PillButton
+import com.livephotostudio.bridge.ui.components.Segmented
+import com.livephotostudio.bridge.ui.components.shrinkToFit
+import com.livephotostudio.bridge.ui.theme.App
+import com.livephotostudio.bridge.ui.theme.Type
+import com.livephotostudio.bridge.ui.theme.digits
+import com.livephotostudio.bridge.ui.theme.weight
+import kotlin.math.exp
+import kotlin.math.ln
+import kotlin.math.roundToInt
+
+private fun percent(value: Double) = "${(value * 100).roundToInt()}%"
+
+/** A name, its slider and the value, on one line. */
+@Composable
+private fun SliderRow(
+    label: String,
+    value: Float,
+    valueText: String,
+    enabled: Boolean,
+    onChange: (Float) -> Unit,
+    onHold: (Boolean) -> Unit,
+) {
+    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, style = Type.subheadline)
+        AppSlider(value, onChange, label, valueText, Modifier.weight(1f), enabled = enabled, onHold = onHold)
+        Text(
+            valueText,
+            style = Type.subheadline.digits(),
+            color = App.colors.secondary,
+            textAlign = TextAlign.End,
+            modifier = Modifier.widthIn(min = 46.dp),
+        )
+    }
+}
+
+/** Size, position and background of the picture, or the videos of a collage. */
+@Composable
+internal fun FramingTools(
+    state: BridgeUiState,
+    video: StudioVideoInfo,
+    enabled: Boolean,
+    onAddVideo: () -> Unit,
+    onEvent: (BridgeUiEvent) -> Unit,
+    onHold: (Boolean) -> Unit,
+) {
+    val edit = state.studioEdit
+    val panel = if (edit.isCollage) state.studioPanel else 0
+    val framing = edit.framingOf(panel)
+    fun frame(next: PanelFraming) = onEvent(
+        BridgeUiEvent.StudioEditChanged(
+            if (edit.isCollage) {
+                edit.copy(panels = edit.panels.mapIndexed { index, one -> if (index == panel) next else one })
+            } else {
+                edit.copy(framing = next)
+            },
+        ),
+    )
+
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            val videos = listOf(video) + edit.collageVideos
+            videos.forEachIndexed { index, one ->
+                VideoSlot(
+                    picture = if (index == 0) state.studioCoverPreview else state.studioCollageStills[one.uriString],
+                    name = panelName(edit, index),
+                    isActive = edit.isCollage && index == panel,
+                    enabled = enabled,
+                    onClick = { onEvent(BridgeUiEvent.StudioPanelSelected(index)) },
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            if (videos.size < ClipEdit.MAX_VIDEOS) AddSlot(enabled, onAddVideo, Modifier.weight(1f))
+        }
+
+        if (edit.isCollage) {
+            Segmented(
+                listOf(
+                    CollageLayout.ROWS to stringResource(R.string.collage_stacked),
+                    CollageLayout.COLUMNS to stringResource(R.string.collage_side_by_side),
+                ),
+                edit.layout,
+                onSelect = { onEvent(BridgeUiEvent.StudioEditChanged(edit.copy(layout = it))) },
+                enabled = enabled,
+            )
+        }
+
+        // Logarithmic, so each step changes the size by the same proportion.
+        val smallest = if (edit.isCollage) 1.0 else fitZoom(video) / 2
+        val range = ln(ClipEdit.MAX_ZOOM / smallest)
+        SliderRow(
+            stringResource(R.string.adjust_size),
+            (ln(framing.zoom / smallest) / range).toFloat(),
+            percent(framing.zoom),
+            enabled,
+            onChange = { frame(framing.copy(zoom = smallest * exp(it * range))) },
+            onHold = onHold,
+        )
+
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (edit.isCollage) {
+                PillButton(
+                    stringResource(R.string.collage_reset),
+                    onClick = { frame(PanelFraming()) },
+                    modifier = Modifier.weight(1f),
+                    enabled = enabled && framing != PanelFraming(),
+                )
+                if (panel > 0) {
+                    PillButton(
+                        stringResource(R.string.collage_remove),
+                        onClick = { onEvent(BridgeUiEvent.StudioCollageVideoRemoved(panel)) },
+                        modifier = Modifier.weight(1f),
+                        enabled = enabled,
+                    )
+                }
+            } else {
+                PillButton(stringResource(R.string.adjust_fill), { frame(PanelFraming()) }, Modifier.weight(1f), enabled = enabled)
+                PillButton(stringResource(R.string.adjust_fit), { frame(PanelFraming(fitZoom(video))) }, Modifier.weight(1f), enabled = enabled)
+            }
+        }
+
+        if (!edit.isCollage) {
+            val drawn = edit.drawn(0, video)
+            val isVisible = drawn.x > 0.5 || drawn.y > 0.5 ||
+                drawn.x + drawn.width < StudioCanvas.WIDTH - 0.5 || drawn.y + drawn.height < StudioCanvas.HEIGHT - 0.5
+            Row(
+                Modifier.alpha(if (isVisible) 1f else 0.45f),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(Modifier.weight(1f)) {
+                    Text(
+                        stringResource(R.string.adjust_background),
+                        style = Type.subheadline, maxLines = 1, softWrap = false, modifier = Modifier.shrinkToFit(),
+                    )
+                }
+                Segmented(
+                    listOf(true to stringResource(R.string.adjust_blur), false to stringResource(R.string.adjust_black)),
+                    edit.blurredBackground,
+                    onSelect = { onEvent(BridgeUiEvent.StudioEditChanged(edit.copy(blurredBackground = it))) },
+                    modifier = Modifier.widthIn(max = 200.dp),
+                    enabled = enabled && isVisible,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun panelName(edit: ClipEdit, index: Int): String {
+    val last = edit.collageVideos.size
+    val columns = edit.layout == CollageLayout.COLUMNS
+    return stringResource(
+        when {
+            !edit.isCollage -> R.string.collage_main
+            index == 0 -> if (columns) R.string.collage_left else R.string.collage_top
+            index == last -> if (columns) R.string.collage_right else R.string.collage_bottom
+            else -> R.string.collage_middle
+        },
+    )
+}
+
+@Composable
+private fun VideoSlot(
+    picture: Bitmap?,
+    name: String,
+    isActive: Boolean,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier,
+) {
+    val shape = RoundedCornerShape(10.dp)
+    Box(
+        modifier.height(60.dp).clip(shape).background(Color.Black)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .semantics(mergeDescendants = true) { selected = isActive },
+    ) {
+        if (picture != null) Image(picture.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+        Text(
+            name,
+            style = Type.caption2.weight(FontWeight.SemiBold),
+            color = Color.White,
+            modifier = Modifier.align(Alignment.BottomStart).padding(5.dp)
+                .background(Color.Black.copy(alpha = 0.6f), CircleShape).padding(horizontal = 6.dp, vertical = 2.dp),
+        )
+        if (isActive) Box(Modifier.fillMaxSize().border(2.5.dp, App.colors.accent, shape))
+    }
+}
+
+@Composable
+private fun AddSlot(enabled: Boolean, onClick: () -> Unit, modifier: Modifier) {
+    val dash = App.colors.secondary.copy(alpha = 0.27f)
+    Column(
+        modifier.heightIn(min = 60.dp).clip(RoundedCornerShape(10.dp))
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .drawBehind {
+                drawRoundRect(
+                    dash,
+                    cornerRadius = CornerRadius(10.dp.toPx()),
+                    style = Stroke(1.dp.toPx(), pathEffect = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 3.dp.toPx()))),
+                )
+            },
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
+    ) {
+        Icon(Icons.Rounded.Add, null, tint = App.colors.accent, modifier = Modifier.size(20.dp))
+        Text(stringResource(R.string.collage_add), style = Type.caption, color = App.colors.accent, textAlign = TextAlign.Center)
+    }
+}
+
+/** How the speed changes on the way to the main frame. */
+@Composable
+internal fun MotionTools(
+    state: BridgeUiState,
+    plan: StudioTrimPlan,
+    moment: PlayedMoment?,
+    enabled: Boolean,
+    onEvent: (BridgeUiEvent) -> Unit,
+    onHold: (Boolean) -> Unit,
+) {
+    val edit = state.studioEdit
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Segmented(
+            listOf(
+                MotionCurve.LINEAR to stringResource(R.string.curve_linear),
+                MotionCurve.EASE_OUT to stringResource(R.string.curve_fast_start),
+                MotionCurve.EASE_IN to stringResource(R.string.curve_fast_end),
+                MotionCurve.EASE_IN_OUT to stringResource(R.string.curve_smooth),
+            ),
+            if (edit.changesSpeed) edit.curve else MotionCurve.LINEAR,
+            onSelect = { curve ->
+                val next = when {
+                    curve == MotionCurve.LINEAR -> edit.copy(strength = 0.0)
+                    edit.changesSpeed -> edit.copy(curve = curve)
+                    else -> edit.copy(curve = curve, strength = ClipEdit.NEW_STRENGTH)
+                }
+                onEvent(BridgeUiEvent.StudioEditChanged(next, replay = true))
+            },
+            enabled = enabled,
+        )
+
+        MotionGraph(state.activeEdit, plan, moment)
+
+        SliderRow(
+            stringResource(R.string.adjust_strength),
+            (edit.strength / ClipEdit.MAX_STRENGTH).toFloat(),
+            percent(edit.strength),
+            enabled,
+            onChange = {
+                // Steps of 5%.
+                onEvent(BridgeUiEvent.StudioEditChanged(edit.copy(strength = (it * ClipEdit.MAX_STRENGTH * 20).roundToInt() / 20.0)))
+            },
+            onHold = { held ->
+                onHold(held)
+                if (!held && state.studioPlayback == null) onEvent(BridgeUiEvent.StudioReplay)
+            },
+        )
+    }
+}
+
+/** Time runs to the right, the shown moment of the video upwards. The yellow line is the main frame. */
+@Composable
+private fun MotionGraph(edit: ClipEdit, plan: StudioTrimPlan, moment: PlayedMoment?) {
+    val colors = App.colors
+    Canvas(Modifier.fillMaxWidth().height(96.dp).background(colors.well, RoundedCornerShape(12.dp))) {
+        val inset = 8.dp.toPx()
+        val width = size.width - inset * 2
+        val height = size.height - inset * 2
+        val length = plan.clipDurationMs / 1000.0
+        val cover = plan.keyframeOffsetSec
+        fun point(time: Double) = Offset(
+            inset + width * (time / length).toFloat(),
+            inset + height * (1 - edit.sourceTime(length, cover, time) / length).toFloat(),
+        )
+        val x = point(cover).x
+        drawLine(
+            colors.yellow, Offset(x, inset), Offset(x, inset + height), 1.5.dp.toPx(),
+            pathEffect = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 3.dp.toPx())),
+        )
+        val way = Path().apply {
+            point(0.0).let { moveTo(it.x, it.y) }
+            for (step in 1..60) point(length * step / 60).let { lineTo(it.x, it.y) }
+        }
+        drawPath(way, colors.accent, style = Stroke(2.5.dp.toPx(), cap = StrokeCap.Round))
+        if (moment != null) {
+            val dot = point(moment.time.coerceAtMost(length))
+            drawCircle(colors.accent, 6.dp.toPx(), dot)
+            drawCircle(Color.White, 6.dp.toPx(), dot, style = Stroke(2.dp.toPx()))
+        }
+    }
+}
