@@ -1,0 +1,194 @@
+/* ==========================================================================
+   v0.7: Two-Tier Inspector, Pro Framing Presets, Full-Screen & Official Audit
+   ========================================================================== */
+
+.stage-overlay-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.stage-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0;
+  border-radius: 7px;
+  border: 0.5px solid var(--border);
+  background: var(--bg-popover);
+  color: var(--text-primary);
+  font-size: 11.5px;
+  font-weight: 500;
+  backdrop-filter: saturate(180%) blur(14px);
+  -webkit-backdrop-filter: saturate(180%) blur(14px);
+  transition: background var(--duration-fast) var(--ease-out), border-color var(--duration-fast) var(--ease-out);
+  width: 30px;
+  justify-content: center;
+}
+
+.stage-icon-btn:hover {
+  background: var(--bg-elevated);
+  border-color: var(--border-strong);
+}
+
+.framing-preset-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 0.5px solid var(--border);
+  background: var(--bg-elevated);
+  text-align: center;
+  transition: background var(--duration-fast) var(--ease-out), border-color var(--duration-fast) var(--ease-out);
+  justify-content: center;
+  min-height: 32px;
+}
+
+.framing-preset-btn:hover {
+  background: var(--surface-hover);
+  border-color: var(--border-strong);
+}
+
+.framing-preset-btn.active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
+
+.fp-title {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text-primary);
+}
+
+.framing-preset-btn.active .fp-title {
+  color: var(--accent);
+}
+
+.icon-audit {
+  background: var(--surface-hover);
+  color: var(--text-secondary);
+}
+
+.icon-bluetooth {
+  background: var(--surface-hover);
+  color: var(--text-secondary);
+}
+
+.platform-windows .delivery-card-audit { order: 0; }
+.platform-windows .delivery-card-bluetooth { order: 4; }
+.platform-windows .delivery-card-export { order: 5; }
+.platform-windows .delivery-card-finder { order: 6; }
+
+/* Full-Screen Inspection Overlay */
+.fullscreen-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 78;
+  display: flex;
+  flex-direction: column;
+  background: #090A0E;
+  color: #F5F5F7;
+}
+
+.fullscreen-backdrop[hidden] {
+  display: none;
+}
+
+.fullscreen-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 18px;
+  background: rgba(18, 19, 24, 0.85);
+  border-bottom: 0.5px solid rgba(255, 255, 255, 0.12);
+  backdrop-filter: saturate(180%) blur(18px);
+  -webkit-backdrop-filter: saturate(180%) blur(18px);
+}
+
+.fullscreen-topbar-left,
+.fullscreen-topbar-center,
+.fullscreen-topbar-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.fs-verdict-pill {
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  background: rgba(255, 255, 255, 0.12);
+  color: #F5F5F7;
+}
+
+.fs-verdict-pill.pass {
+  background: rgba(52, 199, 89, 0.22);
+  color: #5CE17B;
+}
+
+.fs-verdict-pill.risk {
+  background: rgba(255, 159, 10, 0.22);
+  color: #FFB340;
+}
+
+.fs-verdict-pill.fail {
+  background: rgba(255, 69, 58, 0.22);
+  color: #FF6961;
+}
+
+.fullscreen-stage {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  overflow: hidden;
+}
+
+.fullscreen-media-wrap {
+  max-width: 100%;
+  max-height: 100%;
+}
+
+.fullscreen-media-wrap.lockscreen-mode {
+  height: min(82vh, 860px);
+  width: auto;
+  aspect-ratio: 884 / 1920;
+}
+
+.fullscreen-hud {
+  position: absolute;
+  left: 20px;
+  bottom: 20px;
+  max-width: 440px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: rgba(18, 19, 24, 0.78);
+  border: 0.5px solid rgba(255, 255, 255, 0.14);
+  backdrop-filter: saturate(180%) blur(16px);
+  -webkit-backdrop-filter: saturate(180%) blur(16px);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11.5px;
+  color: rgba(245, 245, 247, 0.92);
+}
+
+.fullscreen-hud[hidden] {
+  display: none;
+}
+
+.fullscreen-topbar .segmented-control {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.fullscreen-topbar .seg-btn:not(.active) {
+  color: rgba(245, 245, 247, 0.72);
+}

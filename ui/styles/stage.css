@@ -1,0 +1,539 @@
+/* ==========================================================================
+   VIEW 1: STUDIO — Empty State
+   ========================================================================== */
+
+.studio-empty {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 32px;
+  background: var(--bg-primary);
+}
+
+.dropzone {
+  width: 100%;
+  max-width: 620px;
+  padding: 44px 28px;
+  border-radius: 12px;
+  border: 1.5px dashed var(--border-strong);
+  background: var(--bg-secondary);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  transition: border-color var(--duration-fast) var(--ease-out), background var(--duration-fast) var(--ease-out), transform var(--duration-fast) var(--ease-out);
+  outline: none;
+}
+
+.dropzone:hover,
+.dropzone:focus-visible {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.dropzone-glyph {
+  width: 68px;
+  height: 68px;
+  border-radius: 16px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--accent);
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-card);
+  margin-bottom: 18px;
+}
+
+.empty-title {
+  margin: 0 0 8px;
+  font-size: 18px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  color: var(--text-primary);
+}
+
+.empty-desc {
+  margin: 0 0 22px;
+  max-width: 400px;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--text-secondary);
+}
+
+.empty-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  margin-bottom: 0;
+}
+
+.btn-secondary.btn-lg {
+  height: 36px;
+  padding: 0 15px;
+  font-size: 13px;
+  border-radius: 7px;
+}
+
+/* ==========================================================================
+   VIEW 1: STUDIO — Active Workspace (Stage + 296px Inspector)
+   ========================================================================== */
+
+.studio-workspace {
+  display: flex;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+}
+
+.studio-stage-column {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-stage);
+}
+
+.stage-viewport {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  padding: 14px 20px 12px;
+  overflow: hidden;
+}
+
+.stage-overlay-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+  z-index: 2;
+}
+
+.live-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 13px;
+  background: var(--bg-popover);
+  backdrop-filter: saturate(180%) blur(16px);
+  -webkit-backdrop-filter: saturate(180%) blur(16px);
+  border: 0.5px solid var(--border);
+  color: var(--text-primary);
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  box-shadow: var(--shadow-card);
+}
+
+.live-badge:hover,
+.live-badge.playing {
+  color: var(--accent);
+}
+
+.live-badge:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.live-badge.playing svg {
+  animation: live-pulse 1s ease-in-out infinite;
+}
+
+@keyframes live-pulse {
+  50% { transform: scale(0.8); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .live-badge.playing svg {
+    animation: none;
+  }
+}
+
+.live-badge-sep {
+  width: 1px;
+  height: 10px;
+  background: var(--border-strong);
+}
+
+.live-badge .mono {
+  color: var(--text-primary);
+  font-weight: 500;
+  letter-spacing: 0;
+}
+
+.segmented-control {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: 7px;
+  background: var(--surface-active);
+  border: 0.5px solid var(--border);
+}
+
+.seg-btn {
+  height: 24px;
+  padding: 0 10px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  transition: background var(--duration-fast) var(--ease-out), color var(--duration-fast) var(--ease-out), box-shadow var(--duration-fast) var(--ease-out);
+}
+
+.seg-btn.active {
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
+}
+
+.preview-frame-host {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  container-type: size;
+}
+
+.preview-media-wrap {
+  position: relative;
+  max-width: 100%;
+  max-height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 10px;
+  overflow: hidden;
+  background: #0D0D0F;
+  box-shadow: var(--shadow-floating);
+  transition: all var(--duration-normal) var(--ease-out);
+}
+
+.preview-image {
+  display: block;
+  max-width: 100%;
+  max-height: 100cqh;
+  width: auto;
+  height: auto;
+  object-fit: contain;
+  transition: opacity var(--duration-fast) var(--ease-out);
+}
+
+.preview-video {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+/* In phone mode app.js sets the size and position, so the whole frame is always drawn. */
+.lockscreen-mode .preview-video {
+  inset: auto;
+  object-fit: fill;
+}
+
+.preview-backdrop {
+  position: absolute;
+  inset: -12%;
+  width: 124%;
+  height: 124%;
+  object-fit: cover;
+  filter: blur(16px) brightness(0.8);
+}
+
+.preview-media-wrap.lockscreen-mode {
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.preview-media-wrap.lockscreen-mode.dragging {
+  cursor: grabbing;
+}
+
+/* Realistic iPhone 16 Pro Lock Screen Frame */
+.preview-media-wrap.lockscreen-mode {
+  /* The picture area has the exact shape of the exported video. */
+  box-sizing: content-box;
+  height: min(460px, calc(100cqh - 12px), calc((100cqw - 12px) * 1920 / 884));
+  aspect-ratio: 884 / 1920;
+  max-width: none;
+  max-height: none;
+  width: auto;
+  border-radius: 42px;
+  border: 6px solid #2A2A2D;
+  box-shadow:
+    0 0 0 1px rgba(255, 255, 255, 0.18),
+    0 18px 44px rgba(0, 0, 0, 0.42);
+}
+
+/* Realistic iPad Landscape Lock Screen Frame */
+.preview-media-wrap.ipad-lockscreen-mode {
+  box-sizing: content-box;
+  width: min(620px, calc(100cqw - 24px), calc((100cqh - 26px) * 4 / 3));
+  max-height: none;
+  aspect-ratio: 4 / 3;
+  border-radius: 24px;
+  border: 7px solid #2A2A2D;
+  box-shadow:
+    0 0 0 1px rgba(255, 255, 255, 0.18),
+    0 18px 44px rgba(0, 0, 0, 0.42);
+}
+
+.preview-media-wrap.ipad-lockscreen-mode .preview-image,
+.preview-media-wrap.ipad-lockscreen-mode .preview-video {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.preview-media-wrap.ipad-lockscreen-mode .ls-dynamic-island,
+.preview-media-wrap.ipad-lockscreen-mode .ls-action-circle {
+  display: none;
+}
+
+.preview-media-wrap.ipad-lockscreen-mode .ls-time {
+  font-size: 56px;
+}
+
+.fullscreen-media-wrap.ipad-lockscreen-mode {
+  width: min(86vw, 960px);
+  height: auto;
+  max-height: 78vh;
+  aspect-ratio: 4 / 3;
+}
+
+/* Foldable Unfolded / Vertical Tablet (3:4 / Near-Square) Lock Screen Frame */
+.preview-media-wrap.foldable-lockscreen-mode {
+  box-sizing: content-box;
+  height: min(460px, calc(100cqh - 12px), calc((100cqw - 36px) * 4 / 3));
+  width: auto;
+  max-width: none;
+  aspect-ratio: 3 / 4;
+  border-radius: 26px;
+  border: 6px solid #2A2A2D;
+  box-shadow:
+    0 0 0 1px rgba(255, 255, 255, 0.18),
+    0 18px 44px rgba(0, 0, 0, 0.42);
+}
+
+.preview-media-wrap.foldable-lockscreen-mode .preview-image,
+.preview-media-wrap.foldable-lockscreen-mode .preview-video {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.preview-media-wrap.foldable-lockscreen-mode .ls-dynamic-island,
+.preview-media-wrap.foldable-lockscreen-mode .ls-action-circle {
+  display: none;
+}
+
+.preview-media-wrap.foldable-lockscreen-mode .ls-time {
+  font-size: 56px;
+}
+
+.fullscreen-media-wrap.foldable-lockscreen-mode {
+  height: min(80vh, 840px);
+  width: auto;
+  aspect-ratio: 3 / 4;
+}
+
+.preview-media-wrap.lockscreen-mode .preview-image {
+  position: absolute;
+  max-width: none;
+  max-height: none;
+  object-fit: fill;
+}
+
+.adjust-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 26px;
+}
+
+.adjust-row input[type="range"] {
+  flex: 1;
+  min-width: 0;
+}
+
+.adjust-row .segmented-control {
+  margin-left: auto;
+}
+
+.adjust-label {
+  flex-shrink: 0;
+  font-size: 12px;
+  color: var(--text-primary);
+}
+
+.adjust-value {
+  min-width: 38px;
+  text-align: right;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.adjust-buttons {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  margin: 6px 0;
+}
+
+.adjust-settle {
+  margin-top: 10px;
+}
+
+.lockscreen-overlay {
+  container-type: size;
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 18px 10px;
+  pointer-events: none;
+  background: linear-gradient(
+    180deg,
+    rgba(0, 0, 0, 0.28) 0%,
+    rgba(0, 0, 0, 0.04) 36%,
+    rgba(0, 0, 0, 0) 68%,
+    rgba(0, 0, 0, 0.34) 100%
+  );
+  color: rgba(255, 255, 255, 0.94);
+}
+
+.ls-dynamic-island {
+  width: 74px;
+  height: 20px;
+  border-radius: 10px;
+  background: #000000;
+}
+
+.ls-header {
+  margin-top: 12px;
+  margin-bottom: auto;
+  text-align: center;
+  text-shadow: 0 2px 14px rgba(0, 0, 0, 0.34);
+}
+
+.ls-date {
+  font-size: min(13px, 8cqw);
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  opacity: 0.94;
+}
+
+.ls-time {
+  font-size: min(62px, 33cqw);
+  font-weight: 700;
+  line-height: 1.02;
+  letter-spacing: -0.03em;
+  font-variant-numeric: tabular-nums;
+}
+
+.ls-bottom {
+  width: 100%;
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  padding: 0 6px 2px;
+}
+
+.ls-action-circle {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(28, 28, 30, 0.45);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  color: #FFFFFF;
+}
+
+.ls-home-indicator {
+  width: 86px;
+  height: 4px;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.88);
+  margin-bottom: 2px;
+}
+
+.preview-loading {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  background: rgba(20, 20, 22, 0.56);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  color: #F5F5F7;
+  font-size: 12px;
+}
+
+.spinner {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 2px solid rgba(255, 255, 255, 0.25);
+  border-top-color: #FFFFFF;
+  animation: spin 0.7s linear infinite;
+}
+
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
+
+/* Main frame: step, or play and stop at the wanted moment */
+.main-frame-tools {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.main-frame-tools .btn-ghost {
+  white-space: nowrap;
+}
+
+.main-frame-tools .picking {
+  color: var(--gold);
+  font-weight: 600;
+}
+
+/* Roughly what the Lock Screen plays before the main frame */
+.clip-lock-band {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: var(--gold);
+  opacity: 0.32;
+  pointer-events: none;
+}
+
+/* Without the two round buttons, the home bar is alone and belongs in the middle. */
+.ipad-lockscreen-mode .ls-bottom,
+.foldable-lockscreen-mode .ls-bottom {
+  justify-content: center;
+}

@@ -1,0 +1,157 @@
+/* ==========================================================================
+   LivePhoto Studio — Native macOS Design System
+   Independent Light & Dark palettes, SF Pro typography, vibrancy, 0.5px hairlines
+   ========================================================================== */
+
+:root {
+  /* Light Mode Palette */
+  --bg-primary: #FFFFFF;
+  --bg-secondary: #F5F5F7;
+  --bg-tertiary: #E8E8ED;
+  --bg-elevated: #FFFFFF;
+  --bg-stage: #F0F0F4;
+  --bg-sidebar: rgba(244, 244, 246, 0.78);
+  --bg-titlebar: rgba(255, 255, 255, 0.82);
+  --bg-popover: rgba(255, 255, 255, 0.88);
+  --bg-toast: rgba(34, 34, 38, 0.9);
+
+  --text-primary: #1D1D1F;
+  --text-secondary: #6E6E73;
+  --text-tertiary: #8E8E93;
+  --text-toast: #F5F5F7;
+
+  --border: rgba(0, 0, 0, 0.08);
+  --border-strong: rgba(0, 0, 0, 0.14);
+
+  --accent: #007AFF;
+  --accent-hover: #0066D6;
+  --accent-soft: rgba(0, 122, 255, 0.11);
+  --accent-border: rgba(0, 122, 255, 0.34);
+  --qr-bg: #FFFFFF;
+
+  --green: #34C759;
+  --green-text: #1B8A3A;
+  --green-soft: rgba(52, 199, 89, 0.14);
+
+  --orange: #FF9500;
+  --orange-text: #B86500;
+  --orange-soft: rgba(255, 149, 0, 0.14);
+
+  --red: #FF3B30;
+  --red-text: #C92A21;
+  --red-soft: rgba(255, 59, 48, 0.13);
+
+  --gold: #D99B00;
+  --gold-bright: #FFCC00;
+  --gold-soft: rgba(255, 204, 0, 0.18);
+
+  --surface-hover: rgba(0, 0, 0, 0.045);
+  --surface-active: rgba(0, 0, 0, 0.08);
+  --sidebar-active: rgba(0, 122, 255, 0.12);
+
+  --shadow-card: 0 0 0 0.5px rgba(0, 0, 0, 0.06), 0 1px 3px rgba(0, 0, 0, 0.05);
+  --shadow-floating: 0 0 0 0.5px rgba(0, 0, 0, 0.08), 0 8px 28px rgba(0, 0, 0, 0.12);
+
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Segoe UI Variable", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", "Helvetica Neue", sans-serif;
+  --font-mono: "SF Mono", "Cascadia Mono", "Cascadia Code", "Consolas", "Menlo", ui-monospace, monospace;
+
+  --ease-out: cubic-bezier(0.25, 0.46, 0.45, 0.94);
+  --duration-fast: 140ms;
+  --duration-normal: 220ms;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    /* Dark Mode Palette — Apple dark grays, never pure #000000 */
+    --bg-primary: #1C1C1E;
+    --bg-secondary: #2C2C2E;
+    --bg-tertiary: #3A3A3C;
+    --bg-elevated: #2C2C2E;
+    --bg-stage: #141416;
+    --bg-sidebar: rgba(34, 34, 36, 0.8);
+    --bg-titlebar: rgba(28, 28, 30, 0.82);
+    --bg-popover: rgba(44, 44, 46, 0.88);
+    --bg-toast: rgba(58, 58, 60, 0.94);
+
+    --text-primary: #F5F5F7;
+    --text-secondary: #98989D;
+    --text-tertiary: #636366;
+    --text-toast: #F5F5F7;
+
+    --border: rgba(255, 255, 255, 0.09);
+    --border-strong: rgba(255, 255, 255, 0.16);
+
+    --accent: #0A84FF;
+    --accent-hover: #409CFF;
+    --accent-soft: rgba(10, 132, 255, 0.18);
+    --accent-border: rgba(10, 132, 255, 0.42);
+    --qr-bg: #FFFFFF;
+
+    --green: #30D158;
+    --green-text: #46DE6D;
+    --green-soft: rgba(48, 209, 88, 0.18);
+
+    --orange: #FF9F0A;
+    --orange-text: #FFB340;
+    --orange-soft: rgba(255, 159, 10, 0.18);
+
+    --red: #FF453A;
+    --red-text: #FF6961;
+    --red-soft: rgba(255, 69, 58, 0.18);
+
+    --gold: #FFD60A;
+    --gold-bright: #FFD60A;
+    --gold-soft: rgba(255, 214, 10, 0.2);
+
+    --surface-hover: rgba(255, 255, 255, 0.06);
+    --surface-active: rgba(255, 255, 255, 0.11);
+    --sidebar-active: rgba(10, 132, 255, 0.2);
+
+    --shadow-card: 0 0 0 0.5px rgba(255, 255, 255, 0.07), 0 2px 6px rgba(0, 0, 0, 0.28);
+    --shadow-floating: 0 0 0 0.5px rgba(255, 255, 255, 0.12), 0 12px 36px rgba(0, 0, 0, 0.5);
+  }
+}
+
+*, *::before, *::after {
+  box-sizing: border-box;
+}
+
+html, body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  font-family: var(--font-sans);
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--text-primary);
+  background: var(--bg-primary);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+button, input {
+  font-family: inherit;
+  font-size: inherit;
+  color: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+.mono {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.accent-gold {
+  color: var(--gold);
+}

@@ -87,7 +87,7 @@ test('fills values, plurals and missing keys safely', () => {
   const { I18n, warnings } = load();
   assert.equal(I18n.t('devices.connectedCount', { count: 1 }), '1 iPhone connected');
   assert.equal(I18n.t('devices.connectedCount', { count: 2 }), '2 iPhones connected');
-  assert.equal(I18n.t('toast.loaded', { name: '$& {name}.mov' }), 'Loaded $& {name}.mov');
+  assert.equal(I18n.t('devices.connectedName', { name: '$& {name}.mov' }), '$& {name}.mov connected');
   assert.equal(I18n.t('no.such.key'), 'no.such.key');
   assert.equal(warnings.length, 1);
 });
@@ -119,7 +119,7 @@ test('translates the wallpaper report and names unknown checks', () => {
 test('every key the app uses exists, and no UI text bypasses the library', () => {
   const { catalogs } = load();
   const html = fs.readFileSync(new URL('../index.html', dir), 'utf8');
-  const app = fs.readFileSync(new URL('../app.js', dir), 'utf8');
+  const app = ['../app.js', '../mock.js'].map((file) => fs.readFileSync(new URL(file, dir), 'utf8')).join('\n');
   const used = [
     ...[...html.matchAll(/data-i18n(?:-[a-z-]+)?="([^"]+)"/g)].map((m) => m[1]),
     ...[...app.matchAll(/'([a-z]+\.[A-Za-z_]+)'/g)].map((m) => m[1]).filter((k) => k.split('.')[0] in groups(catalogs.en)),
@@ -132,11 +132,15 @@ test('every key the app uses exists, and no UI text bypasses the library', () =>
 test('every error code from Rust and Swift has a message', () => {
   const { catalogs } = load();
   const root = new URL('../../', dir);
-  const swift = fs.readFileSync(new URL('crates/macos-bridge/swift/LivePhotoBridge.swift', root), 'utf8');
-  const rust = fs.readFileSync(new URL('src-tauri/src/error.rs', root), 'utf8');
+  const readAll = (folder, extension) => fs.readdirSync(new URL(folder, root), { recursive: true })
+    .filter((file) => file.endsWith(extension))
+    .map((file) => fs.readFileSync(new URL(folder + file, root), 'utf8'))
+    .join('\n');
+  const swift = readAll('crates/macos-bridge/swift/', '.swift');
+  const rust = readAll('src-tauri/src/', '.rs');
   const codes = [
     ...swift.matchAll(/(?:jsonError\(|code: |fallback: )"([a-z_]+)"/g),
-    ...rust.matchAll(/Self::new\("([a-z_]+)"/g),
+    ...rust.matchAll(/(?:Self|CommandError)::new\(\s*"([a-z_]+)"/g),
   ].map((m) => m[1]);
   assert.ok(codes.length > 20);
   for (const code of codes) assert.ok(`problem.${code}` in catalogs.en, `missing problem.${code}`);
@@ -266,4 +270,49 @@ test('Android values/strings.xml and values-zh-rCN/strings.xml match and every R
     }
   }
   assert.ok(usedKeys > 80, `expected >80 R.string usages in Android Kotlin files, got ${usedKeys}`);
+});
+
+// Quiet by default: a screen shows one short line per thing, and the long explanation sits behind "?".
+const uiText = ['index.html', 'app.js', 'mock.js', 'quiet.js', 'i18n/i18n.js']
+  .map((f) => fs.readFileSync(new URL(`../ui/${f}`, import.meta.url), 'utf8')).join('\n');
+const helpKeys = new Set([...uiText.matchAll(/data-help="([A-Za-z]+\.[^"$]+)"/g)].map((m) => m[1]).filter((key) => key !== 'some.key')); // an example in quiet.js
+const isTooLong = (code, text) => text.length > (code === 'zh-CN' ? 48 : 96);
+
+test('help tips have text, and everything outside them stays short', () => {
+  const { catalogs } = load();
+  assert.ok(helpKeys.size >= 10, 'no help tips found');
+  // Shown only after opening a section or when something went wrong.
+  const onDemand = /^(problem\.|transfer\.(tips|androidTips)$|upload\.tips$)/;
+  for (const [code, messages] of Object.entries(catalogs)) {
+    for (const key of helpKeys) assert.ok(messages[key], `${code}: help text ${key} is missing`);
+    for (const [key, message] of Object.entries(messages)) {
+      if (helpKeys.has(key) || onDemand.test(key)) continue;
+      for (const text of forms(message)) assert.ok(!isTooLong(code, text), `${code}: ${key} is too long to be always visible`);
+    }
+  }
+});
+
+test('no text is left over that nothing shows', () => {
+  const { catalogs } = load();
+  // Put together from a code at run time.
+  const dynamic = /^(problem|outcome|check|readiness|view|flag|verdict|iosGate|audit\.status)\./;
+  for (const key of Object.keys(catalogs.en)) {
+    assert.ok(dynamic.test(key) || uiText.includes(`'${key}'`) || uiText.includes(`"${key}"`), `${key} is not used`);
+  }
+});
+
+test('the iPhone and iPad app follows the same rule', () => {
+  const root = new URL('../ios-companion/', import.meta.url);
+  const source = walkFiles(new URL('Sources/', root), '.swift').map((f) => fs.readFileSync(f, 'utf8')).join('\n');
+  const help = new Set([...source.matchAll(/(?:HelpTip\(|helpKey: |detail: )"([^"]+)"/g)].map((m) => m[1]));
+  assert.ok(help.size >= 6, 'no help tips found');
+  for (const [code, lproj] of [['en', 'en'], ['zh-CN', 'zh-Hans']]) {
+    const strings = parseAppleStrings(fs.readFileSync(new URL(`Resources/${lproj}.lproj/Localizable.strings`, root), 'utf8'), lproj);
+    for (const key of help) assert.ok(strings.has(key), `${lproj}: help text ${key} is missing`);
+    for (const [key, text] of strings) {
+      assert.ok(source.includes(`"${key}"`), `${key} is not used`);
+      if (help.has(key) || /^(error|status)\.|A11y$|\.a11y|^transfer\.initialStatus$/.test(key)) continue;
+      assert.ok(!isTooLong(code, text), `${lproj}: ${key} is too long to be always visible`);
+    }
+  }
 });

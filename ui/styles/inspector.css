@@ -1,0 +1,636 @@
+/* ==========================================================================
+   Interactive Timeline Panel
+   ========================================================================== */
+
+.timeline-panel {
+  flex-shrink: 0;
+  padding: 12px 20px 14px;
+  background: var(--bg-primary);
+  border-top: 0.5px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.timeline-track-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.timeline-track {
+  position: relative;
+  height: 38px;
+  border-radius: 7px;
+  background: var(--bg-secondary);
+  border: 0.5px solid var(--border);
+  cursor: pointer;
+}
+
+.timeline-clip {
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  border-radius: 5px;
+  background: var(--accent-soft);
+  border: 1.5px solid var(--accent);
+  cursor: grab;
+  overflow: visible;
+}
+
+.timeline-clip.sweet-spot {
+  background: var(--green-soft);
+  border-color: var(--green);
+}
+
+.timeline-clip:active {
+  cursor: grabbing;
+}
+
+.clip-sweet-band {
+  position: absolute;
+  inset: 0;
+  border-radius: 3px;
+  pointer-events: none;
+}
+
+.clip-handle {
+  position: absolute;
+  top: -1px;
+  bottom: -1px;
+  width: 10px;
+  cursor: ew-resize;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.clip-handle::after {
+  content: "";
+  width: 3px;
+  height: 14px;
+  border-radius: 2px;
+  background: currentColor;
+  opacity: 0.75;
+}
+
+.clip-handle-left {
+  left: -4px;
+  color: var(--accent);
+}
+
+.clip-handle-right {
+  right: -4px;
+  color: var(--accent);
+}
+
+.timeline-clip.sweet-spot .clip-handle {
+  color: var(--green);
+}
+
+.keyframe-pin {
+  position: absolute;
+  top: -4px;
+  bottom: -4px;
+  width: 16px;
+  margin-left: -8px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  cursor: ew-resize;
+  z-index: 4;
+}
+
+.keyframe-diamond {
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  transform: rotate(45deg);
+  background: var(--gold-bright);
+  border: 1.5px solid #FFFFFF;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+}
+
+.keyframe-stem {
+  width: 2px;
+  flex: 1;
+  background: var(--gold-bright);
+  box-shadow: 0 0 4px rgba(0, 0, 0, 0.3);
+}
+
+.timeline-ruler {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  color: var(--text-tertiary);
+}
+
+.timeline-controls-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.35fr);
+  gap: 12px;
+}
+
+.fine-control {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  min-width: 0;
+}
+
+.fine-control label,
+.fine-control span {
+  flex-shrink: 0;
+}
+
+.fine-control input[type="range"] {
+  flex: 1;
+  width: 0; /* a range has its own preferred width, which would push the value out */
+  min-width: 32px;
+  accent-color: var(--accent);
+  height: 4px;
+  cursor: pointer;
+}
+
+/* ==========================================================================
+   Right Inspector (296px)
+   ========================================================================== */
+
+.inspector {
+  width: 300px;
+  flex-shrink: 0;
+  background: var(--bg-secondary);
+  border-left: 0.5px solid var(--border);
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+}
+
+.inspector-section {
+  padding: 12px 16px;
+  border-bottom: 0.5px solid var(--border);
+}
+
+/* Always reachable, however long the check list above it gets. */
+.inspector-cta-section {
+  position: sticky;
+  bottom: 0;
+  z-index: 6; /* above the main-frame pin when the page scrolls */
+  margin-top: auto;
+  background: var(--bg-secondary);
+  border-top: 0.5px solid var(--border);
+}
+
+.inspector-section:last-child {
+  border-bottom: none;
+}
+
+.specs-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.spec-cell {
+  padding: 8px 10px;
+  border-radius: 7px;
+  background: var(--bg-elevated);
+  border: 0.5px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.spec-label {
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.spec-val {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.verdict-icon {
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+  margin-top: 1px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.verdict-title {
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  line-height: 1.25;
+}
+
+.delivery-banner-text {
+  flex: 1;
+  min-width: 0;
+}
+
+/* 2D (X/Y) Live Photo Animation Pad */
+.xypad-block {
+  margin: 10px 0 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.xypad-head {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 0;
+}
+
+.xypad-readout {
+  font-size: 10.5px;
+  font-weight: 500;
+  padding: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-secondary);
+}
+
+.xypad-readout.warn {
+  background: transparent;
+  color: var(--orange-text);
+}
+
+.xypad-surface {
+  position: relative;
+  height: 124px;
+  border-radius: 10px;
+  background: var(--bg-elevated);
+  border: 0.5px solid var(--border-strong);
+  overflow: hidden;
+  cursor: crosshair;
+  touch-action: none;
+  user-select: none;
+}
+
+.xypad-surface:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.xypad-grid {
+  position: absolute;
+  inset: 0;
+  background-image:
+    linear-gradient(to right, var(--border) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--border) 1px, transparent 1px);
+  background-size: 25% 25%;
+  pointer-events: none;
+}
+
+.xypad-safe-zone {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: 0;
+  left: 25%;
+  background: var(--green-soft);
+  border-left: 1px dashed rgba(52, 199, 89, 0.55);
+  pointer-events: none;
+}
+
+.xypad-safe-label {
+  position: absolute;
+  top: 5px;
+  right: 7px;
+  font-size: 9.5px;
+  font-weight: 700;
+  color: var(--green-text);
+  opacity: 0.9;
+}
+
+.xypad-curve-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  color: var(--accent);
+  opacity: 0.58;
+  pointer-events: none;
+}
+
+.xypad-cross-x,
+.xypad-cross-y {
+  position: absolute;
+  pointer-events: none;
+  opacity: 0.35;
+}
+
+.xypad-cross-x {
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--accent);
+}
+
+.xypad-cross-y {
+  left: 0;
+  right: 0;
+  height: 1px;
+  background: var(--accent);
+}
+
+.xypad-axis {
+  position: absolute;
+  font-size: 9.5px;
+  font-weight: 500;
+  color: var(--text-tertiary);
+  pointer-events: none;
+}
+
+.xypad-axis-y {
+  top: 5px;
+  left: 7px;
+}
+
+.xypad-axis-x {
+  bottom: 4px;
+  right: 7px;
+}
+
+.xypad-puck {
+  position: absolute;
+  width: 16px;
+  height: 16px;
+  margin-left: -8px;
+  margin-top: -8px;
+  border-radius: 50%;
+  background: var(--green);
+  border: 2px solid #FFFFFF;
+  box-shadow: 0 1px 6px rgba(0, 0, 0, 0.35);
+  pointer-events: none;
+  transition: background var(--duration-fast) var(--ease-out);
+}
+
+.xypad-puck.warn {
+  background: var(--orange);
+}
+
+.xypad-presets {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 5px;
+}
+
+.xypad-preset {
+  height: 25px;
+  padding: 0 6px;
+  font-size: 11px;
+}
+
+.xypad-preset.active {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--accent);
+}
+
+.check-icon {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  margin-top: 1px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.check-icon.pass { color: var(--green); }
+.check-icon.warn { color: var(--orange); }
+.check-icon.fail { color: var(--red); }
+
+.check-detail {
+  font-size: 11px;
+  color: var(--text-secondary);
+  line-height: 1.35;
+}
+
+/* Native macOS Switch */
+.toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.toggle-title {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text-primary);
+}
+
+.mac-switch {
+  position: relative;
+  display: inline-block;
+  width: 36px;
+  height: 20px;
+  flex-shrink: 0;
+}
+
+.mac-switch input {
+  opacity: 0;
+  width: 0;
+  height: 0;
+}
+
+.mac-switch-track {
+  position: absolute;
+  inset: 0;
+  border-radius: 10px;
+  background: var(--border-strong);
+  transition: background var(--duration-fast) var(--ease-out);
+  cursor: pointer;
+}
+
+.mac-switch-track::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #FFFFFF;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
+  transition: transform var(--duration-fast) var(--ease-out);
+}
+
+.mac-switch input:checked + .mac-switch-track {
+  background: var(--green);
+}
+
+.mac-switch input:checked + .mac-switch-track::after {
+  transform: translateX(16px);
+}
+
+/* Delivery Action Cards */
+.delivery-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.delivery-banner {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--green-text);
+}
+
+.delivery-banner-title {
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.delivery-banner-meta {
+  font-size: 11px;
+  opacity: 0.88;
+}
+
+.delivery-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.delivery-card {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 0.5px solid var(--border);
+  background: var(--bg-elevated);
+  text-align: left;
+  box-shadow: none;
+  transition: background var(--duration-fast) var(--ease-out), border-color var(--duration-fast) var(--ease-out);
+}
+
+.delivery-card:hover {
+  background: var(--surface-hover);
+  border-color: var(--border-strong);
+}
+
+.delivery-card.delivery-primary {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+}
+
+.delivery-card.delivery-primary:hover {
+  background: var(--sidebar-active);
+  border-color: var(--accent);
+}
+
+.delivery-card.delivery-primary .delivery-title {
+  color: var(--accent);
+}
+
+/* Platform-adaptive delivery order */
+.platform-windows .delivery-card-phone { order: 1; }
+.platform-windows .delivery-card-icloud { order: 2; }
+.platform-windows .delivery-card-push { order: 3; }
+.platform-windows .delivery-card-export { order: 4; }
+.platform-windows .delivery-card-finder { order: 5; }
+
+.delivery-icon {
+  width: 30px;
+  height: 30px;
+  border-radius: 7px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.icon-photos {
+  background: var(--surface-hover);
+  color: var(--text-secondary);
+}
+
+.icon-airdrop {
+  background: var(--surface-hover);
+  color: var(--text-secondary);
+}
+
+.icon-finder {
+  background: var(--surface-hover);
+  color: var(--text-secondary);
+}
+
+.icon-icloud {
+  background: var(--surface-hover);
+  color: var(--text-secondary);
+}
+
+.delivery-copy {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.delivery-title {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text-primary);
+}
+
+.delivery-sub {
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.fine-value {
+  min-width: 42px;
+  text-align: right;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.fine-value.accent-gold {
+  color: var(--gold);
+}
+
+.fine-value.warn {
+  color: var(--orange-text);
+}
+
+.toggle-title {
+  display: flex;
+  align-items: center;
+}
+
+.toggle-row + .quiet-line {
+  margin-top: 6px;
+}
+
+.result-warning {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--orange-text);
+}
+
+.delivery-banner-text .delivery-banner-meta {
+  color: var(--text-secondary);
+}

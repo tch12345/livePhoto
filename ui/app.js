@@ -15,6 +15,8 @@
   // Same shape as `ClipEdit::CANVAS` in models.rs, so the preview shows what will be exported.
   const PHONE_SHAPE = 884 / 1920;
   const MAX_ZOOM = 3;
+  // About how many frames before the main frame the Lock Screen plays. Apple does not document it.
+  const LOCK_SCREEN_LEAD_FRAMES = 14;
   const NO_EDIT = Object.freeze({ zoom: 1, offsetX: 0, offsetY: 0, blurredBackground: true, settle: 0 });
 
   const VIDEO_EXTENSIONS = new Set(['mov', 'mp4', 'm4v']);
@@ -25,431 +27,15 @@
 
   const isTauri = () => Boolean(window.__TAURI__?.core?.invoke);
 
-  const mockStore = {
-    history: [
-      {
-        id: 'demo-rec-1',
-        asset_id: 'A7F2C91B-4E10-4D28-9B1A-84D2F019C812',
-        created_at: '2026-12-24 14:20',
-        source_name: 'Tokyo_Shibuya_Rain_4K60_HDR.mov',
-        source_path: '/Users/demo/Movies/Tokyo_Shibuya_Rain_4K60_HDR.mov',
-        image_path: '/Users/demo/Library/Application Support/LivePhotoStudio/outputs/demo-1.heic',
-        video_path: '/Users/demo/Library/Application Support/LivePhotoStudio/outputs/demo-1.mov',
-        pvt_path: '/Users/demo/Library/Application Support/LivePhotoStudio/outputs/demo-1.pvt',
-        mode: 'passthrough',
-        duration_sec: 2.4,
-        width: 2160,
-        height: 3840,
-        fps: 60,
-        wallpaper_ready: true,
-        imported_to_photos: true,
-        files_missing: false,
-        source_missing: false,
-      },
-    ],
-    settings: { schema_version: 1, export_dir: null, default_export_dir: '/Users/demo/Pictures/LivePhoto Studio' },
-    cache: { total_bytes: 46_400_000, imports_bytes: 45_300_000, staging_bytes: 1_100_000, file_count: 4 },
-    devices: [
-      {
-        id: '00008140-001A45283C84001C',
-        name: 'iPhone 16 Pro',
-        model: 'iPhone',
-        connection: 'USB',
-        serial: '00008140-001A45283C84001C',
-        vendor_id: '0x05ac',
-        product_id: '0x12a8',
-        ios_version: '18.3',
-        marketing_name: 'iPhone 16 Pro',
-      },
-    ],
-    iphoneVideos: [
-      {
-        id: 'IMG_4821.MOV',
-        name: 'IMG_4821.MOV',
-        size_bytes: 28_400_000,
-        duration_sec: 4.2,
-        created_at: '2026-12-24T13:15:00Z',
-        device_name: 'iPhone 16 Pro',
-      },
-      {
-        id: 'IMG_4819.MOV',
-        name: 'IMG_4819.MOV',
-        size_bytes: 16_900_000,
-        duration_sec: 2.8,
-        created_at: '2026-12-23T19:42:00Z',
-        device_name: 'iPhone 16 Pro',
-      },
-    ],
-  };
-
-  function renderMockFrameDataUrl(timeSec) {
-    const canvas = document.createElement('canvas');
-    canvas.width = 540;
-    canvas.height = 960;
-    const ctx = canvas.getContext('2d');
-    const shift = (timeSec % 6) / 6;
-
-    const grad = ctx.createLinearGradient(0, 0, 540, 960);
-    grad.addColorStop(0, `hsl(${215 + shift * 24}, 58%, 22%)`);
-    grad.addColorStop(0.55, `hsl(${252 + shift * 20}, 48%, 34%)`);
-    grad.addColorStop(1, `hsl(${28 + shift * 18}, 74%, 52%)`);
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, 540, 960);
-
-    // Soft atmospheric orb that shifts gently with timeSec so scrubbing is visibly responsive
-    const orbX = 270 + Math.sin(timeSec * 1.4) * 75;
-    const orbY = 470 + Math.cos(timeSec * 1.1) * 48;
-    const radial = ctx.createRadialGradient(orbX, orbY, 16, orbX, orbY, 220);
-    radial.addColorStop(0, 'rgba(255, 224, 150, 0.72)');
-    radial.addColorStop(0.5, 'rgba(255, 140, 120, 0.28)');
-    radial.addColorStop(1, 'rgba(255, 140, 120, 0)');
-    ctx.fillStyle = radial;
-    ctx.fillRect(0, 0, 540, 960);
-
-    // Horizon silhouette
-    ctx.fillStyle = 'rgba(12, 14, 22, 0.65)';
-    ctx.beginPath();
-    ctx.moveTo(0, 720);
-    ctx.quadraticCurveTo(160, 645 - Math.sin(timeSec) * 10, 320, 700);
-    ctx.quadraticCurveTo(440, 738, 540, 678);
-    ctx.lineTo(540, 960);
-    ctx.lineTo(0, 960);
-    ctx.closePath();
-    ctx.fill();
-
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.78)';
-    ctx.font = '600 18px -apple-system, BlinkMacSystemFont, sans-serif';
-    ctx.fillText(`Demo Preview · t = ${timeSec.toFixed(2)}s`, 28, 922);
-
-    return canvas.toDataURL('image/jpeg', 0.88);
-  }
-
-  // Mirrors crates/livephoto-core/src/wallpaper.rs, for previewing the UI in a browser only.
-  function mockEvaluateWallpaper(source, startSec, durationSec, keyframeSec, edited = false, keepOriginal = false) {
-    const long = Math.max(source.width, source.height);
-    const short = Math.min(source.width, source.height);
-    const tooLarge = !edited && (long > 1920 || short > 1440);
-    const scale = Math.min(1920 / long, 1440 / short);
-    const even = (side) => Math.round((side * scale) / 2) * 2;
-    const adjustedFps = source.fps < 24 ? 30 : source.fps > 60.5 ? 60 : null;
-    const resized = tooLarge && !keepOriginal;
-    const autoFps = adjustedFps !== null && !keepOriginal;
-    const metadata = edited
-      ? { ...source, width: 884, height: 1920, fps: adjustedFps ?? source.fps, is_passthrough_compatible: true }
-      : (resized || autoFps)
-        ? {
-            ...source,
-            width: resized ? even(source.width) : source.width,
-            height: resized ? even(source.height) : source.height,
-            fps: adjustedFps ?? source.fps,
-            is_passthrough_compatible: true,
-          }
-        : source;
-    const duration = durationSec >= 1.5 && durationSec <= 3 ? 'pass'
-      : durationSec >= 1 && durationSec <= 3.5 ? 'warn' : 'fail';
-    const offset = keyframeSec - startSec;
-    const kfInside = offset >= 0 && offset <= durationSec;
-    const fpsStatus = metadata.fps >= 24 && metadata.fps <= 60.5 ? 'pass' : 'warn';
-    const reasonId = edited ? 'edit' : resized ? 'resize' : autoFps ? 'autofix' : 'codec';
-    const checks = [
-      { id: 'duration', status: duration },
-      { id: reasonId, status: metadata.is_passthrough_compatible ? 'pass' : 'warn' },
-      { id: 'fps', status: fpsStatus },
-      { id: 'keyframe', status: kfInside ? 'pass' : 'fail' },
-    ];
-    let leadinPenalty = 0;
-    if (kfInside) {
-      const preFrames = offset * Math.max(1, metadata.fps);
-      const leadinStatus = preFrames >= 13.5 ? 'pass' : preFrames >= 8 ? 'warn' : 'fail';
-      leadinPenalty = leadinStatus === 'warn' ? 15 : 40;
-      checks.push({ id: 'leadin', status: leadinStatus });
-    }
-    checks.push({ id: 'aspect', status: metadata.height >= metadata.width ? 'pass' : 'warn' });
-    checks.push({ id: 'size', status: (tooLarge && keepOriginal) ? 'fail' : 'pass' });
-    const fpsPenalty = metadata.fps > 60.5 ? 10 : 25;
-    const penalty = { size: 50, duration: duration === 'warn' ? 15 : 40, codec: 10, fps: fpsPenalty, keyframe: 35, leadin: leadinPenalty, aspect: 0 };
-    const score = checks.reduce((sum, c) => (c.status === 'pass' ? sum : sum - penalty[c.id]), 100);
-    const recommended = Math.min(2.5, Math.max(0.5, metadata.duration_sec));
-    return {
-      ready: score >= 70 && checks.every((c) => c.status !== 'fail'),
-      score: Math.max(0, score),
-      recommended_start_sec: 0,
-      recommended_duration_sec: recommended,
-      recommended_keyframe_sec: recommended * 0.75,
-      output_width: metadata.width,
-      output_height: metadata.height,
-      output_fps: metadata.fps,
-      checks,
-    };
-  }
-
   async function invokeCommand(cmd, args = {}) {
     if (isTauri()) {
       return window.__TAURI__.core.invoke(cmd, args);
     }
-
-    // Graceful browser mock mode for UI preview outside Tauri
-    await new Promise((r) => setTimeout(r, 120));
-    switch (cmd) {
-      case 'pick_video_file':
-        return '/Users/demo/Movies/Kyoto_Evening_4K60_HDR.mov';
-      case 'pick_live_photo_file':
-        return '/Users/demo/Pictures/IMG_4821.HEIC';
-      case 'pick_android_motion_photo':
-        return '/Users/demo/Pictures/MVIMG_20260401_182000.jpg';
-      case 'probe_video': {
-        const path = args.path || '/Users/demo/Movies/Kyoto_Evening_4K60_HDR.mov';
-        const fileName = path.split('/').pop() || 'Demo_Video.mov';
-        const metadata = {
-          path,
-          file_name: fileName,
-          file_size_bytes: 48_620_000,
-          duration_sec: 8.5,
-          width: 2160,
-          height: 3840,
-          fps: 60,
-          codec: 'HEVC (hvc1)',
-          is_passthrough_compatible: true,
-          is_hdr: true,
-          rotation_degrees: 0,
-          has_audio: true,
-        };
-        const readiness = mockEvaluateWallpaper(metadata, 0, 2.4, 1.2);
-        return { metadata, readiness };
-      }
-      case 'evaluate_wallpaper':
-        return mockEvaluateWallpaper(args.metadata, args.startSec, args.durationSec, args.keyframeSec, args.edited, args.keepOriginal);
-      case 'analyze_clip_motion':
-        return { status: 'pass', total_frames: 72, frozen_frames: 0, jump_spikes: 0 };
-      case 'extract_frame_preview':
-        return {
-          data_url: renderMockFrameDataUrl(args.timeSec ?? 0),
-          actual_time_sec: args.timeSec ?? 0,
-        };
-      case 'convert_video': {
-        const req = args.request;
-        const assetId = crypto.randomUUID ? crypto.randomUUID().toUpperCase() : 'DEMO-ASSET-0001';
-        const result = {
-          asset_id: assetId,
-          image_path: `/tmp/LivePhoto_${assetId.slice(0, 8)}.heic`,
-          video_path: `/tmp/LivePhoto_${assetId.slice(0, 8)}.mov`,
-          pvt_path: `/tmp/LivePhoto_${assetId.slice(0, 8)}.pvt`,
-          mode: req.lossless_passthrough && !req.edit ? 'passthrough' : 'hevc',
-          duration_sec: req.duration_sec,
-          keyframe_offset_sec: Math.max(0, req.keyframe_sec - req.start_sec),
-          width: state.readiness?.output_width || 1080,
-          height: state.readiness?.output_height || 1920,
-          fps: state.metadata?.fps || 60,
-          frame_count: Math.round(req.duration_sec * (state.metadata?.fps || 60)),
-          dropped_frames: 0,
-        };
-        const record = {
-          id: `rec-${Date.now()}`,
-          asset_id: assetId,
-          created_at: new Date().toISOString().slice(0, 16).replace('T', ' '),
-          source_name: state.metadata?.file_name || 'Demo_Video.mov',
-          source_path: req.video_path,
-          image_path: result.image_path,
-          video_path: result.video_path,
-          pvt_path: result.pvt_path,
-          mode: result.mode,
-          duration_sec: result.duration_sec,
-          width: result.width,
-          height: result.height,
-          fps: result.fps,
-          wallpaper_ready: Boolean(state.readiness?.ready),
-          wallpaper_score: state.readiness?.score ?? null,
-          imported_to_photos: false,
-          files_missing: false,
-          source_missing: false,
-        };
-        mockStore.history.unshift(record);
-        return { result, history_record: record };
-      }
-      case 'import_to_photos': {
-        const found = mockStore.history.find((h) => h.asset_id === args.assetId);
-        if (found) found.imported_to_photos = true;
-        return {
-          success: true,
-          channel: 'photos_icloud',
-        };
-      }
-      case 'airdrop_live_photo':
-        return {
-          success: true,
-          channel: 'airdrop',
-        };
-      case 'get_platform_info': {
-        const win = navigator.userAgent.includes('Windows');
-        return {
-          os: win ? 'windows' : 'macos',
-          has_adb: false,
-          icloud_photos_dir: win ? 'C:\\Users\\demo\\Pictures\\iCloud Photos\\Photos' : null,
-        };
-      }
-      case 'start_phone_transfer':
-        return {
-          url: 'http://192.168.1.24:54321/demotoken/',
-          manifest_url: 'http://192.168.1.24:54321/demotoken/manifest.json',
-          host: '192.168.1.24',
-          port: 54321,
-          expires_in_sec: 600,
-        };
-      case 'stop_phone_transfer':
-        return null;
-      case 'get_phone_transfer_status':
-        return { active: true, url: 'http://192.168.1.24:54321/demotoken/', downloads: 0 };
-      case 'start_phone_upload':
-        return {
-          url: 'http://192.168.1.24:54322/uploadtoken/',
-          host: '192.168.1.24',
-          port: 54322,
-          expires_in_sec: 600,
-          dest_dir: '/Users/demo/Library/Caches/com.livephotostudio.app/imports/demo',
-        };
-      case 'stop_phone_upload':
-        return null;
-      case 'get_phone_upload_status':
-        return {
-          active: true,
-          url: 'http://192.168.1.24:54322/uploadtoken/',
-          done: false,
-          files: [],
-        };
-      case 'copy_to_icloud_photos':
-        return {
-          dest_dir: state.platform?.icloud_photos_dir || 'C:\\Users\\demo\\Pictures\\iCloud Photos\\Photos',
-        };
-      case 'push_to_android':
-      case 'push_android_file':
-        return { device_path: '/sdcard/DCIM/Camera/MVIMG_Demo.jpg', file_size_bytes: 1_850_000 };
-      case 'start_android_file_transfer':
-        return {
-          url: 'http://192.168.1.24:54321/demoandroid/',
-          manifest_url: 'http://192.168.1.24:54321/demoandroid/manifest.json',
-          host: '192.168.1.24',
-          port: 54321,
-          expires_in_sec: 600,
-        };
-      case 'export_android_motion_photo':
-      case 'convert_live_photo_to_android':
-        return { output_path: '/Users/demo/Pictures/LivePhoto Studio/MVIMG_Demo.jpg', file_size_bytes: 1_850_000 };
-      case 'convert_android_motion_photo_to_ios': {
-        const assetId = crypto.randomUUID ? crypto.randomUUID().toUpperCase() : 'DEMO-AND2IOS-0001';
-        const result = {
-          asset_id: assetId,
-          image_path: `/tmp/LivePhoto_${assetId.slice(0, 8)}.heic`,
-          video_path: `/tmp/LivePhoto_${assetId.slice(0, 8)}.mov`,
-          pvt_path: `/tmp/LivePhoto_${assetId.slice(0, 8)}.pvt`,
-          mode: 'passthrough',
-          duration_sec: 2.2,
-          keyframe_offset_sec: 1.1,
-          width: 1080,
-          height: 1440,
-          fps: 30,
-          frame_count: 66,
-          dropped_frames: 0,
-        };
-        const record = {
-          id: `rec-${Date.now()}`,
-          asset_id: assetId,
-          created_at: new Date().toISOString().slice(0, 16).replace('T', ' '),
-          source_name: (args.inputPath || 'MVIMG_Demo.jpg').split(/[\\/]/).pop(),
-          source_path: result.video_path,
-          image_path: result.image_path,
-          video_path: result.video_path,
-          pvt_path: result.pvt_path,
-          mode: result.mode,
-          duration_sec: result.duration_sec,
-          width: result.width,
-          height: result.height,
-          fps: result.fps,
-          wallpaper_ready: true,
-          imported_to_photos: false,
-          files_missing: false,
-          source_missing: false,
-        };
-        mockStore.history.unshift(record);
-        return { result, history_record: record };
-      }
-      case 'reveal_in_finder':
-        return {
-          success: true,
-          channel: 'finder',
-        };
-      case 'open_photos_app':
-        return null;
-      case 'open_image_capture_app':
-        return null;
-      case 'check_permissions':
-        return { photos: 'authorized', photos_ready: true, requires_gate: false };
-      case 'request_photos_permission':
-        return { photos: 'authorized', photos_ready: true, requires_gate: false };
-      case 'open_privacy_settings':
-        return { success: true, channel: 'settings' };
-      case 'list_connected_iphones':
-        return [...mockStore.devices];
-      case 'list_iphone_videos':
-        return [...mockStore.iphoneVideos];
-      case 'pull_iphone_video':
-        return { local_path: `/Users/demo/Movies/${args.itemName || 'IMG_4821.MOV'}` };
-      case 'get_history':
-        return [...mockStore.history];
-      case 'delete_history_record':
-        mockStore.history = mockStore.history.filter((r) => r.id !== args.id);
-        return [...mockStore.history];
-      case 'get_history_thumbnail':
-        return renderMockFrameDataUrl(1);
-      case 'get_settings':
-        return { ...mockStore.settings };
-      case 'pick_export_dir':
-        mockStore.settings.export_dir = '/Users/demo/Desktop/Live Photos';
-        return mockStore.settings.export_dir;
-      case 'reset_export_dir':
-        mockStore.settings.export_dir = null;
-        return { ...mockStore.settings };
-      case 'get_cache_summary':
-        return { ...mockStore.cache };
-      case 'clear_cache':
-        mockStore.cache = { total_bytes: 0, imports_bytes: 0, staging_bytes: 0, file_count: 0 };
-        return { ...mockStore.cache };
-      case 'audit_live_photo':
-        return {
-          can_enable_settling: true,
-          score: 100,
-          mov_path: args.inputPath || '/tmp/LivePhoto_DEMO.mov',
-          still_path: '/tmp/LivePhoto_DEMO.heic',
-          width: 1080,
-          height: 1920,
-          fps: 60,
-          duration_sec: 2.4,
-          mvhd_timescale: 600,
-          mov_asset_id: 'A7F2C91B-4E10-4D28-9B1A-84D2F019C812',
-          still_asset_id: 'A7F2C91B-4E10-4D28-9B1A-84D2F019C812',
-          still_time_sec: 1.8,
-          timing_delta_ns: 0,
-          pre_cover_frames: 108,
-          total_frames: 144,
-          hidden_preroll_frames: 0,
-          flags: [
-            { id: 'invalid_time_range', flag_name: 'settlingEffectInvalidTimeRange', value: 0, status: 'pass', measured: 'elst [1080..1081]/600 covers frame PTS 1.800000s (delta 0 ns)', expected: 'still-image-time elst strictly covers exact cover frame PTS' },
-            { id: 'keyframe_oob', flag_name: 'settlingEffectLivePhotoKeyFrameTimeOutOfBound', value: 0, status: 'pass', measured: '1.800s within [0.000s, 2.400s]', expected: 'Within movie duration' },
-            { id: 'frc_leadin', flag_name: 'settlingEffectFRCLeadInInsufficient', value: 0, status: 'pass', measured: '108 frames before cover', expected: '>= 14 frames before cover' },
-            { id: 'metadata_integrity', flag_name: 'settlingEffectMetadataIntegrityFailure', value: 0, status: 'pass', measured: 'All 3 Lock Screen atoms present · UUID matched', expected: 'All 3 QuickTime atoms + matching EXIF MakerApple[17]' },
-            { id: 'resolution_gating', flag_name: 'settlingEffectResolutionGatingFailure', value: 0, status: 'pass', measured: '1080x1920', expected: 'max <= 1920 and min <= 1440' },
-            { id: 'duration_gating', flag_name: 'settlingEffectDurationGatingFailure', value: 0, status: 'pass', measured: '2.40s', expected: '1.50s..3.00s' },
-            { id: 'fps_gating', flag_name: 'settlingEffectFPSGatingFailure', value: 0, status: 'pass', measured: '60.00 fps (0 hidden pre-roll)', expected: '24..60 fps' },
-            { id: 'video_quality_gating', flag_name: 'settlingEffectVideoQualityGatingFailure', value: 0, status: 'pass', measured: '0 frozen, 0 hard cuts / 144 frames', expected: 'Continuous smooth motion' },
-            { id: 'timestamp_integrity', flag_name: 'settlingEffectTimestampIntegrity', value: 0, status: 'pass', measured: 'mvhd=3881000000 · EXIF 2026:12:26 15:00:00', expected: 'Valid non-1979 creation timestamp' },
-          ],
-          apple_status_dump: 'attributes = {\n    settlingEffectStatus = {\n        settlingEffectInvalidTimeRange = 0;\n        settlingEffectLivePhotoKeyFrameTimeOutOfBound = 0;\n        settlingEffectFRCLeadInInsufficient = 0;\n        settlingEffectMetadataIntegrityFailure = 0;\n        settlingEffectResolutionGatingFailure = 0;\n        settlingEffectDurationGatingFailure = 0;\n        settlingEffectFPSGatingFailure = 0;\n        settlingEffectVideoQualityGatingFailure = 0;\n        settlingEffectTimestampIntegrity = 0;\n    };\n};\ncanEnableSettling = YES;\nscore = 100/100;',
-        };
-      case 'send_via_bluetooth':
-        return { success: true, channel: 'bluetooth_android' };
-      default:
-        throw new Error(`Unknown command: ${cmd}`);
-    }
+    mockCommand ??= window.createMockBackend(state);
+    return mockCommand(cmd, args);
   }
+
+  let mockCommand = null;
 
   // =========================================================================
   // Application State
@@ -462,6 +48,7 @@
     readiness: null,
     motion: null,
     motionScanning: false,
+    motionUnmeasured: false, // the scan ended without a result
     motionReqId: 0,
     startSec: 0,
     durationSec: 2.4,
@@ -522,9 +109,6 @@
     titleFilePill: $('title-file-pill'),
     librarySearchWrap: $('library-search-wrap'),
     librarySearchInput: $('library-search-input'),
-    titleDevicePill: $('title-device-pill'),
-    titleDeviceDot: $('title-device-dot'),
-    titleDeviceText: $('title-device-text'),
     titleActionClose: $('title-action-close'),
     titleActionOpen: $('title-action-open'),
     titleActionRefresh: $('title-action-refresh'),
@@ -563,7 +147,6 @@
 
     valStartSec: $('val-start-sec'),
     valDurationSec: $('val-duration-sec'),
-    valDurationTag: $('val-duration-tag'),
     valKeyframeSec: $('val-keyframe-sec'),
     valTotalDuration: $('val-total-duration'),
     btnApplyRecommended: $('btn-apply-recommended'),
@@ -576,27 +159,30 @@
     rangeStart: $('range-start'),
     rangeDuration: $('range-duration'),
     rangeKeyframe: $('range-keyframe'),
+    clipLockBand: $('clip-lock-band'),
+    btnFramePrev: $('btn-frame-prev'),
+    btnFrameNext: $('btn-frame-next'),
+    btnFramePick: $('btn-frame-pick'),
 
-    specBadges: $('spec-badges'),
     specResolution: $('spec-resolution'),
     specFps: $('spec-fps'),
     specCodec: $('spec-codec'),
     specSize: $('spec-size'),
 
-    readinessScore: $('readiness-score'),
-    passVerdictBanner: $('pass-verdict-banner'),
-    passVerdictIcon: $('pass-verdict-icon'),
-    passVerdictTitle: $('pass-verdict-title'),
-    passVerdictHint: $('pass-verdict-hint'),
-    verdictIosPill: $('verdict-ios-pill'),
-    verdictAndroidPill: $('verdict-android-pill'),
-    iosConditionsList: $('ios-conditions-list'),
+    verdict: $('verdict'),
+    verdictIcon: $('verdict-icon'),
+    verdictTitle: $('verdict-title'),
+    verdictScore: $('verdict-score'),
+    verdictReason: $('verdict-reason'),
+    verdictProblems: $('verdict-problems'),
+    verdictPassedLabel: $('verdict-passed-label'),
+    verdictPassedList: $('verdict-passed-list'),
+    btnFixWallpaper: $('btn-fix-wallpaper'),
+    outputNote: $('output-note'),
+    specLine: $('spec-line'),
+    collageDeck: $('collage-deck'),
     screenFitCategories: $('screen-fit-categories'),
     btnFitForIphone: $('btn-fit-for-iphone'),
-    readinessSummary: $('readiness-summary'),
-    readinessChecks: $('readiness-checks'),
-    autofixBar: $('autofix-bar'),
-    btnAutoWallpaper: $('btn-auto-wallpaper'),
     autofixSummary: $('autofix-summary'),
     autofixList: $('autofix-list'),
     btnAutofixReset: $('btn-autofix-reset'),
@@ -605,7 +191,6 @@
     dockTabs: document.querySelectorAll('[data-dock-tab]'),
     dockPanes: document.querySelectorAll('[data-dock-pane]'),
     dockCollageBadge: $('dock-collage-badge'),
-    collageSlot0: $('collage-slot-0'),
     collageThumb0: $('collage-thumb-0'),
     collageName0: $('collage-name-0'),
     collageSlot1: $('collage-slot-1'),
@@ -620,10 +205,6 @@
     btnCollageRemove2: $('btn-collage-remove-2'),
     btnCollageClear: $('btn-collage-clear'),
     framingPresetButtons: document.querySelectorAll('[data-frame-preset]'),
-    btnCtaVerdict: $('btn-cta-verdict'),
-    ctaVerdictDot: $('cta-verdict-dot'),
-    ctaVerdictText: $('cta-verdict-text'),
-    ctaVerdictScore: $('cta-verdict-score'),
     btnAdjustFill: $('btn-adjust-fill'),
     btnAdjustFit: $('btn-adjust-fit'),
     rangeZoom: $('range-zoom'),
@@ -643,20 +224,14 @@
     btnXypadOriginal: $('btn-xypad-original'),
     btnXypadSmooth: $('btn-xypad-smooth'),
     btnXypadCinema: $('btn-xypad-cinema'),
-    adjustNote: $('adjust-note'),
 
     togglePassthrough: $('toggle-passthrough'),
     btnConvert: $('btn-convert'),
     btnConvertLabel: $('btn-convert-label'),
 
     deliverySection: $('delivery-section'),
-    resultVerdictPill: $('result-verdict-pill'),
     resultMeta: $('result-meta'),
     resultWarning: $('result-warning'),
-    wallpaperWarning: $('wallpaper-warning'),
-    wallpaperWarningTitle: $('wallpaper-warning-title'),
-    wallpaperWarningText: $('wallpaper-warning-text'),
-    btnFixWallpaper: $('btn-fix-wallpaper'),
     btnSendPhone: $('btn-send-phone'),
     btnAuditResult: $('btn-audit-result'),
     btnSendBluetooth: $('btn-send-bluetooth'),
@@ -667,7 +242,6 @@
     btnAirdrop: $('btn-airdrop'),
     btnRevealFinder: $('btn-reveal-finder'),
     revealFinderTitle: $('reveal-finder-title'),
-    revealFinderSub: $('reveal-finder-sub'),
 
     libraryEmpty: $('library-empty'),
     libraryList: $('library-list'),
@@ -680,13 +254,17 @@
     auditEmpty: $('audit-empty'),
     auditLoading: $('audit-loading'),
     auditReport: $('audit-report'),
+    btnAuditEmptyLatest: $('btn-audit-empty-latest'),
     auditVerdictCard: $('audit-verdict-card'),
-    auditSettlingBadge: $('audit-settling-badge'),
+    auditVerdictIcon: $('audit-verdict-icon'),
+    auditVerdictTitle: $('audit-verdict-title'),
+    auditScore: $('audit-score'),
+    auditProblems: $('audit-problems'),
+    auditPassed: $('audit-passed'),
+    auditPassedLabel: $('audit-passed-label'),
+    auditPassedList: $('audit-passed-list'),
     auditFileName: $('audit-file-name'),
-    auditFilePath: $('audit-file-path'),
-    auditScorePill: $('audit-score-pill'),
     auditMetricsGrid: $('audit-metrics-grid'),
-    auditFlagsList: $('audit-flags-list'),
     auditDumpPre: $('audit-dump-pre'),
 
     fullscreenModal: $('fullscreen-modal'),
@@ -717,7 +295,6 @@
     btnOpenImageCapture: $('btn-open-image-capture'),
     labelOpenImageCapture: $('label-open-image-capture'),
     channelsTitle: $('channels-title'),
-    channelsHint: $('channels-hint'),
     btnLoadIphoneVideos: $('btn-load-iphone-videos'),
     btnLoadIphoneVideosLabel: $('btn-load-iphone-videos-label'),
     iphoneVideoList: $('iphone-video-list'),
@@ -799,6 +376,11 @@
 
   function round2(val) {
     return Math.round(val * 100) / 100;
+  }
+
+  /** The main frame needs more than two decimals: a 60 fps frame lasts 0.017 s. */
+  function round3(val) {
+    return Math.round(val * 1000) / 1000;
   }
 
   function debounce(fn, delayMs) {
@@ -911,7 +493,6 @@
     dom.deliverySection.hidden = true;
     dom.studioWorkspace.hidden = true;
     dom.studioEmpty.hidden = false;
-    if (dom.btnCtaVerdict) dom.btnCtaVerdict.hidden = true;
     updateTitleBarActions();
     showToast(t('toast.videoClosed'), 'info');
   }
@@ -932,6 +513,7 @@
     if (next === 'curve') {
       renderMotionXYPad();
     }
+    updateRecommendedButtonVisibility();
   }
 
   function activeCollagePaths() {
@@ -967,6 +549,7 @@
       dom.dockCollageBadge.textContent = String(1 + extras.length);
     }
     if (dom.btnCollageClear) dom.btnCollageClear.hidden = !hasCollage;
+    Quiet.autoOpen(dom.collageDeck, hasCollage);
     if (dom.collageName0) {
       dom.collageName0.textContent = state.metadata?.file_name || '—';
     }
@@ -1093,6 +676,7 @@
       state.readiness = readiness;
       state.motion = null;
       state.motionScanning = false;
+      state.motionUnmeasured = false;
       state.lastResult = null;
       state.lastResultReady = false;
       state.lastResultScore = null;
@@ -1128,7 +712,6 @@
       debouncedAnalyzeMotion();
       await requestFramePreview(state.keyframeSec);
 
-      showToast(t('toast.loaded', { name: metadata.file_name }), 'success');
     } catch (err) {
       dom.previewLoading.hidden = true;
       showToast(t('error.readVideo', { error: describeError(err) }), 'error');
@@ -1172,10 +755,19 @@
       v.hidden = true;
     });
     dom.btnPlayPreview.classList.remove('playing');
+    renderPickButton();
   }
 
-  /** Plays the selected clip once and settles on the cover frame, like a Live Photo. */
-  async function playPreview() {
+  function previewEnd(toVideoEnd) {
+    if (toVideoEnd) return state.metadata.duration_sec - 0.05;
+    return state.previewMode === 'original' ? state.startSec + state.durationSec : state.keyframeSec;
+  }
+
+  /**
+   * Plays the selected clip once and settles on the main frame, like a Live Photo. The Lock Screen views
+   * stop at the main frame, as the iPhone does. `toVideoEnd` keeps playing, to choose a main frame.
+   */
+  async function playPreview({ toVideoEnd = false } = {}) {
     if (!state.metadata || !isTauri()) return;
     if (dom.btnPlayPreview.classList.contains('playing')) {
       stopPreviewPlayback();
@@ -1186,17 +778,18 @@
     if (extras.length > 0 && dom.collageStage && !dom.collageStage.hidden) {
       const paths = [state.metadata.path, ...extras.map((s) => s.path)];
       const videos = Array.from(dom.collageStage.querySelectorAll('video'));
-      const end = state.startSec + state.durationSec;
+      const end = previewEnd(toVideoEnd);
       try {
         await Promise.all(videos.map(async (v, idx) => {
           const src = window.__TAURI__.core.convertFileSrc(paths[idx]);
           if (v.src !== src) v.src = src;
           v.currentTime = idx === 0 ? state.startSec : 0;
-          v.playbackRate = settleRate(0);
+          v.playbackRate = (toVideoEnd ? 1 : settleRate(0));
           await v.play();
           v.hidden = false;
         }));
         dom.btnPlayPreview.classList.add('playing');
+        renderPickButton();
       } catch (err) {
         if (err.name === 'AbortError') return;
         stopPreviewPlayback();
@@ -1210,7 +803,7 @@
           stopPreviewPlayback();
           return;
         }
-        const rate = settleRate(primary.currentTime - state.startSec);
+        const rate = (toVideoEnd ? 1 : settleRate(primary.currentTime - state.startSec));
         videos.forEach((v) => { v.playbackRate = rate; });
         requestAnimationFrame(watchCollage);
       };
@@ -1220,14 +813,15 @@
 
     const video = dom.previewVideo;
     const src = window.__TAURI__.core.convertFileSrc(state.metadata.path);
-    const end = state.startSec + state.durationSec;
+    const end = previewEnd(toVideoEnd);
     try {
       if (video.src !== src) video.src = src;
       video.currentTime = state.startSec;
-      video.playbackRate = settleRate(0);
+      video.playbackRate = (toVideoEnd ? 1 : settleRate(0));
       await video.play();
       video.hidden = false;
       dom.btnPlayPreview.classList.add('playing');
+        renderPickButton();
     } catch (err) {
       if (err.name === 'AbortError') return; // stopped before it began
       console.error(err);
@@ -1241,7 +835,7 @@
         stopPreviewPlayback();
         return;
       }
-      video.playbackRate = settleRate(video.currentTime - state.startSec);
+      video.playbackRate = (toVideoEnd ? 1 : settleRate(video.currentTime - state.startSec));
       requestAnimationFrame(watch);
     };
     watch();
@@ -1280,6 +874,7 @@
     const startSec = state.startSec;
     const durationSec = state.durationSec;
     state.motionScanning = true;
+    state.motionUnmeasured = false;
     renderReadiness();
     try {
       const analysis = await invokeCommand('analyze_clip_motion', {
@@ -1290,11 +885,13 @@
       if (reqId !== state.motionReqId) return;
       state.motionScanning = false;
       state.motion = analysis && analysis.total_frames > 0 ? analysis : null;
+      state.motionUnmeasured = !state.motion;
       renderReadiness();
     } catch (err) {
       if (reqId !== state.motionReqId) return;
       state.motionScanning = false;
       state.motion = null;
+      state.motionUnmeasured = true;
       console.warn('analyze_clip_motion failed:', err);
       renderReadiness();
     }
@@ -1313,19 +910,28 @@
     dom.specCodec.textContent = m.codec || 'HEVC';
     dom.specSize.textContent = formatBytes(m.file_size_bytes);
 
-    const badges = [];
-    if (m.is_hdr) {
-      badges.push('<span class="badge badge-gold">HDR</span>');
-    }
-    if (m.is_passthrough_compatible && state.losslessPassthrough) {
-      badges.push(`<span class="badge badge-green">${t('badge.passthrough')}</span>`);
-    } else {
-      badges.push(`<span class="badge badge-orange">${t('badge.needsReencode')}</span>`);
-    }
-    dom.specBadges.innerHTML = badges.join('');
+    dom.specLine.textContent = [dom.specResolution.textContent, dom.specFps.textContent, m.is_hdr ? 'HDR' : '']
+      .filter(Boolean).join(' · ');
+    renderOutputNote();
+  }
+
+  /** The only place that says whether the video is copied or encoded. */
+  function renderOutputNote() {
+    const m = state.metadata;
+    if (!m) return;
+    const copied = m.is_passthrough_compatible && state.losslessPassthrough && !isEdited();
+    dom.outputNote.textContent = copied
+      ? t('output.copy')
+      : t(m.is_hdr ? 'output.encodeHdr' : 'output.encode', {
+          size: `${state.readiness?.output_width ?? m.width}×${state.readiness?.output_height ?? m.height}`,
+          fps: Math.round(Number(state.readiness?.output_fps ?? m.fps)),
+        });
   }
 
   function checkIconSvg(status) {
+    if (status === 'pending') {
+      return '<svg width="14" height="14" viewBox="0 0 14 14" fill="none"><path d="M4 7h6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>';
+    }
     if (status === 'pass') {
       return `<svg width="15" height="15" viewBox="0 0 20 20" fill="none"><circle cx="10" cy="10" r="8" fill="currentColor" opacity="0.16"/><path d="M6.5 10.2L8.9 12.6L13.7 7.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
     }
@@ -1335,156 +941,92 @@
     return `<svg width="15" height="15" viewBox="0 0 20 20" fill="none"><circle cx="10" cy="10" r="7.5" stroke="currentColor" stroke-width="1.6"/><path d="M7.5 7.5L12.5 12.5M12.5 7.5L7.5 12.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>`;
   }
 
+  /** Every state of the wallpaper check in one place: the verdict, then only what needs attention.
+      Passed checks stay one click away, so all 7 iPhone conditions can always be read. */
   function renderReadiness() {
     if (!state.readiness || !state.metadata) return;
     const r = I18n.describeReadiness(state.readiness, state.metadata, state);
     const motion = state.motion && state.motion.total_frames > 0 ? state.motion : null;
     const motionFailed = motion?.status === 'fail';
-    const motionWarned = motion?.status === 'warn';
-    // Orientation ('aspect') is handled in its own Target Screen Fit section (iPhone vs iPad)
-    // and never causes a false RISK warning for Lock Screen motion.
-    const hasWarn = (r.checks || []).some((c) => c.id !== 'aspect' && c.status === 'warn') || motionWarned;
-    const iosVerdict = (!r.ready || motionFailed) ? 'fail' : (r.score < 85 || hasWarn) ? 'risk' : 'pass';
-    const androidPass = state.durationSec >= 0.5 && state.keyframeSec >= state.startSec && state.keyframeSec <= state.startSec + state.durationSec;
+    // The shape ('aspect') belongs to the "Other screens" section and never counts as a problem.
+    const hasWarn = r.checks.some((c) => c.id !== 'aspect' && c.status === 'warn') || motion?.status === 'warn';
+    const verdict = (!r.ready || motionFailed) ? 'fail' : (r.score < 85 || hasWarn) ? 'risk' : 'pass';
+    const title = verdict === 'fail' ? (r.warning || t('wallpaper.mayNotMove')) : t(`verdict.${verdict}`);
+    const rows = lockScreenRows(r, motion);
+    const problems = rows.filter((row) => row.status === 'warn' || row.status === 'fail');
+    const passed = rows.filter((row) => !problems.includes(row));
 
-    dom.readinessScore.textContent = t('inspector.score', { score: r.score });
-    dom.readinessScore.className = 'score-pill';
-    if (iosVerdict === 'fail' || r.score < 60) {
-      dom.readinessScore.classList.add('fail');
-    } else if (iosVerdict === 'risk' || r.score < 85) {
-      dom.readinessScore.classList.add('warn');
-    }
+    dom.verdict.className = `verdict ${verdict}`;
+    dom.verdictIcon.innerHTML = checkIconSvg(verdict === 'risk' ? 'warn' : verdict);
+    dom.verdictTitle.textContent = title;
+    dom.verdictScore.textContent = t('inspector.score', { score: r.score });
+    dom.verdictReason.hidden = r.ready;
+    dom.verdictReason.textContent = r.ready ? '' : r.summary;
+    dom.verdictProblems.hidden = problems.length === 0;
+    dom.verdictProblems.innerHTML = problems.map((row) => checkRowHtml(row, true)).join('');
+    dom.verdictPassedLabel.textContent = t('verdict.passed', { count: passed.filter((row) => row.status === 'pass').length });
+    dom.verdictPassedList.innerHTML = passed.map((row) => checkRowHtml(row, false)).join('');
+    dom.btnFixWallpaper.hidden = !wallpaperFix();
 
-    if (dom.passVerdictBanner) {
-      dom.passVerdictBanner.hidden = false;
-      dom.passVerdictBanner.className = `pass-verdict-banner ${iosVerdict}`;
-      dom.passVerdictIcon.innerHTML = checkIconSvg(iosVerdict === 'risk' ? 'warn' : iosVerdict);
-      dom.passVerdictTitle.textContent = t(
-        iosVerdict === 'pass' ? 'verdict.pass' : iosVerdict === 'risk' ? 'verdict.risk' : 'verdict.fail',
-      );
-      dom.passVerdictHint.textContent = t(
-        iosVerdict === 'pass' ? 'verdict.passHint' : iosVerdict === 'risk' ? 'verdict.riskHint' : 'verdict.failHint',
-      );
-      dom.verdictIosPill.className = `platform-pill ${iosVerdict}`;
-      dom.verdictIosPill.textContent = t(
-        iosVerdict === 'pass' ? 'verdict.iosPass' : iosVerdict === 'risk' ? 'verdict.iosRisk' : 'verdict.iosFail',
-      );
-      dom.verdictAndroidPill.className = `platform-pill ${androidPass ? 'pass' : 'fail'}`;
-      dom.verdictAndroidPill.textContent = t(androidPass ? 'verdict.androidPass' : 'verdict.androidFail');
-
-      if (dom.iosConditionsList) {
-        const statusOf = (id, fallback = 'pass') => {
-          const found = (r.checks || []).find((c) => c.id === id);
-          return found ? found.status : fallback;
-        };
-        const outW = r.output_width ?? state.metadata.width;
-        const outH = r.output_height ?? state.metadata.height;
-        const outFps = Number(r.output_fps ?? state.metadata.fps);
-        const offsetSec = Math.max(0, state.keyframeSec - state.startSec);
-        const preFrames = Math.max(0, Math.round(offsetSec * Math.max(1, outFps)));
-        const motionStatus = state.motionScanning
-          ? 'warn'
-          : (motion ? (motion.status === 'fail' ? 'fail' : motion.status === 'warn' ? 'warn' : 'pass') : 'pass');
-        const motionValue = state.motionScanning
-          ? t('iosGate.motionScanning')
-          : motion
-            ? (motion.status === 'pass'
-                ? t('iosGate.motionOk', { frames: motion.total_frames })
-                : t('iosGate.motionBad', { frozen: motion.frozen_frames, jumps: motion.jump_spikes }))
-            : t('iosGate.motionUnmeasured');
-        const iosRows = [
-          { label: t('iosGate.duration'), status: statusOf('duration'), value: `${state.durationSec.toFixed(2)}s` },
-          { label: t('iosGate.size'), status: statusOf('size'), value: `${outW}×${outH}` },
-          { label: t('iosGate.fps'), status: statusOf('fps'), value: `${outFps.toFixed(outFps % 1 === 0 ? 0 : 1)} fps` },
-          { label: t('iosGate.leadin'), status: statusOf('leadin', statusOf('keyframe')), value: `${preFrames}f` },
-          { label: t('iosGate.keyframe'), status: statusOf('keyframe'), value: `+${offsetSec.toFixed(2)}s` },
-          { label: t('iosGate.motion'), status: motionStatus, value: motionValue },
-          { label: t('iosGate.meta'), status: 'pass', value: t('iosGate.metaReady') },
-        ];
-        dom.iosConditionsList.innerHTML = iosRows.map((row) => `
-          <li class="ios-cond-row ${row.status}">
-            <span class="ios-cond-dot ${row.status}" aria-hidden="true">${checkIconSvg(row.status)}</span>
-            <span class="ios-cond-name">${escapeHtml(row.label)}</span>
-            <span class="ios-cond-val mono">${escapeHtml(row.value)}</span>
-          </li>
-        `).join('');
-      }
-      renderScreenFit(r);
-    }
-
-    if (dom.tierExportDot) {
-      dom.tierExportDot.className = `tier-status-dot ${iosVerdict}`;
-    }
-    if (dom.btnCtaVerdict) {
-      dom.btnCtaVerdict.hidden = false;
-      dom.btnCtaVerdict.className = `cta-verdict-bar ${iosVerdict}`;
-      dom.ctaVerdictText.textContent = t(
-        iosVerdict === 'pass' ? 'verdict.pass' : iosVerdict === 'risk' ? 'verdict.risk' : 'verdict.fail',
-      );
-      dom.ctaVerdictScore.textContent = t('inspector.score', { score: r.score });
-    }
-    if (state.fullscreenOpen) {
-      syncFullscreenHud(iosVerdict, r);
-    }
-
-    dom.readinessSummary.textContent = r.summary || '';
-    const effectiveWarning = r.warning || (motionFailed ? t('wallpaper.mayNotMove') : null);
-    dom.wallpaperWarning.hidden = !effectiveWarning;
-    dom.wallpaperWarningTitle.textContent = effectiveWarning || '';
-    dom.wallpaperWarningText.textContent = motionFailed && !r.warning
-      ? t('check.motion.fail.detail', {
-          frames: motion.total_frames,
-          frozen: motion.frozen_frames,
-          jumps: motion.jump_spikes,
-        })
-      : (r.summary || '');
-    const fix = wallpaperFix();
-    dom.btnFixWallpaper.hidden = !fix;
-    dom.autofixBar.hidden = !fix;
+    renderScreenFit(r);
     renderAutofixSummary(r);
+    renderOutputNote();
+    if (state.fullscreenOpen) syncFullscreenHud(verdict, title, r);
+    updateRecommendedButtonVisibility();
+  }
 
-    const renderedChecks = [...(r.checks || [])].filter((c) => c.id !== 'aspect');
-    if (state.motionScanning) {
-      renderedChecks.push({
-        status: 'warn',
-        label: t('check.motion.scanning.label'),
-        detail: t('check.motion.scanning.detail'),
+  /** The 7 iPhone conditions, Android, and any other check that is not passed. */
+  function lockScreenRows(r, motion) {
+    const found = (...ids) => ids.map((id) => r.checks.find((c) => c.id === id)).find(Boolean);
+    const width = r.output_width ?? state.metadata.width;
+    const height = r.output_height ?? state.metadata.height;
+    const fps = Number(r.output_fps ?? state.metadata.fps);
+    const offsetSec = Math.max(0, state.keyframeSec - state.startSec);
+    const row = (name, check, value) => ({
+      label: t(`iosGate.${name}`), status: check?.status ?? 'pass', value, detail: check?.detail ?? '',
+    });
+
+    const motionRow = { label: t('iosGate.motion'), status: 'pending', value: t('iosGate.motionScanning'), detail: '' };
+    if (motion) {
+      motionRow.status = ['pass', 'warn', 'fail'].includes(motion.status) ? motion.status : 'warn';
+      motionRow.value = motionRow.status === 'pass' ? t('iosGate.motionOk') : '';
+      motionRow.detail = t(`check.motion.${motionRow.status}.detail`, {
+        frames: motion.total_frames, frozen: motion.frozen_frames, jumps: motion.jump_spikes,
       });
-    } else if (motion) {
-      const mStatus = motion.status === 'fail' ? 'fail' : motion.status === 'warn' ? 'warn' : 'pass';
-      const labelKey = mStatus === 'pass'
-        ? 'check.motion.pass.label'
-        : mStatus === 'warn' ? 'check.motion.warn.label' : 'check.motion.fail.label';
-      const detailKey = mStatus === 'pass'
-        ? 'check.motion.pass.detail'
-        : mStatus === 'warn' ? 'check.motion.warn.detail' : 'check.motion.fail.detail';
-      renderedChecks.push({
-        status: mStatus,
-        label: t(labelKey),
-        detail: t(detailKey, {
-          frames: motion.total_frames,
-          frozen: motion.frozen_frames,
-          jumps: motion.jump_spikes,
-        }),
-      });
+    } else if (state.motionUnmeasured) {
+      motionRow.status = 'warn';
+      motionRow.value = t('iosGate.motionUnmeasured');
     }
 
-    const items = renderedChecks.map((item) => {
-      const status = item.status === 'pass' || item.status === 'warn' || item.status === 'fail'
-        ? item.status
-        : 'warn';
-      return `
-        <li class="check-item">
-          <span class="check-icon ${status}" aria-hidden="true">${checkIconSvg(status)}</span>
-          <div class="check-body">
-            <span class="check-label">${escapeHtml(item.label)}</span>
-            <span class="check-detail">${escapeHtml(item.detail)}</span>
-          </div>
-        </li>
-      `;
-    });
-    dom.readinessChecks.innerHTML = items.join('');
-    updateRecommendedButtonVisibility();
+    const inClip = state.keyframeSec >= state.startSec && state.keyframeSec <= state.startSec + state.durationSec;
+    const rows = [
+      row('duration', found('duration'), `${state.durationSec.toFixed(2)}s`),
+      row('size', found('size'), `${width}×${height}`),
+      row('fps', found('fps'), `${fps.toFixed(fps % 1 === 0 ? 0 : 1)} fps`),
+      row('leadin', found('leadin', 'keyframe'), String(Math.max(0, Math.round(offsetSec * Math.max(1, fps))))),
+      row('keyframe', found('keyframe'), `+${offsetSec.toFixed(2)}s`),
+      motionRow,
+      { label: t('iosGate.meta'), status: 'pending', value: t('iosGate.metaPending'), detail: '' },
+      { label: t('iosGate.android'), status: state.durationSec >= 0.5 && inClip ? 'pass' : 'fail', value: '', detail: '' },
+    ];
+    const shown = ['duration', 'size', 'fps', 'leadin', 'keyframe', 'aspect'];
+    for (const check of r.checks) {
+      if (check.status !== 'pass' && !shown.includes(check.id)) {
+        rows.push({ label: check.label, status: check.status, value: '', detail: check.detail });
+      }
+    }
+    return rows;
+  }
+
+  function checkRowHtml(row, withDetail) {
+    return `
+      <li class="check-row ${row.status}">
+        <span class="check-icon" aria-hidden="true">${checkIconSvg(row.status)}</span>
+        <span class="check-name">${escapeHtml(row.label)}</span>
+        <span class="check-value mono">${escapeHtml(row.value)}</span>
+        ${withDetail && row.detail ? `<span class="check-detail">${escapeHtml(row.detail)}</span>` : ''}
+      </li>
+    `;
   }
 
   function renderScreenFit(r) {
@@ -1499,7 +1041,7 @@
         id: 'iphone',
         title: t('screenFit.catPhone'),
         devices: t('screenFit.catPhoneDevices'),
-        targetRatio: 884 / 1920,
+        targetRatio: PHONE_SHAPE,
       },
       {
         id: 'ipad',
@@ -1528,13 +1070,12 @@
       const badgeText = isNative
         ? t('screenFit.fullFit')
         : isClose ? t('screenFit.minimalCrop') : t('screenFit.cropSides');
-      const badgeClass = isNative ? '' : 'info';
       const active = state.previewMode === cat.id;
       return `
         <button class="screen-fit-card ${active ? 'active' : ''}" type="button" data-preview-cat="${cat.id}">
           <div class="screen-fit-top">
             <span class="screen-fit-device">${escapeHtml(cat.title)}</span>
-            <span class="screen-fit-badge ${badgeClass}">${escapeHtml(badgeText)}</span>
+            <span class="screen-fit-value">${escapeHtml(badgeText)}</span>
           </div>
           <div class="screen-fit-detail">${escapeHtml(cat.devices)}</div>
         </button>
@@ -1598,12 +1139,10 @@
     for (const change of state.autoAdjustChanges) {
       pushLine(change.key, change.params);
     }
-    if (lines.length > 0 && (r.checks.some((c) => ['resize', 'autofix', 'edit'].includes(c.id)) || !state.losslessPassthrough)) {
-      pushLine('autofix.changeEncode');
-    }
 
     dom.autofixSummary.hidden = lines.length === 0;
     dom.btnAutofixReset.hidden = !state.autoAdjustSnapshot;
+    Quiet.autoOpen(dom.autofixSummary, Boolean(state.autoAdjustSnapshot));
     dom.autofixList.innerHTML = lines.map((line) => `<li>${escapeHtml(line)}</li>`).join('');
   }
 
@@ -1678,7 +1217,7 @@
       Math.abs(state.startSec - r.recommended_start_sec) > 0.08 ||
       Math.abs(state.durationSec - r.recommended_duration_sec) > 0.08 ||
       Math.abs(state.keyframeSec - r.recommended_keyframe_sec) > 0.08;
-    dom.btnApplyRecommended.hidden = !diff;
+    dom.btnApplyRecommended.hidden = !diff || state.dockTab !== 'timeline';
   }
 
   function syncTimelineUI() {
@@ -1691,7 +1230,7 @@
 
     state.durationSec = round2(clamp(state.durationSec, minClipDur, maxClipDur));
     state.startSec = round2(clamp(state.startSec, 0, Math.max(0, total - state.durationSec)));
-    state.keyframeSec = round2(clamp(state.keyframeSec, state.startSec, state.startSec + state.durationSec));
+    state.keyframeSec = round3(clamp(state.keyframeSec, state.startSec, state.startSec + state.durationSec));
 
     const startPct = (state.startSec / total) * 100;
     const widthPct = (state.durationSec / total) * 100;
@@ -1702,10 +1241,14 @@
 
     const inSweetSpot = state.durationSec >= 1.5 && state.durationSec <= 3.0;
     dom.timelineClip.classList.toggle('sweet-spot', inSweetSpot);
-    dom.valDurationTag.textContent = t(inSweetSpot ? 'timeline.idealLength' : 'timeline.suggestedLength');
-    dom.valDurationTag.classList.toggle('warn', !inSweetSpot);
+    dom.valDurationSec.classList.toggle('warn', !inSweetSpot);
 
     dom.handleKeyframe.style.left = `${keyPct}%`;
+
+    const outFps = Math.max(1, Number(state.readiness?.output_fps ?? m.fps) || 30);
+    const leadSec = Math.min(LOCK_SCREEN_LEAD_FRAMES / outFps, state.keyframeSec - state.startSec);
+    dom.clipLockBand.style.left = `${((state.keyframeSec - leadSec - state.startSec) / state.durationSec) * 100}%`;
+    dom.clipLockBand.style.width = `${(leadSec / state.durationSec) * 100}%`;
 
     dom.valStartSec.textContent = `${state.startSec.toFixed(2)}s`;
     dom.valDurationSec.textContent = `${state.durationSec.toFixed(2)}s`;
@@ -1720,11 +1263,13 @@
     dom.rangeDuration.max = String(round2(maxClipDur));
     dom.rangeDuration.value = String(state.durationSec);
 
-    dom.rangeKeyframe.min = String(state.startSec);
-    dom.rangeKeyframe.max = String(round2(state.startSec + state.durationSec));
+    // The main frame may be anywhere in the video. The clip follows it.
+    dom.rangeKeyframe.min = '0';
+    dom.rangeKeyframe.max = String(round2(total));
     dom.rangeKeyframe.value = String(state.keyframeSec);
 
     renderMotionXYPad();
+    renderPickButton();
     updateRecommendedButtonVisibility();
   }
 
@@ -1754,7 +1299,48 @@
     }
   }
 
+  /** Makes the frame on screen at `sec` the main frame. The clip moves when the frame lies outside it. */
+  function setMainFrame(sec) {
+    if (!state.metadata) return;
+    const fps = Math.max(1, Number(state.metadata.fps) || 30);
+    const total = Math.max(0.5, Number(state.metadata.duration_sec) || 0.5);
+    const index = Math.floor(clamp(sec, 0, Math.max(0, total - 1 / fps)) * fps + 0.05);
+    // Rounded up, so the time lies inside the frame and not just before it.
+    const keyframeSec = Math.ceil((index / fps) * 1000) / 1000;
+    const values = { keyframeSec };
+    if (keyframeSec < state.startSec || keyframeSec > state.startSec + state.durationSec) {
+      values.startSec = round2(clamp(keyframeSec - state.durationSec * 0.75, 0, Math.max(0, total - state.durationSec)));
+    }
+    setTimelineValues(values, true);
+  }
+
+  function stepMainFrame(frames) {
+    if (!state.metadata) return;
+    setMainFrame(state.keyframeSec + frames / Math.max(1, Number(state.metadata.fps) || 30));
+  }
+
+  /** First click plays the video from the start of the clip, second click stops there. */
+  function pickMainFrame() {
+    if (!dom.btnPlayPreview.classList.contains('playing')) {
+      playPreview({ toVideoEnd: true });
+      return;
+    }
+    const collagePlaying = dom.previewVideo.hidden;
+    const video = collagePlaying ? dom.collageStage?.querySelector('video') : dom.previewVideo;
+    if (video) setMainFrame(video.currentTime);
+  }
+
+  function renderPickButton() {
+    const playing = dom.btnPlayPreview.classList.contains('playing');
+    dom.btnFramePick.textContent = t(playing ? 'timeline.pickStop' : 'timeline.pickPlay');
+    dom.btnFramePick.classList.toggle('picking', playing);
+  }
+
   function setupTimelineInteractions() {
+    dom.btnFramePrev.addEventListener('click', () => stepMainFrame(-1));
+    dom.btnFrameNext.addEventListener('click', () => stepMainFrame(1));
+    dom.btnFramePick.addEventListener('click', pickMainFrame);
+
     let dragMode = null; // 'clip' | 'start' | 'end' | 'keyframe'
     let dragOriginX = 0;
     let initStart = 0;
@@ -1803,18 +1389,7 @@
       if (!state.metadata) return;
       if (e.target !== dom.timelineTrack) return;
       const sec = clientXToSec(e.clientX);
-      const total = Math.max(0.5, state.metadata.duration_sec);
-      // Move clip center or keyframe depending on whether click is inside clip
-      if (sec >= state.startSec && sec <= state.startSec + state.durationSec) {
-        setTimelineValues({ keyframeSec: round2(sec) }, true);
-      } else {
-        const nextStart = clamp(sec - state.durationSec * 0.5, 0, Math.max(0, total - state.durationSec));
-        const keyOffset = state.keyframeSec - state.startSec;
-        setTimelineValues({
-          startSec: round2(nextStart),
-          keyframeSec: round2(nextStart + keyOffset),
-        }, true);
-      }
+      setMainFrame(sec);
     });
 
     window.addEventListener('pointermove', (e) => {
@@ -1824,8 +1399,7 @@
       const maxDur = Math.min(3.5, total);
 
       if (dragMode === 'keyframe') {
-        const sec = clamp(clientXToSec(e.clientX), state.startSec, state.startSec + state.durationSec);
-        setTimelineValues({ keyframeSec: round2(sec) }, true);
+        setMainFrame(clientXToSec(e.clientX));
       } else if (dragMode === 'clip') {
         const rect = dom.timelineTrack.getBoundingClientRect();
         const deltaSec = ((e.clientX - dragOriginX) / Math.max(1, rect.width)) * total;
@@ -1833,7 +1407,7 @@
         const keyOffset = state.keyframeSec - state.startSec;
         setTimelineValues({
           startSec: round2(nextStart),
-          keyframeSec: round2(nextStart + keyOffset),
+          keyframeSec: round3(nextStart + keyOffset),
         }, true);
       } else if (dragMode === 'start') {
         const endSec = initStart + initDuration;
@@ -1843,7 +1417,7 @@
         setTimelineValues({
           startSec: round2(sec),
           durationSec: round2(nextDur),
-          keyframeSec: round2(nextKey),
+          keyframeSec: round3(nextKey),
         }, true);
       } else if (dragMode === 'end') {
         const sec = clamp(clientXToSec(e.clientX), initStart + minDur, Math.min(total, initStart + maxDur));
@@ -1851,12 +1425,14 @@
         const nextKey = clamp(state.keyframeSec, initStart, sec);
         setTimelineValues({
           durationSec: round2(nextDur),
-          keyframeSec: round2(nextKey),
+          keyframeSec: round3(nextKey),
         }, true);
       }
     });
 
-    window.addEventListener('pointerup', () => {
+    window.addEventListener('pointerup', (e) => {
+      // A plain click inside the clip chooses the main frame, a drag moves the clip.
+      if (dragMode === 'clip' && Math.abs(e.clientX - dragOriginX) < 3) setMainFrame(clientXToSec(e.clientX));
       dragMode = null;
     });
 
@@ -1866,7 +1442,7 @@
       const keyOffset = state.keyframeSec - state.startSec;
       setTimelineValues({
         startSec: round2(nextStart),
-        keyframeSec: round2(nextStart + keyOffset),
+        keyframeSec: round3(nextStart + keyOffset),
       }, true);
     });
 
@@ -1879,8 +1455,7 @@
     });
 
     dom.rangeKeyframe.addEventListener('input', () => {
-      const nextKey = Number(dom.rangeKeyframe.value);
-      setTimelineValues({ keyframeSec: round2(nextKey) }, true);
+      setMainFrame(Number(dom.rangeKeyframe.value));
     });
 
     dom.btnApplyRecommended.addEventListener('click', () => {
@@ -1888,7 +1463,7 @@
       setTimelineValues({
         startSec: round2(state.readiness.recommended_start_sec),
         durationSec: round2(state.readiness.recommended_duration_sec),
-        keyframeSec: round2(state.readiness.recommended_keyframe_sec),
+        keyframeSec: round3(state.readiness.recommended_keyframe_sec),
       }, true);
       showToast(t('toast.recommendedApplied'), 'success');
     });
@@ -1965,27 +1540,19 @@
     });
   }
 
-  function syncFullscreenHud(iosVerdict, describedReadiness) {
+  function syncFullscreenHud(verdict, title, r) {
     if (!state.metadata) return;
     const m = state.metadata;
-    const verdict = iosVerdict || (state.readiness?.ready ? 'pass' : 'fail');
-    const score = describedReadiness?.score ?? state.readiness?.score ?? 0;
-    if (dom.fsVerdictPill) {
-      dom.fsVerdictPill.className = `fs-verdict-pill ${verdict}`;
-      dom.fsVerdictPill.textContent = `${t(verdict === 'pass' ? 'verdict.pass' : verdict === 'risk' ? 'verdict.risk' : 'verdict.fail')} · ${score}`;
-    }
-    if (dom.fsHudSpecs) {
-      const outW = state.readiness?.output_width || m.width;
-      const outH = state.readiness?.output_height || m.height;
-      const outFps = Number(state.readiness?.output_fps ?? m.fps).toFixed(0);
-      dom.fsHudSpecs.textContent = `${m.file_name} · ${outW}×${outH} · ${outFps}fps · ${state.durationSec.toFixed(2)}s · cover +${(state.keyframeSec - state.startSec).toFixed(2)}s`;
-    }
-    if (dom.fsHudSummary) {
-      dom.fsHudSummary.textContent = describedReadiness?.summary || dom.readinessSummary.textContent || '';
-    }
-    if (dom.fsHud) {
-      dom.fsHud.hidden = !state.fullscreenHudVisible;
-    }
+    dom.fsVerdictPill.className = `fs-verdict-pill ${verdict}`;
+    dom.fsVerdictPill.textContent = title;
+    dom.fsHudSpecs.textContent = [
+      `${r.output_width || m.width}×${r.output_height || m.height}`,
+      `${Number(r.output_fps ?? m.fps).toFixed(0)} fps`,
+      `${state.durationSec.toFixed(2)}s`,
+    ].join(' · ');
+    dom.fsHudSummary.hidden = r.ready;
+    dom.fsHudSummary.textContent = r.ready ? '' : r.summary;
+    dom.fsHud.hidden = !state.fullscreenHudVisible;
   }
 
   function syncFullscreenPreview() {
@@ -2026,11 +1593,7 @@
     dom.fsBackdrop.hidden = !isIphone || covers || !blurredBackground || activeCollagePaths().length > 0;
     renderCollageStage(dom.fsCollageStage, dom.previewImage.src);
     updateLockScreenClock();
-    const described = state.readiness ? I18n.describeReadiness(state.readiness, state.metadata, state) : null;
-    const hasWarn = (described?.checks || []).some((c) => c.status === 'warn') || state.motion?.status === 'warn';
-    const verdict = (!state.readiness?.ready || state.motion?.status === 'fail')
-      ? 'fail' : (state.readiness.score < 85 || hasWarn) ? 'risk' : 'pass';
-    syncFullscreenHud(verdict, described);
+    renderReadiness(); // also writes the verdict shown here
   }
 
   function stopFullscreenPlayback() {
@@ -2221,8 +1784,7 @@
     dom.rangeSettle.value = String(Math.round(settle * 100));
     dom.valSettle.textContent = settle ? `${Math.round(settle * 100)}%` : t('adjust.settleOff');
     dom.btnAdjustReset.hidden = !edited;
-    dom.adjustNote.hidden = !edited;
-    dom.adjustNote.textContent = t(state.metadata.is_hdr ? 'adjust.noteHdr' : 'adjust.note');
+    renderOutputNote();
 
     // Changing the picture rules out copying the original stream.
     dom.togglePassthrough.disabled = edited;
@@ -2261,8 +1823,7 @@
     }
 
     const xPctText = Math.round(xRatio * 100);
-    const yPctText = Math.round(settle * 100);
-    dom.xypadReadout.textContent = t('xypad.readout', { x: xPctText, y: yPctText });
+    dom.xypadReadout.textContent = t('xypad.readout', { x: xPctText });
     dom.xypadReadout.classList.toggle('warn', !inSafe);
 
     dom.btnXypadOriginal?.classList.toggle('active', settle < 0.05 && Math.abs(xRatio - 0.75) < 0.08);
@@ -2388,21 +1949,6 @@
       frames: result.dropped_frames,
       duration: result.duration_sec.toFixed(2),
     });
-    if (dom.resultVerdictPill) {
-      dom.resultVerdictPill.hidden = false;
-      const hasScore = Number.isFinite(state.lastResultScore);
-      if (state.lastResultReady) {
-        dom.resultVerdictPill.className = 'badge badge-green';
-        dom.resultVerdictPill.textContent = hasScore
-          ? t('badge.passScore', { score: state.lastResultScore })
-          : t('badge.passWallpaper');
-      } else {
-        dom.resultVerdictPill.className = 'badge badge-red';
-        dom.resultVerdictPill.textContent = hasScore
-          ? t('badge.failScore', { score: state.lastResultScore })
-          : t('badge.failWallpaper');
-      }
-    }
     dom.resultWarning.hidden = state.lastResultReady;
   }
 
@@ -2439,7 +1985,7 @@
 
       renderResult();
       dom.deliverySection.hidden = false;
-      dom.deliverySection.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      dom.deliverySection.scrollIntoView({ behavior: 'smooth', block: 'start' });
 
       if (record.wallpaper_ready) showToast(t('toast.converted'), 'success');
       else showToast(t('convert.notForWallpaper'), 'warn');
@@ -2534,17 +2080,11 @@
     if (dom.revealFinderTitle) {
       dom.revealFinderTitle.textContent = t(win ? 'delivery.explorer' : 'delivery.finder');
     }
-    if (dom.revealFinderSub) {
-      dom.revealFinderSub.textContent = t(win ? 'delivery.explorerHint' : 'delivery.finderHint');
-    }
     if (dom.labelOpenImageCapture) {
       dom.labelOpenImageCapture.textContent = t(win ? 'devices.openExplorerDevices' : 'devices.openImageCapture');
     }
     if (dom.channelsTitle) {
       dom.channelsTitle.textContent = t(win ? 'channels.titleWindows' : 'channels.title');
-    }
-    if (dom.channelsHint) {
-      dom.channelsHint.textContent = t(win ? 'channels.hintWindows' : 'channels.hint');
     }
   }
 
@@ -2568,6 +2108,7 @@
 
   function renderTransferStatus() {
     if (!dom.transferStatus) return;
+    dom.transferStatus.classList.toggle('done', state.uploadFilesCount > 0 || state.transferDownloads > 0);
     if (state.transferMode === 'upload') {
       dom.transferStatus.textContent = state.uploadFilesCount > 0
         ? t('upload.received', { count: state.uploadFilesCount })
@@ -2804,12 +2345,9 @@
   }
 
   function updateAuditToolbar() {
-    if (dom.btnAuditLatest) {
-      dom.btnAuditLatest.hidden = !latestAuditablePath();
-    }
-    if (dom.btnAuditCopy) {
-      dom.btnAuditCopy.hidden = !state.auditReport;
-    }
+    const hasLatest = Boolean(latestAuditablePath());
+    dom.btnAuditLatest.hidden = !hasLatest;
+    dom.btnAuditEmptyLatest.hidden = !hasLatest;
   }
 
   async function pickAndAuditLivePhoto() {
@@ -2863,15 +2401,19 @@
     if (dom.auditReport) dom.auditReport.hidden = false;
 
     const pass = Boolean(rep.can_enable_settling);
-    dom.auditVerdictCard.className = `audit-verdict-card ${pass ? 'pass' : 'fail'}`;
-    dom.auditSettlingBadge.textContent = pass ? 'canEnableSettling: YES' : 'canEnableSettling: NO';
-    const fileName = (rep.mov_path || '').split(/[\\/]/).pop() || 'LivePhoto.mov';
-    dom.auditFileName.textContent = fileName;
-    dom.auditFilePath.textContent = rep.still_path ? `${rep.mov_path} + ${rep.still_path.split(/[\\/]/).pop()}` : rep.mov_path;
-    dom.auditScorePill.textContent = t('inspector.score', { score: rep.score });
-    dom.auditScorePill.className = `score-pill ${pass ? '' : 'fail'}`;
+    const flags = rep.flags || [];
+    const problems = flags.filter((f) => f.status !== 'pass');
+    const passed = flags.filter((f) => f.status === 'pass');
+    const verdict = !pass ? 'fail' : problems.length ? 'warn' : 'pass';
+    dom.auditVerdictCard.className = `audit-verdict-card ${verdict}`;
+    dom.auditVerdictIcon.innerHTML = checkIconSvg(verdict);
+    dom.auditVerdictTitle.textContent = t(pass ? 'audit.verdictPass' : 'audit.verdictFail');
+    dom.auditFileName.textContent = (rep.mov_path || '').split(/[\\/]/).pop() || 'LivePhoto.mov';
+    dom.auditScore.textContent = t('inspector.score', { score: rep.score });
 
     const metrics = [
+      { label: t('audit.metricVerdict'), value: `canEnableSettlingEffect: ${pass ? 'YES' : 'NO'}` },
+      { label: t('audit.metricFiles'), value: [rep.mov_path, rep.still_path].filter(Boolean).join(' + ') },
       { label: t('audit.metricTimescale'), value: rep.mvhd_timescale ? `${rep.mvhd_timescale} ticks/s` : '—' },
       { label: t('audit.metricStillTime'), value: rep.still_time_sec != null ? `${Number(rep.still_time_sec).toFixed(6)}s` : '—' },
       { label: t('audit.metricDeltaNs'), value: rep.timing_delta_ns != null ? `${rep.timing_delta_ns} ns` : '—' },
@@ -2888,17 +2430,25 @@
       </div>
     `).join('');
 
-    dom.auditFlagsList.innerHTML = (rep.flags || []).map((f) => {
+    const flagHtml = (f) => {
       const st = f.status === 'fail' ? 'fail' : f.status === 'warn' ? 'warn' : 'pass';
+      const name = `flag.${f.id}`;
       return `
         <div class="audit-flag-row ${st}">
-          <div class="audit-flag-name mono">${escapeHtml(f.flag_name)}</div>
-          <div class="audit-flag-val mono ${st}">= ${f.value}</div>
-          <div class="audit-flag-measured mono">${escapeHtml(f.measured)}</div>
+          <span class="check-icon" aria-hidden="true">${checkIconSvg(st)}</span>
+          <div class="audit-flag-name">${escapeHtml(I18n.has(name) ? t(name) : f.flag_name)}
+            <span class="sr-only">${escapeHtml(t(`audit.status.${st}`))}</span></div>
+          <div class="audit-flag-measured">${escapeHtml(f.measured)}</div>
+          <div class="audit-flag-source mono">${escapeHtml(f.flag_name)} = ${f.value} · ${escapeHtml(t(f.is_apple ? 'audit.sourceApple' : 'audit.sourceApp'))}</div>
           <div class="audit-flag-expected">${escapeHtml(f.expected)}</div>
         </div>
       `;
-    }).join('');
+    };
+    dom.auditProblems.hidden = problems.length === 0;
+    dom.auditProblems.innerHTML = problems.map(flagHtml).join('');
+    dom.auditPassed.hidden = passed.length === 0;
+    dom.auditPassedLabel.textContent = t('verdict.passed', { count: passed.length });
+    dom.auditPassedList.innerHTML = passed.map(flagHtml).join('');
 
     dom.auditDumpPre.textContent = rep.apple_status_dump || '';
   }
@@ -3008,53 +2558,56 @@
     const win = isWindows();
     const showIcloud = hasIcloudDir();
     dom.libraryList.innerHTML = filtered.map((rec) => {
-      const isPassthrough = rec.mode === 'passthrough';
-      const disabledAttr = rec.files_missing ? 'disabled' : '';
-      const actions = [
-        `<button class="btn-secondary" data-action="edit" data-id="${escapeHtml(rec.id)}" type="button" ${rec.source_missing ? `disabled title="${escapeHtml(t('library.sourceMissing'))}"` : ''}>${t('library.openInStudio')}</button>`,
-      ];
-      if (win) {
-        actions.push(`<button class="btn-secondary btn-history-primary" data-action="phone" data-id="${escapeHtml(rec.id)}" type="button" ${disabledAttr}>${t('library.sendPhone')}</button>`);
-        if (showIcloud) {
-          actions.push(`<button class="btn-secondary" data-action="icloud" data-id="${escapeHtml(rec.id)}" type="button" ${disabledAttr}>${t('library.icloud')}</button>`);
-        }
-        actions.push(`<button class="btn-secondary" data-action="android" data-id="${escapeHtml(rec.id)}" type="button" ${disabledAttr}>${t('library.pushAndroid')}</button>`);
-        actions.push(`<button class="btn-secondary" data-action="export-android" data-id="${escapeHtml(rec.id)}" type="button" ${disabledAttr}>${t('library.exportAndroid')}</button>`);
-        actions.push(`<button class="btn-secondary" data-action="audit" data-id="${escapeHtml(rec.id)}" type="button" ${disabledAttr}>${t('library.audit')}</button>`);
-        actions.push(`<button class="btn-secondary" data-action="finder" data-id="${escapeHtml(rec.id)}" type="button" ${disabledAttr}>${t('library.explorer')}</button>`);
-      } else {
-        actions.push(`<button class="btn-secondary btn-history-primary" data-action="photos" data-id="${escapeHtml(rec.id)}" type="button" ${disabledAttr}>${t('library.import')}</button>`);
-        actions.push(`<button class="btn-secondary" data-action="airdrop" data-id="${escapeHtml(rec.id)}" type="button" ${disabledAttr}>AirDrop</button>`);
-        actions.push(`<button class="btn-secondary" data-action="phone" data-id="${escapeHtml(rec.id)}" type="button" ${disabledAttr}>${t('library.sendPhone')}</button>`);
-        actions.push(`<button class="btn-secondary" data-action="android" data-id="${escapeHtml(rec.id)}" type="button" ${disabledAttr}>${t('library.pushAndroid')}</button>`);
-        actions.push(`<button class="btn-secondary" data-action="export-android" data-id="${escapeHtml(rec.id)}" type="button" ${disabledAttr}>${t('library.exportAndroid')}</button>`);
-        actions.push(`<button class="btn-secondary" data-action="audit" data-id="${escapeHtml(rec.id)}" type="button" ${disabledAttr}>${t('library.audit')}</button>`);
-        actions.push(`<button class="btn-secondary" data-action="finder" data-id="${escapeHtml(rec.id)}" type="button" ${disabledAttr}>${t('library.finder')}</button>`);
-      }
-      actions.push(`<button class="btn-ghost btn-danger-ghost" data-action="delete" data-id="${escapeHtml(rec.id)}" type="button">${t('library.delete')}</button>`);
+      const id = escapeHtml(rec.id);
+      const button = (action, label, { cls = 'menu-item', off = rec.files_missing, title = '' } = {}) =>
+        `<button class="${cls}" data-action="${action}" data-id="${id}" type="button" ${off ? 'disabled' : ''} ${title ? `title="${escapeHtml(title)}"` : ''}>${escapeHtml(label)}</button>`;
+
+      const primary = win ? button('phone', t('library.sendPhone'), { cls: 'btn-secondary' })
+        : button('photos', t('library.import'), { cls: 'btn-secondary' });
+      const edit = button('edit', t('library.openInStudio'), {
+        cls: 'btn-ghost', off: rec.source_missing, title: rec.source_missing ? t('library.sourceMissing') : '',
+      });
+      const more = [
+        !win && button('airdrop', 'AirDrop'),
+        !win && button('phone', t('library.sendPhone')),
+        win && showIcloud && button('icloud', t('library.icloud')),
+        button('android', t('library.pushAndroid')),
+        button('export-android', t('library.exportAndroid')),
+        button('audit', t('library.audit')),
+        button('finder', t(win ? 'library.explorer' : 'library.finder')),
+        button('delete', t('library.delete'), { cls: 'menu-item danger', off: false }),
+      ].filter(Boolean);
+      const facts = [
+        t(rec.mode === 'passthrough' ? 'badge.passthrough' : 'badge.reencoded'),
+        `${Number(rec.fps).toFixed(0)} fps`,
+        rec.imported_to_photos ? t('badge.imported') : '',
+        Number.isFinite(rec.wallpaper_score) ? t('inspector.score', { score: rec.wallpaper_score }) : '',
+      ].filter(Boolean).join(' · ');
+      // Only what needs attention gets a badge.
+      const badge = rec.files_missing ? ['badge-red', 'badge.filesMissing']
+        : !rec.wallpaper_ready ? ['badge-orange', 'badge.notForWallpaper'] : null;
 
       return `
-        <article class="history-card" data-id="${escapeHtml(rec.id)}">
+        <article class="history-card" data-id="${id}">
           <div class="history-card-top">
-            <div class="history-thumb" data-thumb="${escapeHtml(rec.id)}">${thumbnailHtml(rec)}</div>
+            <div class="history-thumb" data-thumb="${id}">${thumbnailHtml(rec)}</div>
             <div class="history-title-wrap">
               <div class="history-name" title="${escapeHtml(rec.source_name)}">${escapeHtml(rec.source_name)}</div>
-              <div class="history-meta mono">
-                ${rec.width}×${rec.height} · ${Number(rec.fps).toFixed(0)}fps · ${Number(rec.duration_sec).toFixed(2)}s · ${escapeHtml(rec.created_at)}
-              </div>
-              <div class="history-badges">
-            ${rec.wallpaper_ready
-              ? `<span class="badge badge-green">${Number.isFinite(rec.wallpaper_score) ? t('badge.passScore', { score: rec.wallpaper_score }) : t('badge.passWallpaper')}</span>`
-              : `<span class="badge badge-red">${Number.isFinite(rec.wallpaper_score) ? t('badge.failScore', { score: rec.wallpaper_score }) : t('badge.failWallpaper')}</span>`}
-            ${isPassthrough ? `<span class="badge badge-blue">${t('badge.passthrough')}</span>` : `<span class="badge badge-neutral">${t('badge.reencoded')}</span>`}
-            ${rec.imported_to_photos ? `<span class="badge badge-blue">${t('badge.imported')}</span>` : ''}
-            ${rec.files_missing ? `<span class="badge badge-red">${t('badge.filesMissing')}</span>` : ''}
-              </div>
+              <div class="history-meta">${rec.width}×${rec.height} · ${Number(rec.duration_sec).toFixed(2)}s</div>
+              <div class="history-meta">${escapeHtml(rec.created_at)}</div>
+              ${badge ? `<span class="badge ${badge[0]}">${escapeHtml(t(badge[1]))}</span>` : ''}
             </div>
           </div>
-
           <div class="history-actions">
-            ${actions.join('\n            ')}
+            ${primary}
+            ${edit}
+            <details class="menu menu-end">
+              <summary class="btn-ghost">${escapeHtml(t('common.more'))}</summary>
+              <div class="menu-list">
+                <div class="menu-note">${escapeHtml(facts)}</div>
+                ${more.join('\n                ')}
+              </div>
+            </details>
           </div>
         </article>
       `;
@@ -3130,34 +2683,14 @@
     const connected = count > 0;
 
     dom.navDeviceDot.classList.toggle('connected', connected);
-    dom.navDeviceDot.title = connected ? t('devices.connectedName', { name: state.devices[0].name }) : t('devices.none');
-    dom.titleDeviceDot.classList.toggle('connected', connected);
-    dom.titleDeviceText.textContent = connected
-      ? count === 1
-        ? state.devices[0].name
-        : t('devices.connectedCount', { count })
-      : t('devices.notConnected');
+    dom.navDeviceDot.title = !connected ? t('devices.none')
+      : count === 1 ? t('devices.connectedName', { name: state.devices[0].name }) : t('devices.connectedCount', { count });
+    dom.navDeviceDot.setAttribute('aria-label', dom.navDeviceDot.title);
 
     if (!connected) {
       dom.deviceList.innerHTML = `
-        <div class="device-card device-card-empty">
-          <div style="display:flex;align-items:center;gap:12px;">
-            <div class="device-icon-box" aria-hidden="true">
-              <svg width="20" height="20" viewBox="0 0 20 20" fill="none">
-                <rect x="5.5" y="2" width="9" height="16" rx="2.2" stroke="currentColor" stroke-width="1.5" />
-                <path d="M8.5 4.2H11.5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" />
-              </svg>
-            </div>
-            <div class="device-info">
-              <div class="device-name">${t('devices.emptyTitle')}</div>
-              <div class="device-detail">${t('devices.emptyHint')}</div>
-            </div>
-          </div>
-          <button class="btn-secondary" id="btn-empty-refresh-devices" type="button">${t('devices.checkAgain')}</button>
-        </div>
+        <div class="quiet-empty">${escapeHtml(t('devices.emptyHint'))}</div>
       `;
-      const btn = $('btn-empty-refresh-devices');
-      if (btn) btn.addEventListener('click', () => refreshDevices(true));
       return;
     }
 
@@ -3178,7 +2711,7 @@
           <div class="device-name">${escapeHtml(dev.name)}</div>
           <div class="device-detail mono">${escapeHtml(modelLabel)}${escapeHtml(versionPart)}${escapeHtml(serialPart)}</div>
         </div>
-        <span class="badge badge-green">${escapeHtml(dev.connection || 'USB')}</span>
+        <span class="badge badge-neutral">${escapeHtml(dev.connection || 'USB')}</span>
       </div>
     `;
     }).join('');
@@ -3229,12 +2762,7 @@
 
     if (state.iphoneVideos.length === 0) {
       dom.iphoneVideoList.innerHTML = `
-        <div class="device-card device-card-empty">
-          <div class="device-info">
-            <div class="device-name">${t('devices.videosEmptyTitle')}</div>
-            <div class="device-detail">${t('devices.videosEmptyHint')}</div>
-          </div>
-        </div>
+        <div class="quiet-empty">${escapeHtml(t('devices.videosEmptyHint'))}</div>
       `;
       return;
     }
@@ -3452,6 +2980,13 @@
         return;
       }
 
+      if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && !e.metaKey && !e.ctrlKey && !e.altKey
+        && state.view === 'studio' && state.metadata && !e.target.closest('input, textarea, select, [role=radio], [role=tab]')) {
+        e.preventDefault();
+        stepMainFrame((e.key === 'ArrowLeft' ? -1 : 1) * (e.shiftKey ? 10 : 1));
+        return;
+      }
+
       if (!e.metaKey && !e.ctrlKey && !e.altKey && e.key.toLowerCase() === 'f' && state.view === 'studio' && state.metadata && !e.target.closest('input, textarea, select')) {
         e.preventDefault();
         openFullscreenInspect();
@@ -3512,7 +3047,6 @@
       btn.addEventListener('click', () => switchView(btn.dataset.view));
     });
 
-    dom.titleDevicePill.addEventListener('click', () => switchView('devices'));
     dom.titleActionClose?.addEventListener('click', closeCurrentVideo);
     dom.titleActionOpen.addEventListener('click', openVideoDialog);
     dom.titleActionRefresh.addEventListener('click', () => refreshDevices(true));
@@ -3533,15 +3067,19 @@
       e.stopPropagation();
       convertAndroidMotionPhotoToIosDialog();
     });
-    dom.studioDropzone.addEventListener('click', openVideoDialog);
+    // The menu inside the drop zone opens itself, not a video.
+    dom.studioDropzone.addEventListener('click', (e) => {
+      if (!e.target.closest('.menu')) openVideoDialog();
+    });
     dom.studioDropzone.addEventListener('keydown', (e) => {
+      if (e.target !== dom.studioDropzone) return;
       if (e.key === 'Enter' || e.key === ' ') {
         e.preventDefault();
         openVideoDialog();
       }
     });
 
-    dom.btnPlayPreview.addEventListener('click', playPreview);
+    dom.btnPlayPreview.addEventListener('click', () => playPreview());
     dom.btnModeOriginal.addEventListener('click', () => setPreviewMode('original'));
     dom.btnModeLockscreen.addEventListener('click', () => setPreviewMode('iphone'));
     dom.btnModeIpad?.addEventListener('click', () => setPreviewMode('ipad'));
@@ -3559,9 +3097,6 @@
 
     dom.dockTabs?.forEach((btn) => {
       btn.addEventListener('click', () => setDockTab(btn.dataset.dockTab));
-    });
-    dom.btnCtaVerdict?.addEventListener('click', () => {
-      dom.passVerdictBanner?.scrollIntoView({ behavior: 'smooth', block: 'center' });
     });
     dom.btnCollagePick1?.addEventListener('click', () => pickCollageVideo(0));
     dom.btnCollagePick2?.addEventListener('click', () => pickCollageVideo(1));
@@ -3585,10 +3120,10 @@
 
     dom.btnAuditPick?.addEventListener('click', pickAndAuditLivePhoto);
     dom.btnAuditEmptyPick?.addEventListener('click', pickAndAuditLivePhoto);
-    dom.btnAuditLatest?.addEventListener('click', () => {
+    [dom.btnAuditLatest, dom.btnAuditEmptyLatest].forEach((btn) => btn.addEventListener('click', () => {
       const target = latestAuditablePath();
       if (target) runOfficialAudit(target);
-    });
+    }));
     dom.btnAuditCopy?.addEventListener('click', async () => {
       if (!state.auditReport?.apple_status_dump) return;
       try {
@@ -3609,7 +3144,6 @@
     });
 
     dom.btnFixWallpaper.addEventListener('click', applyWallpaperFix);
-    dom.btnAutoWallpaper.addEventListener('click', applyWallpaperFix);
     dom.btnAutofixReset.addEventListener('click', resetWallpaperFix);
     dom.btnConvert.addEventListener('click', convertCurrentVideo);
 

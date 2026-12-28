@@ -1,0 +1,302 @@
+/* ==========================================================================
+   Quiet by default: one line per thing, the rest behind "?" or a closed section.
+   Colour is for the main action and for problems. Shared by every screen.
+   ========================================================================== */
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.quiet-line {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+}
+
+.quiet-empty {
+  grid-column: 1 / -1;
+  padding: 14px;
+  border-radius: 10px;
+  background: var(--bg-secondary);
+  color: var(--text-secondary);
+  font-size: 12.5px;
+}
+
+/* Help tip */
+.help-tip {
+  position: relative;
+  flex-shrink: 0;
+  width: 16px;
+  height: 16px;
+  margin-left: 6px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  vertical-align: middle;
+  border: 0.5px solid var(--border-strong);
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: var(--font-sans);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: help;
+}
+
+/* A larger area to hit than the small mark shows. */
+.help-tip::before {
+  content: "";
+  position: absolute;
+  inset: -5px;
+}
+
+.help-tip:hover,
+.help-tip[aria-describedby] {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.help-popover {
+  position: fixed;
+  z-index: 90;
+  width: max-content;
+  max-width: min(300px, calc(100vw - 16px));
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 0.5px solid var(--border-strong);
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-floating);
+  color: var(--text-primary);
+  font-size: 12.5px;
+  line-height: 1.5;
+  pointer-events: none;
+}
+
+/* Section that opens on demand, or by itself when something needs attention */
+.disclosure > summary {
+  display: flex;
+  align-items: center;
+  min-height: 28px;
+  border-radius: 6px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text-primary);
+  cursor: pointer;
+  list-style: none;
+}
+
+summary::-webkit-details-marker {
+  display: none;
+}
+
+.disclosure > summary > .chevron {
+  flex-shrink: 0;
+  margin-right: 6px;
+  color: var(--text-secondary);
+  transition: transform var(--duration-fast) var(--ease-out);
+}
+
+.disclosure[open] > summary > .chevron {
+  transform: rotate(90deg);
+}
+
+.disclosure[open] > summary {
+  margin-bottom: 8px;
+}
+
+.summary-value {
+  margin-left: auto;
+  padding-left: 10px;
+  font-size: 11.5px;
+  font-weight: 400;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+summary:focus-visible,
+button:focus-visible,
+select:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* "More" menu */
+.menu {
+  position: relative;
+}
+
+.menu > summary {
+  list-style: none;
+  cursor: pointer;
+}
+
+.menu > summary .chevron {
+  transform: rotate(90deg);
+}
+
+.menu-list {
+  position: absolute;
+  z-index: 20;
+  top: calc(100% + 6px);
+  left: 0;
+  min-width: 210px;
+  max-width: calc(100vw - 32px);
+  max-height: var(--menu-room, none);
+  overflow-y: auto;
+  padding: 5px;
+  display: flex;
+  flex-direction: column;
+  border-radius: 10px;
+  border: 0.5px solid var(--border-strong);
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-floating);
+}
+
+.menu-end .menu-list {
+  left: auto;
+  right: 0;
+}
+
+.menu.up .menu-list {
+  top: auto;
+  bottom: calc(100% + 6px);
+}
+
+.menu-item {
+  min-height: 30px;
+  padding: 4px 10px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 12.5px;
+  text-align: left;
+}
+
+.menu-item:hover:not(:disabled) {
+  background: var(--surface-hover);
+}
+
+.menu-item:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.menu-item.danger {
+  color: var(--red-text);
+}
+
+.menu-note {
+  padding: 5px 10px 7px;
+  margin-bottom: 4px;
+  border-bottom: 0.5px solid var(--border);
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+/* The wallpaper verdict: shown once, next to Create */
+.verdict {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.verdict-icon,
+.check-icon {
+  display: inline-flex;
+  flex-shrink: 0;
+  color: var(--text-secondary);
+}
+
+.verdict.pass .verdict-icon,
+.audit-verdict-card.pass .verdict-icon,
+.pass > .check-icon { color: var(--green); }
+
+.verdict.risk .verdict-icon,
+.audit-verdict-card.warn .verdict-icon,
+.warn > .check-icon { color: var(--orange); }
+
+.verdict.fail .verdict-icon,
+.audit-verdict-card.fail .verdict-icon,
+.fail > .check-icon { color: var(--red); }
+
+.verdict-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.verdict-score {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.check-rows {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.disclosure > .verdict-head {
+  gap: 7px;
+}
+
+.disclosure > .verdict-head > .chevron {
+  margin: 0;
+}
+
+#verdict-passed-label {
+  margin-bottom: 6px;
+}
+
+.disclosure > summary > span:not(.verdict-title, .summary-value) {
+  white-space: nowrap;
+}
+
+#verdict-passed-list {
+  max-height: 34vh;
+  overflow-y: auto;
+}
+
+.check-row {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 7px;
+  font-size: 12px;
+}
+
+.check-value {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.check-detail {
+  grid-column: 2 / -1;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--text-secondary);
+}
+
+/* Reduced motion */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
