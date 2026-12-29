@@ -94,6 +94,7 @@ pub fn build_android_motion_photo(
             "xmlns:GCamera=\"http://ns.google.com/photos/1.0/camera/\" ",
             "xmlns:Container=\"http://ns.google.com/photos/1.0/container/\" ",
             "xmlns:Item=\"http://ns.google.com/photos/1.0/container/item/\" ",
+            "{brands}",
             "GCamera:MotionPhoto=\"1\" ",
             "GCamera:MotionPhotoVersion=\"1\" ",
             "GCamera:MotionPhotoPresentationTimestampUs=\"{pts_us}\" ",
@@ -115,6 +116,7 @@ pub fn build_android_motion_photo(
             "</rdf:RDF>",
             "</x:xmpmeta>"
         ),
+        brands = brand_xmp(pts_us, xmp_video_len),
         pts_us = pts_us,
         image_padding = image_padding,
         xmp_video_len = xmp_video_len,
@@ -126,7 +128,8 @@ pub fn build_android_motion_photo(
 
     // Strip any pre-existing XMP APP1 segment (e.g. carried over from HEIC by ImageIO/sips)
     // so our Motion Photo XMP is always the first and only XMP APP1 segment, while keeping EXIF.
-    let (cleaned_jpeg, insert_pos) = strip_existing_xmp_and_find_insert(jpeg_bytes, XMP_HEADER);
+    let marked = add_brand_exif(jpeg_bytes);
+    let (cleaned_jpeg, insert_pos) = strip_existing_xmp_and_find_insert(&marked, XMP_HEADER);
     let mut out =
         Vec::with_capacity(cleaned_jpeg.len() + 4 + payload_len + tag1_len + tag2_len + sefh_total_len);
     out.extend_from_slice(&cleaned_jpeg[..insert_pos]);
@@ -165,6 +168,114 @@ pub fn build_android_motion_photo(
     out.extend_from_slice(b"SEFT");
 
     Ok(out)
+}
+
+/// What the galleries of OPPO (`OpCamera`) and vivo (`VCamera`) look for besides Google's fields. Tested against
+/// `spec/android-brands.json`, which says where the names come from. No such phone has confirmed them yet.
+fn brand_xmp(pts_us: i64, video_len: usize) -> String {
+    format!(
+        concat!(
+            "xmlns:OpCamera=\"http://ns.oplus.com/photos/1.0/camera/\" ",
+            "xmlns:VCamera=\"http://ns.vivo.com/photos/1.0/camera/\" ",
+            "OpCamera:MotionPhotoPrimaryPresentationTimestampUs=\"{pts_us}\" ",
+            "OpCamera:MotionPhotoOwner=\"oplus\" ",
+            "OpCamera:OLivePhotoVersion=\"2\" ",
+            "OpCamera:VideoLength=\"{video_len}\" ",
+            "VCamera:VMotionPhotoVersion=\"1\" ",
+            "VCamera:VMotionPhotoSource=\"1\" ",
+            "VCamera:VMediaKitVersion=\"1\" ",
+        ),
+        pts_us = pts_us,
+        video_len = video_len,
+    )
+}
+
+/// Adds the EXIF marks of Xiaomi (tag 0x8897) and OPPO (a comment) to a JPEG. A comment that is there stays.
+/// A photo whose EXIF cannot be read or would become too long is returned as it was.
+fn add_brand_exif(jpeg: &[u8]) -> Vec<u8> {
+    let found = exif_start(jpeg);
+    let (from, to, tiff) = match found {
+        // From the marker to the end of the segment
+        Some(start) => {
+            let end = start - 8 + usize::from(u16::from_be_bytes([jpeg[start - 8], jpeg[start - 7]]));
+            match jpeg.get(start..end) {
+                Some(tiff) => (start - 10, end, tiff.to_vec()),
+                None => return jpeg.to_vec(),
+            }
+        }
+        None => (2, 2, b"MM\0\x2A\0\0\0\x08\0\0\0\0\0\0".to_vec()),
+    };
+    let Some(tiff) = with_brand_tags(tiff).filter(|tiff| tiff.len() + 8 <= usize::from(u16::MAX)) else {
+        return jpeg.to_vec();
+    };
+    let length = (tiff.len() + 8) as u16;
+    [&jpeg[..from], &[0xFF, 0xE1], &length.to_be_bytes(), b"Exif\0\0", &tiff, &jpeg[to..]].concat()
+}
+
+/// Everything that is there keeps its place. Changed directories are written again at the end.
+fn with_brand_tags(mut tiff: Vec<u8>) -> Option<Vec<u8>> {
+    const EXIF: u16 = 0x8769;
+    const XIAOMI: u16 = 0x8897;
+    const COMMENT: u16 = 0x9286;
+    const OPPO: &[u8] = b"ASCII\0\0\0oplus_8388608";
+    let little = tiff.starts_with(b"II");
+    let u16_of = |bytes: &[u8]| -> u16 {
+        let pair = [bytes[0], bytes[1]];
+        if little { u16::from_le_bytes(pair) } else { u16::from_be_bytes(pair) }
+    };
+    let u32_of = |bytes: &[u8]| -> usize {
+        let four = [bytes[0], bytes[1], bytes[2], bytes[3]];
+        (if little { u32::from_le_bytes(four) } else { u32::from_be_bytes(four) }) as usize
+    };
+    let short = |value: u16| if little { value.to_le_bytes() } else { value.to_be_bytes() };
+    let long = |value: usize| if little { (value as u32).to_le_bytes() } else { (value as u32).to_be_bytes() };
+    // The entries of a directory, 12 bytes each, and the place of the next directory.
+    let directory = |tiff: &[u8], at: usize| -> Option<(Vec<Vec<u8>>, Vec<u8>)> {
+        let count = usize::from(u16_of(tiff.get(at..at + 2)?));
+        let entries = tiff.get(at + 2..at + 2 + count * 12)?.chunks(12).map(<[u8]>::to_vec).collect();
+        Some((entries, tiff.get(at + 2 + count * 12..at + 6 + count * 12)?.to_vec()))
+    };
+    let entry = |tag: u16, kind: u16, count: usize, value: [u8; 4]| {
+        [&short(tag)[..], &short(kind), &long(count), &value].concat()
+    };
+    let written = |mut entries: Vec<Vec<u8>>, next: &[u8]| {
+        entries.sort_by_key(|entry| u16_of(entry));
+        [&short(entries.len() as u16)[..], &entries.concat(), next].concat()
+    };
+
+    let first = u32_of(tiff.get(4..8)?);
+    let (mut main, main_next) = directory(&tiff, first)?;
+    let pointer = main.iter().position(|entry| u16_of(entry) == EXIF);
+    let (mut exif, exif_next) = match pointer {
+        Some(index) => directory(&tiff, u32_of(&main[index][8..]))?,
+        None => (Vec::new(), vec![0; 4]),
+    };
+    let has = |entries: &[Vec<u8>], tag: u16| entries.iter().any(|entry| u16_of(entry) == tag);
+    if tiff.len() % 2 == 1 {
+        tiff.push(0);
+    }
+    if !has(&exif, XIAOMI) {
+        exif.push(entry(XIAOMI, 1, 1, [1, 0, 0, 0]));
+    }
+    if !has(&exif, COMMENT) {
+        exif.push(entry(COMMENT, 7, OPPO.len(), long(tiff.len())));
+        tiff.extend_from_slice(OPPO);
+        if OPPO.len() % 2 == 1 {
+            tiff.push(0);
+        }
+    }
+    let exif_at = long(tiff.len());
+    tiff.extend(written(exif, &exif_next));
+    if let Some(index) = pointer {
+        let value = first + 2 + index * 12 + 8;
+        tiff[value..value + 4].copy_from_slice(&exif_at);
+    } else {
+        main.push(entry(EXIF, 4, 1, exif_at));
+        let main_at = long(tiff.len());
+        tiff[4..8].copy_from_slice(&main_at);
+        tiff.extend(written(main, &main_next));
+    }
+    Some(tiff)
 }
 
 /// Sets the dates inside a JPEG to `date` (`yyyy:MM:dd HH:mm:ss`) and `offset` (`+08:00`). Galleries sort by them, so a
@@ -570,6 +681,31 @@ mod tests {
         jpeg.extend(tiff);
         jpeg.extend([0xFF, 0xD9]);
         jpeg
+    }
+
+    #[test]
+    fn marks_for_other_brands_are_the_bytes_shared_by_all_apps() {
+        let spec: serde_json::Value = serde_json::from_str(include_str!("../../../spec/android-brands.json")).unwrap();
+        let bytes = |text: &serde_json::Value| -> Vec<u8> {
+            let text = text.as_str().unwrap();
+            (0..text.len()).step_by(2).map(|at| u8::from_str_radix(&text[at..at + 2], 16).unwrap()).collect()
+        };
+        let segment = |tiff: &[u8]| {
+            if tiff.is_empty() {
+                return Vec::new();
+            }
+            [&[0xFF, 0xE1][..], &(tiff.len() as u16 + 8).to_be_bytes(), b"Exif\0\0", tiff].concat()
+        };
+        let rest = [0xFF, 0xDA, 0, 2, 1, 2, 3, 0xFF, 0xD9];
+        for case in spec["exif"].as_array().unwrap() {
+            let photo = |tiff: Vec<u8>| [&[0xFF, 0xD8][..], &segment(&tiff), &rest].concat();
+            assert_eq!(add_brand_exif(&photo(bytes(&case["before"]))), photo(bytes(&case["after"])), "{}", case["name"]);
+        }
+        let xmp = spec["xmp"].as_str().unwrap().replace("{pts}", "1900000").replace("{length}", "1234");
+        assert_eq!(brand_xmp(1_900_000, 1234), xmp);
+        // A damaged photo is left alone.
+        let broken = [&[0xFF, 0xD8, 0xFF, 0xE1, 0, 16][..], b"Exif\0\0II*\0\xFF\xFF\0\0", &rest].concat();
+        assert_eq!(add_brand_exif(&broken), broken);
     }
 
     #[test]
