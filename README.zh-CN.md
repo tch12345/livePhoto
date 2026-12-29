@@ -14,9 +14,28 @@
 
 > 安装包下载：前往 [GitHub Releases](https://github.com/tch12345/livePhoto/releases) 获取最新版本的 `.dmg`、`.exe` / `.msi`、`.ipa` 与 `.apk`。
 
+## 视频演示与教学
+
 <p align="center">
-  <img src="docs/media/preview.gif" width="860" alt="LivePhoto Studio 动态预览">
+  <a href="docs/media/tutorial.mp4">
+    <img src="docs/media/tutorial-poster.jpg" width="880" alt="点击观看 LivePhoto Studio 1080p 视频教学">
+  </a>
 </p>
+
+<p align="center">
+  <sub>点击上方封面直接观看 1080p 完整视频教学（<code>docs/media/tutorial.mp4</code>），或参考下方 4 个常见使用案例。</sub>
+</p>
+
+## 使用案例教学
+
+1. **案例 1 · 原画质无损实况照片（相册收藏 / 分享）**
+   - 把任意 `.mp4` / `.mov` 拖进 **Studio** → 在 **Timeline** 选定 `1.5–3.0s` 片段与金色 **主封面帧** → 保持 **锁屏浓缩 = `关闭`** → 点击 **Create Live Photo**（0 丢帧无损透传，保留原画质与原声）。
+2. **案例 2 · 把 3–15 秒长视频做成大幅度 iPhone 锁屏动态壁纸**
+   - 顶部切到 **Phone（锁屏预览）** → 打开 **Motion** 面板 → 选择 **锁屏浓缩 = `整段`**（将最长 15 秒浓缩至 `1.5–3.0s` 目标时长，锁定 `24 fps` 吃满苹果最大 `0.58s` 锁屏窗）或 **`仅黄区`**（把起点到封面连同曲线全部压进黄色唤醒窗）→ 点 **LIVE** 实时查看与真机一致的锁屏预览 → 如倍速超限提示黄/红灯，点 **Fix for Lock Screen** 一键调回安全倍速 → 导出后通过 **照片 / AirDrop / 扫码** 发到 iPhone 设为锁屏。
+3. **案例 3 · 多视频锁屏拼贴壁纸**
+   - 打开 **Framing** → 展开 **Collage** → 添加 1–2 段视频（支持上下或左右排列），每格独立缩放与平移构图 → 点击 **Create Live Photo** 一键生成。
+4. **案例 4 · iPhone ↔ Android 零电脑无损互传**
+   - 在 iPhone 端打开 **跨端互传 → 发送实况到安卓** 弹出局域网二维码 → 用 Android 端 App（或系统浏览器）扫码即得三星 SEFT + Google XMP 双标 `MVIMG_*.jpg`；反向也只需在安卓相册点「分享 → LivePhoto Studio」扫码传回 iPhone。
 
 ## 界面预览
 

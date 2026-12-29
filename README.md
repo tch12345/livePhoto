@@ -14,9 +14,28 @@ Every platform ships with **feature parity** for core editing: framing (zoom, pa
 
 > Downloads: get the latest `.dmg`, `.exe` / `.msi`, `.ipa`, and `.apk` builds from [GitHub Releases](https://github.com/tch12345/livePhoto/releases).
 
+## Video Walkthrough
+
 <p align="center">
-  <img src="docs/media/preview.gif" width="860" alt="LivePhoto Studio Animated Preview">
+  <a href="docs/media/tutorial.mp4">
+    <img src="docs/media/tutorial-poster.jpg" width="880" alt="Watch LivePhoto Studio Video Walkthrough (1080p MP4)">
+  </a>
 </p>
+
+<p align="center">
+  <sub>Click the preview above to watch the 1080p walkthrough video (<code>docs/media/tutorial.mp4</code>) — or see the step-by-step usage cases below.</sub>
+</p>
+
+## Usage Cases (Step-by-Step)
+
+1. **Case 1 · Standard Lossless Live Photo (Photos & Sharing)**
+   - Drop any `.mp4` / `.mov` into **Studio** → scrub **Timeline** (`1.5–3.0s`) and pick the gold **Main frame** → keep **Lock Fit = `Off`** → click **Create Live Photo** (0 dropped frames, original audio & quality preserved).
+2. **Case 2 · Dramatic iPhone Lock Screen Wallpaper from a 3–15s Clip**
+   - Switch stage preview to **Phone** → open **Motion** → choose **Lock Fit = `All`** (condenses up to 15s into your `1.5–3.0s` target at 24 fps for the widest `0.58s` Lock Screen window) or **`Wake`** (packs start-to-cover + your curve directly into the yellow wake band) → press **LIVE** to preview the exact Lock Screen wake animation → if the speed badge turns yellow/red (`> 4× / 8×`), click **Fix for Lock Screen** → click **Create Live Photo** → send via **PhotoKit / AirDrop / QR**.
+3. **Case 3 · Multi-Video Lock Screen Collage**
+   - Open **Framing** → expand **Collage** → add 1–2 extra videos (`Rows` or `Columns`) → zoom & pan each panel independently → click **Create Live Photo**.
+4. **Case 4 · iPhone ↔ Android Zero-PC Lossless Transfer**
+   - On iPhone, open **Transfer → Send to Android** (shows a LAN QR code) → scan with the Android app (or browser) to save a native Samsung SEFT + Google XMP `MVIMG_*.jpg`. Reverse direction works the same way via Android's system Share Sheet.
 
 ## Screenshots
 
