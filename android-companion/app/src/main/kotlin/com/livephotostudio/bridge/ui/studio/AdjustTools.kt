@@ -361,30 +361,41 @@ internal fun MotionTools(
             HelpTip(R.string.playback_help)
         }
 
-        val sourceDurSec = plan.clipDurationMs / 1000.0
-        val wakeScale = edit.timeScale(sourceDurSec)
         Row(
             Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(stringResource(R.string.fit_wake_title), style = Type.subheadline)
-            HelpTip(R.string.fit_wake_help)
-            Spacer(Modifier.weight(1f))
-            if (wakeScale > 1.005) {
-                Text(
-                    stringResource(R.string.fit_wake_badge, sourceDurSec, ClipEdit.WAKE_DURATION_SEC, wakeScale),
-                    style = Type.footnote,
-                    color = App.colors.secondary,
-                )
-            }
-            androidx.compose.material3.Switch(
-                checked = edit.fitWake,
-                onCheckedChange = {
-                    val next = edit.copy(fitWake = it, strength = if (it) 0.0 else edit.strength)
-                    onEvent(BridgeUiEvent.StudioEditChanged(next, replay = true))
-                },
+            Segmented(
+                listOf(
+                    com.livephotostudio.bridge.domain.WakeFit.OFF to stringResource(R.string.fit_wake_off),
+                    com.livephotostudio.bridge.domain.WakeFit.CLIP to stringResource(R.string.fit_wake_clip),
+                    com.livephotostudio.bridge.domain.WakeFit.WAKE to stringResource(R.string.fit_wake_wake),
+                ),
+                edit.wakeFit,
+                onSelect = { onEvent(BridgeUiEvent.StudioEditChanged(edit.copy(wakeFit = it), replay = true)) },
+                modifier = Modifier.weight(1f),
                 enabled = enabled,
+            )
+            HelpTip(R.string.fit_wake_help)
+        }
+
+        if (edit.wakeFit != com.livephotostudio.bridge.domain.WakeFit.OFF) {
+            val targetRange = (ClipEdit.WAKE_MAX_TARGET_SEC - ClipEdit.WAKE_DURATION_SEC).toFloat()
+            SliderRow(
+                label = stringResource(R.string.fit_wake_target),
+                value = ((edit.clampedWakeTarget - ClipEdit.WAKE_DURATION_SEC).toFloat() / targetRange).coerceIn(0f, 1f),
+                text = String.format(Locale.US, "%.1fs", edit.clampedWakeTarget),
+                enabled = enabled,
+                onChange = {
+                    val next = ((ClipEdit.WAKE_DURATION_SEC + it * targetRange) * 10).roundToInt() / 10.0
+                    onEvent(BridgeUiEvent.StudioEditChanged(edit.copy(wakeTargetSec = next)))
+                },
+                onHold = { held ->
+                    onHold(held)
+                    if (!held && state.studioPlayback == null) onEvent(BridgeUiEvent.StudioReplay)
+                },
             )
         }
     }

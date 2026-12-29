@@ -855,10 +855,13 @@ struct VideoStudioEngine: VideoStudioProcessing {
         let coverOffset = order.cover
         let schedule = order.schedule
 
+        let isWakePack = edit.wakeFit == .wake
         let outLength = edit.outputDuration(for: clipLength)
         let timeScale = edit.timeScale(for: clipLength)
-        let condensing = timeScale > 1.005
+        let condensing = isWakePack || timeScale > 1.005
         let outCover = edit.outputCover(for: clipLength, relCover: coverOffset)
+        let wakeWindow = ClipEdit.wakeWindowSec
+        let wakeLead = outCover - wakeWindow
         let settling = edit.changesSpeed
         var targetFPS = targetFPS
         var sourceFPS = nominalFrameRate > 0 ? Double(nominalFrameRate) : 30.0
@@ -869,7 +872,7 @@ struct VideoStudioEngine: VideoStudioProcessing {
         // The videos of a collage have different frame times once repeats are left out, so they meet at 60 fps.
         let meets = !collage.isEmpty && (schedule != nil || collage.contains { $0.schedule != nil })
         if condensing {
-            targetFPS = 30.0
+            targetFPS = ClipEdit.wakeFPS
         } else if meets {
             targetFPS = 60
         }
@@ -879,7 +882,10 @@ struct VideoStudioEngine: VideoStudioProcessing {
         let curve = SettleCurve(duration: outLength, cover: outCover, strength: edit.settle, curve: edit.curve)
 
         let outputOffsets: [Double]
-        if let rate = targetFPS {
+        if isWakePack {
+            let totalFrames = max(36, Int((outLength * ClipEdit.wakeFPS).rounded()))
+            outputOffsets = (0..<totalFrames).map { Double($0) / ClipEdit.wakeFPS }
+        } else if let rate = targetFPS {
             let before = Int((outCover * rate).rounded())
             let after = max(1, Int(((outLength - outCover) * rate).rounded(.down)))
             let preTimes = before > 0 ? (0..<before).map { outCover * Double($0) / Double(before) } : []
@@ -1097,7 +1103,22 @@ struct VideoStudioEngine: VideoStudioProcessing {
             if nextVideoIdx < outputOffsets.count && videoInput.isReadyForMoreMediaData {
                 try autoreleasepool {
                     let targetSec = outputOffsets[nextVideoIdx]
-                    let sourceSec = (settling ? curve.sourceTime(targetSec) : targetSec) * timeScale
+                    let sourceSec: Double
+                    if isWakePack {
+                        let splitPoint = coverOffset * 0.08
+                        if targetSec < wakeLead {
+                            sourceSec = wakeLead > 0 ? (targetSec / wakeLead) * splitPoint : 0
+                        } else if targetSec <= outCover {
+                            let u = max(0, min(1, (targetSec - wakeLead) / wakeWindow))
+                            sourceSec = splitPoint + (coverOffset - splitPoint) * (settling ? edit.curve.progress(edit.settle, u) : u)
+                        } else {
+                            let tail = max(0.001, outLength - outCover)
+                            let u = max(0, min(1, (targetSec - outCover) / tail))
+                            sourceSec = coverOffset + (clipLength - coverOffset) * (settling ? edit.curve.afterCover.progress(edit.settle, u) : u)
+                        }
+                    } else {
+                        sourceSec = (settling ? curve.sourceTime(targetSec) : targetSec) * timeScale
+                    }
                     // Slow parts mix neighbouring frames; repeating one would stutter. The cover stays one real frame.
                     let blended = blending && nextVideoIdx != coverIdx
                     let images = try [source.picture(at: sourceSec, blended: blended)]

@@ -498,6 +498,7 @@
                           <button class="seg-btn" type="button" data-curve="ease_in_out" data-i18n="curve.easeInOut" data-i18n-title="curve.easeInOutHint"></button>
                         </div>
                         <span class="xypad-readout mono" id="xypad-readout">75% · 0%</span>
+                        <span class="xypad-readout mono" id="val-fit-wake" hidden></span>
                         <button class="help-tip" type="button" data-help="adjust.settleHint" data-i18n-aria-label="help.label">?</button>
                       </div>
                       <div class="xypad-surface dock-xypad-surface" id="motion-xy-pad" role="slider" tabindex="0" data-i18n-aria-label="xypad.aria">
@@ -533,14 +534,19 @@
                         <button class="help-tip" type="button" data-help="playback.hint" data-i18n-aria-label="help.label">?</button>
                       </div>
                       <div class="adjust-row fit-wake-row" id="fit-wake-row">
-                        <label class="adjust-label" for="toggle-fit-wake" data-i18n="fitWake.title"></label>
-                        <span class="adjust-value mono" id="val-fit-wake" hidden></span>
-                        <label class="mac-switch">
-                          <input type="checkbox" id="toggle-fit-wake" data-i18n-aria-label="fitWake.title" />
-                          <span class="mac-switch-track"></span>
-                        </label>
+                        <span class="adjust-label" data-i18n="fitWake.title"></span>
+                        <div class="segmented-control" role="group" data-i18n-aria-label="fitWake.title">
+                          <button class="seg-btn" type="button" data-wake-fit="off" data-i18n="fitWake.off"></button>
+                          <button class="seg-btn" type="button" data-wake-fit="clip" data-i18n="fitWake.clip"></button>
+                          <button class="seg-btn" type="button" data-wake-fit="wake" data-i18n="fitWake.wake"></button>
+                        </div>
                         <button class="help-tip" type="button" data-help="fitWake.hint" data-i18n-aria-label="help.label">?</button>
                       </div>
+                      <label class="adjust-row" id="wake-target-row" hidden>
+                        <span class="adjust-label" data-i18n="fitWake.target"></span>
+                        <input type="range" id="range-wake-target" min="1.5" max="3.0" step="0.1" value="2.3" />
+                        <span class="adjust-value mono" id="val-wake-target">2.3s</span>
+                      </label>
                       <div class="xypad-presets">
                         <button class="btn-secondary btn-sm xypad-preset" id="btn-xypad-original" type="button" data-i18n="xypad.presetOriginal"></button>
                         <button class="btn-secondary btn-sm xypad-preset" id="btn-xypad-smooth" type="button" data-i18n="xypad.presetSmooth"></button>

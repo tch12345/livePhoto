@@ -112,13 +112,24 @@ struct Framing: Equatable, Sendable {
     }
 }
 
+/// How a longer clip is condensed for the iPhone Lock Screen's short wake animation.
+enum WakeFit: String, CaseIterable, Sendable {
+    case off
+    case clip
+    case wake
+}
+
 /// Everything the user can change about the picture and its motion. The same choices as in the desktop app.
 struct ClipEdit: Equatable, Sendable {
     /// Size of a framed video or a collage: the shape of the iPhone screen.
     static let canvas = CGSize(width: 884, height: 1920)
     static let maxSettle = 0.8
-    /// Output length when `fitWake` condenses a longer clip into the iPhone Lock Screen wake window.
+    /// Output length when `wakeFit` condenses a longer clip into the iPhone Lock Screen wake window.
     static let wakeDurationSec = 1.5
+    static let wakeDefaultTargetSec = 2.3
+    static let wakeMaxTargetSec = 3.0
+    static let wakeFPS = 24.0
+    static let wakeWindowSec = 14.0 / 24.0
 
     /// One entry per video, the main one first.
     var panels = [Framing()]
@@ -126,8 +137,10 @@ struct ClipEdit: Equatable, Sendable {
     var blurredBackground = true
     /// Strength of the motion curve. 0 keeps the original speed.
     var settle = 0.0
-    /// Condenses clips longer than 1.5 s into 1.5 s at 30 fps so the Lock Screen shows more of the motion.
-    var fitWake = false
+    /// How longer clips are condensed for the Lock Screen (`off`, `clip` = target length, `wake` = yellow 14-frame window).
+    var wakeFit = WakeFit.off
+    /// Target output duration in seconds when `wakeFit` is active (`1.5...3.0`).
+    var wakeTargetSec = 2.3
     var curve = MotionCurve.easeOut
     /// The chosen direction. `direction` is the one that is used.
     var playback = Playback.forward
@@ -170,20 +183,41 @@ struct ClipEdit: Equatable, Sendable {
     /// The movie is drawn on `canvas` instead of keeping its own shape.
     var isFramed: Bool { isCollage || panels[0] != Framing() }
     var changesSpeed: Bool { settle > 0.001 }
-    var isEdited: Bool { isFramed || changesSpeed || fitWake || isTurned || direction != .forward }
+    var isEdited: Bool { isFramed || changesSpeed || wakeFit != .off || isTurned || direction != .forward }
+
+    var clampedWakeTarget: Double { min(Self.wakeMaxTargetSec, max(Self.wakeDurationSec, wakeTargetSec)) }
 
     func outputDuration(for sourceDuration: Double) -> Double {
-        fitWake && sourceDuration > Self.wakeDurationSec + 0.01 ? Self.wakeDurationSec : sourceDuration
+        let target = clampedWakeTarget
+        switch wakeFit {
+        case .off: return sourceDuration
+        case .clip: return sourceDuration > target + 0.01 ? target : sourceDuration
+        case .wake: return target
+        }
     }
 
     func timeScale(for sourceDuration: Double) -> Double {
-        let out = outputDuration(for: sourceDuration)
-        return out > 0 ? sourceDuration / out : 1.0
+        switch wakeFit {
+        case .off: return 1.0
+        case .clip:
+            let out = outputDuration(for: sourceDuration)
+            return out > 0 ? sourceDuration / out : 1.0
+        case .wake:
+            return max(1.0, sourceDuration / Self.wakeWindowSec)
+        }
     }
 
     func outputCover(for sourceDuration: Double, relCover: Double) -> Double {
-        let out = outputDuration(for: sourceDuration)
-        return min(max(0, relCover / timeScale(for: sourceDuration)), max(0, out))
+        switch wakeFit {
+        case .off: return min(max(0, relCover), max(0, sourceDuration))
+        case .clip:
+            let out = outputDuration(for: sourceDuration)
+            return min(max(0, relCover / timeScale(for: sourceDuration)), max(0, out))
+        case .wake:
+            let totalFrames = max(36, Int((clampedWakeTarget * Self.wakeFPS).rounded()))
+            let coverFrame = max(14, totalFrames - 2)
+            return Double(coverFrame) / Self.wakeFPS
+        }
     }
 
     var panelRects: [CGRect] { Self.panelRects(count: panels.count, columns: columns) }

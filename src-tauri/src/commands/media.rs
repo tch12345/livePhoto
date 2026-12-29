@@ -187,10 +187,20 @@ pub fn evaluate_wallpaper(
     edited: bool,
     framed: bool,
     keep_original: bool,
-    fit_wake: Option<bool>,
+    wake_fit: Option<livephoto_core::WakeFit>,
+    wake_target_sec: Option<f64>,
 ) -> WallpaperReadiness {
-    if fit_wake.unwrap_or(false) {
-        livephoto_core::evaluate_fit_wake_readiness(&metadata, framed, start_sec, duration_sec, keyframe_sec)
+    let mode = wake_fit.unwrap_or(livephoto_core::WakeFit::Off);
+    if mode.is_active() {
+        livephoto_core::evaluate_fit_wake_readiness(
+            &metadata,
+            framed,
+            start_sec,
+            duration_sec,
+            keyframe_sec,
+            mode,
+            wake_target_sec.unwrap_or(ClipEdit::WAKE_DURATION_SEC),
+        )
     } else if edited {
         evaluate_edited_readiness(&metadata, framed, start_sec, duration_sec, keyframe_sec)
     } else {
@@ -285,7 +295,7 @@ pub(crate) fn audit(input_path: &str) -> Result<LivePhotoAuditReport, CommandErr
     }))
 }
 
-/// A small movie of a clip that was turned, or that does not play forward, for the preview: a page plays a file as it is.
+/// A small movie of a clip that was turned, condensed, or does not play forward, for the preview: a page plays a file as it is.
 /// It starts at 0 and replaces the one before it.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
@@ -293,9 +303,14 @@ pub async fn preview_playback(
     path: String,
     start_sec: f64,
     duration_sec: f64,
+    keyframe_sec: Option<f64>,
     playback: Playback,
     quarter_turns: u8,
     mirrored: bool,
+    wake_fit: Option<livephoto_core::WakeFit>,
+    wake_target_sec: Option<f64>,
+    settle: Option<f64>,
+    motion_curve: Option<livephoto_core::MotionCurve>,
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<String, CommandError> {
@@ -303,8 +318,18 @@ pub async fn preview_playback(
     let cache_use = state.cache_use.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let _using_cache = cache_use.read().map_err(CommandError::internal)?;
-        let edit = ClipEdit { playback, quarter_turns, mirrored, ..ClipEdit::UNCHANGED };
-        let movie = render_playback_preview(&paths.preview_dir()?, &path, start_sec, duration_sec, &edit)?;
+        let edit = ClipEdit {
+            playback,
+            quarter_turns,
+            mirrored,
+            wake_fit: wake_fit.unwrap_or(livephoto_core::WakeFit::Off),
+            wake_target_sec: wake_target_sec.unwrap_or(ClipEdit::WAKE_DURATION_SEC),
+            settle: settle.unwrap_or(0.0),
+            motion_curve: motion_curve.unwrap_or(livephoto_core::MotionCurve::EaseOut),
+            ..ClipEdit::UNCHANGED
+        };
+        let kf = keyframe_sec.unwrap_or(start_sec);
+        let movie = render_playback_preview(&paths.preview_dir()?, &path, start_sec, duration_sec, kf, &edit)?;
         app.asset_protocol_scope().allow_file(&movie).map_err(CommandError::internal)?;
         Ok(movie)
     })
@@ -317,6 +342,7 @@ pub(super) fn render_playback_preview(
     path: &str,
     start_sec: f64,
     duration_sec: f64,
+    keyframe_sec: f64,
     edit: &ClipEdit,
 ) -> Result<String, CommandError> {
     let source = platform::probe_video(path)?;
@@ -325,7 +351,7 @@ pub(super) fn render_playback_preview(
     // A new name each time, or the page would show the movie it already knows.
     let movie = dir.join(format!("{}.mov", Uuid::new_v4())).to_string_lossy().into_owned();
     let size = edit.turned_size(even(source.width), even(source.height));
-    Ok(platform::render_wallpaper_edit(path, &movie, start_sec, duration_sec, start_sec, edit, size, &[])?.video_path)
+    Ok(platform::render_wallpaper_edit(path, &movie, start_sec, duration_sec, keyframe_sec, edit, size, &[])?.video_path)
 }
 
 /// Extracts a preview JPEG data URL for the requested timestamp.

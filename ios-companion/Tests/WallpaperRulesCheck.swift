@@ -130,7 +130,8 @@ private enum WallpaperRulesCheck {
         }
         for item in shared.fit_wake {
             var wakeEdit = ClipEdit()
-            wakeEdit.fitWake = true
+            wakeEdit.wakeFit = .clip
+            wakeEdit.wakeTargetSec = 1.5
             expect(abs(wakeEdit.outputDuration(for: item.source_duration) - item.output_duration) < 1e-5, true, "fit_wake duration \(item.source_duration)")
             expect(abs(wakeEdit.timeScale(for: item.source_duration) - item.time_scale) < 1e-5, true, "fit_wake scale \(item.source_duration)")
             expect(abs(wakeEdit.outputCover(for: item.source_duration, relCover: item.source_cover) - item.output_cover) < 1e-5, true, "fit_wake cover \(item.source_duration)")

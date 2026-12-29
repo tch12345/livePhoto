@@ -74,9 +74,10 @@ internal fun rememberPlayedMoment(state: BridgeUiState, onEvent: (BridgeUiEvent)
         val settle = if (wakes) SETTLE_SEC else 0.0
         val cover = playback.clips.first().times.last()
         val sourceDurSec = (latest.studioPlan?.clipDurationMs ?: 1500L) / 1000.0
+        val isWakePack = latest.activeEdit.wakeFit == com.livephotostudio.bridge.domain.WakeFit.WAKE
         val speed = latest.activeEdit.timeScale(sourceDurSec)
-        val writtenFps = if (speed > 1.005) 30.0 else if (latest.activeEdit.changesSpeed) 60.0 else (latest.studioVideo?.fps?.takeIf { it > 0 } ?: 30.0)
-        val lockWindow = min((14.0 / writtenFps) * speed, max(0.05, cover))
+        val writtenFps = if (isWakePack || speed > 1.005) ClipEdit.WAKE_FPS else if (latest.activeEdit.changesSpeed) 60.0 else (latest.studioVideo?.fps?.takeIf { it > 0 } ?: 30.0)
+        val lockWindow = if (isWakePack) max(0.05, cover) else min((14.0 / writtenFps) * speed, max(0.05, cover))
         val wakeStart = (cover - lockWindow).coerceAtLeast(0.0)
         val playDur = if (wakes) 1.15 else cover / speed
         do {

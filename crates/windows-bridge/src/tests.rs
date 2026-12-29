@@ -240,17 +240,27 @@ fn size_and_position_match_the_preview() {
     assert!(boosted.contains(",framerate=fps=30:scene=100[out]") && !boosted.contains("setpts"), "{boosted}");
     let capped = edit_filter((1080, 1920), (1080, 1920), 120.0, 2.5, 1.8, &ClipEdit::UNCHANGED, None);
     assert!(capped.contains(",fps=60[out]") && !capped.contains("setpts"), "{capped}");
-    // fit_wake condenses a 3.0s clip to 1.5s at 30fps (2x speed) so iOS wake captures 2-4x more motion.
-    let wake = edit_filter(
+    // WakeFit::Clip condenses a 3.0s clip to 1.5s at 30fps (2x speed); WakeFit::Wake packs 0->cover into yellow 0.5s window.
+    let clip_wake = edit_filter(
         (1080, 1920),
         (1080, 1920),
         60.0,
         3.0,
         2.25,
-        &ClipEdit { fit_wake: true, ..ClipEdit::UNCHANGED },
+        &ClipEdit { wake_fit: livephoto_core::WakeFit::Clip, ..ClipEdit::UNCHANGED },
         None,
     );
-    assert!(wake.contains(",setpts=PTS/2.000000,framerate=fps=30:scene=100[out]"), "{wake}");
+    assert!(clip_wake.contains(",setpts=PTS/2.000000,framerate=fps=24:scene=100[out]"), "{clip_wake}");
+    let pack_wake = edit_filter(
+        (1080, 1920),
+        (1080, 1920),
+        60.0,
+        6.0,
+        5.0,
+        &ClipEdit { wake_fit: livephoto_core::WakeFit::Wake, ..ClipEdit::UNCHANGED },
+        None,
+    );
+    assert!(pack_wake.contains("tpad=start_duration=") && pack_wake.contains("framerate=fps=24:scene=100[out]"), "{pack_wake}");
 }
 
 #[test]

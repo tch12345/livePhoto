@@ -16,6 +16,12 @@ struct PanelFraming: Decodable {
     var offset_y = 0.0
 }
 
+enum WakeFit: UInt32 {
+    case off = 0
+    case clip = 1
+    case wake = 2
+}
+
 struct WallpaperEdit {
     /// 1 fills the screen; smaller shows more of the video.
     let zoom: Double
@@ -25,8 +31,10 @@ struct WallpaperEdit {
     let blurredBackground: Bool
     /// Strength of the motion curve. 0 keeps the original speed.
     let settle: Double
-    /// Condenses clips longer than 1.5 s into 1.5 s at 30 fps for the Lock Screen wake window.
-    var fitWake = false
+    /// How longer clips are condensed for the Lock Screen (`off`, `clip` = target length, `wake` = yellow 14-frame window).
+    var wakeFit = WakeFit.off
+    /// Target output duration in seconds when `wakeFit` is active (`1.5...3.0`).
+    var wakeTargetSec = 1.5
     var motionCurve = MotionCurve.easeOut
     var playback = Playback.forward
     var turn = Turn()
@@ -497,19 +505,25 @@ private func renderEditedMovie(
         (sourceCover, cover) = shown
     }
 
-    // Without settling or frame-rate adjustment every source frame is used once, at its own time.
-    // Settling uses 60 fps; fitWake condenses > 1.5 s into 1.5 s at 30 fps so iOS's ~14-frame wake
-    // window carries 2-4x more of the clip; clips outside 24–60 fps normalize to 30 or 60 fps.
-    let outLength = edit.fitWake && length > 1.51 ? 1.5 : length
-    let timeScale = outLength > 0 ? length / outLength : 1.0
-    let condensing = timeScale > 1.005
-    let outCover = cover / timeScale
+    // `wakeFit == .clip` condenses > target into `wakeTargetSec` at 24 fps (widest 14-frame Lock Screen window = 0.583 s);
+    // `wakeFit == .wake` packs ~92% of 0->cover (with curve) into that 14-frame yellow window right before the cover.
+    let wakeFps = 24.0
+    let targetDur = min(3.0, max(1.5, edit.wakeTargetSec))
+    let isWakePack = edit.wakeFit == .wake
+    let outLength = isWakePack ? targetDur : (edit.wakeFit == .clip && length > targetDur + 0.01 ? targetDur : length)
+    let timeScale = isWakePack ? max(1.0, length / (14.0 / wakeFps)) : (outLength > 0 ? length / outLength : 1.0)
+    let condensing = isWakePack || timeScale > 1.005
+    let totalWakeFrames = max(36, Int((targetDur * wakeFps).rounded()))
+    let wakeCoverFrame = max(14, totalWakeFrames - 2)
+    let outCover = isWakePack ? (Double(wakeCoverFrame) / wakeFps) : (cover / timeScale)
+    let wakeWindow = 14.0 / wakeFps
+    let wakeLead = outCover - wakeWindow
     let settling = edit.settle > 0.001
     let sourceFps = schedule == nil ? Double(loaded.nominalFrameRate) : Double(kept.count) / length
     // The videos of a collage have different frame times once repeats are left out, so they meet at 60 fps.
     let meets = !edit.collage.isEmpty && repeatedFrames.contains { !$0.isEmpty }
     let targetFps: Double? = condensing
-        ? 30.0
+        ? wakeFps
         : (settling || meets
             ? 60.0
             : (sourceFps < (schedule == nil ? 24.0 : 23.5) ? 30.0 : (sourceFps > 60.5 ? 60.0 : nil)))
@@ -519,7 +533,10 @@ private func renderEditedMovie(
     let curve = SettleCurve(duration: outLength, cover: outCover, strength: edit.settle, curve: edit.motionCurve)
     var outputTimes = shownTimes
     var coverIndex = (plan == nil ? kept : shownTimes).firstIndex(of: cover) ?? 0
-    if let rate = targetFps {
+    if isWakePack {
+        outputTimes = (0..<totalWakeFrames).map { Double($0) / wakeFps }
+        coverIndex = wakeCoverFrame
+    } else if let rate = targetFps {
         let before = Int((outCover * rate).rounded())
         let after = max(1, Int(((outLength - outCover) * rate).rounded(.down)))
         outputTimes = (0..<before).map { outCover * Double($0) / Double(before) }
@@ -611,7 +628,23 @@ private func renderEditedMovie(
 
     func appendFrame(_ index: Int) throws {
         let time = outputTimes[index]
-        let mapped = (settling ? curve.sourceTime(time) : time) * timeScale
+        let mapped: Double
+        if isWakePack {
+            // Strictly monotonic so forward-only AVAssetReader never rewinds and there is zero cut at wakeLead.
+            let splitPoint = cover * 0.08
+            if time < wakeLead {
+                mapped = wakeLead > 0 ? (time / wakeLead) * splitPoint : 0
+            } else if time <= outCover {
+                let u = max(0, min(1, (time - wakeLead) / wakeWindow))
+                mapped = splitPoint + (cover - splitPoint) * (settling ? edit.motionCurve.progress(edit.settle, u) : u)
+            } else {
+                let tail = max(0.001, outLength - outCover)
+                let u = max(0, min(1, (time - outCover) / tail))
+                mapped = cover + (length - cover) * (settling ? edit.motionCurve.afterCover.progress(edit.settle, u) : u)
+            }
+        } else {
+            mapped = (settling ? curve.sourceTime(time) : time) * timeScale
+        }
         // The cover stays one real frame, never a blend of two.
         let image = try picture(at: mapped, blended: blending && index != coverIndex)
         var buffer: CVPixelBuffer?
@@ -657,7 +690,7 @@ private func renderEditedMovie(
         try source.finish()
         // The frame list was read separately and is complete, so the last picture must be in it.
         // With a plan every frame was looked for by its time.
-        if plan == nil {
+        if plan == nil && !isWakePack {
             let tolerance = max(0.1, timeScale / encodeFps + 0.05)
             guard let lastFrame = frames.last, source.lastRead > lastFrame - tolerance else { throw readFailure(nil) }
         }
@@ -691,7 +724,8 @@ public func lp_render_wallpaper_edit(
     _ offsetY: Double,
     _ blurredBackground: Bool,
     _ settle: Double,
-    _ fitWake: Bool,
+    _ wakeFitRaw: UInt32,
+    _ wakeTargetSec: Double,
     _ motionCurve: UnsafePointer<CChar>?,
     _ playback: UnsafePointer<CChar>?,
     _ quarterTurns: UInt32,
@@ -729,7 +763,8 @@ public func lp_render_wallpaper_edit(
                 offsetY: offsetY,
                 blurredBackground: blurredBackground,
                 settle: settle,
-                fitWake: fitWake,
+                wakeFit: WakeFit(rawValue: wakeFitRaw) ?? .off,
+                wakeTargetSec: wakeTargetSec,
                 motionCurve: curve,
                 playback: direction,
                 turn: Turn(quarters: Int(quarterTurns), mirrored: mirrored),

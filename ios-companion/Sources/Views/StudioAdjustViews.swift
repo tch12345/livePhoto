@@ -235,17 +235,35 @@ struct StudioMotionView: View {
                 Text(L10n.tr("fitWake.title")).font(.subheadline).lineLimit(1)
                 HelpTip("fitWake.hint")
                 Spacer(minLength: 4)
-                let scale = viewModel.edit.timeScale(for: viewModel.durationSec)
-                if scale > 1.005 {
-                    Text(String(format: L10n.tr("fitWake.badge"), viewModel.durationSec, ClipEdit.wakeDurationSec, scale))
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
+                Picker(L10n.tr("fitWake.title"), selection: Binding(get: { viewModel.edit.wakeFit }, set: viewModel.setWakeFit)) {
+                    Text(L10n.tr("fitWake.off")).tag(WakeFit.off)
+                    Text(L10n.tr("fitWake.clip")).tag(WakeFit.clip)
+                    Text(L10n.tr("fitWake.wake")).tag(WakeFit.wake)
                 }
-                Toggle("", isOn: Binding(get: { viewModel.edit.fitWake }, set: viewModel.setFitWake))
-                    .labelsHidden()
-                    .accessibilityLabel(L10n.tr("fitWake.title"))
+                .pickerStyle(.segmented)
+                .fixedSize()
             }
             .frame(minHeight: 44)
+
+            if viewModel.edit.wakeFit != .off {
+                HStack(spacing: 10) {
+                    Text(L10n.tr("fitWake.target")).font(.subheadline).lineLimit(1)
+                    Slider(
+                        value: Binding(get: { viewModel.edit.wakeTargetSec }, set: viewModel.setWakeTarget),
+                        in: ClipEdit.wakeDurationSec...ClipEdit.wakeMaxTargetSec,
+                        step: 0.1,
+                        onEditingChanged: { held in
+                            onHold(held)
+                            if !held { viewModel.replayMotion() }
+                        }
+                    )
+                    Text(String(format: "%.1fs", viewModel.edit.clampedWakeTarget))
+                        .font(.subheadline.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .frame(minWidth: 42, alignment: .trailing)
+                }
+                .frame(minHeight: 44)
+            }
         }
     }
 

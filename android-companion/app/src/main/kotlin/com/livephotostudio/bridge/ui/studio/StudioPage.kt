@@ -465,7 +465,7 @@ private fun TimelineTools(
 ) {
     val total = video.durationMs / 1000.0
     val shortest = minOf(StudioTrimDefaults.MIN_CLIP_MS / 1000.0, total)
-    val longest = minOf(StudioTrimDefaults.MAX_CLIP_MS / 1000.0, total)
+    val longest = minOf(if (state.activeEdit.wakeFit != com.livephotostudio.bridge.domain.WakeFit.OFF) 15.0 else StudioTrimDefaults.MAX_CLIP_MS / 1000.0, total)
     val start = plan.startMs / 1000.0
     val main = plan.keyframeMs / 1000.0
     val hold: (Boolean) -> Unit = {

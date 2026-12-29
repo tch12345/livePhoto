@@ -1,6 +1,6 @@
 use crate::models::{
-    CheckStatus, ClipEdit, FrameChange, MotionAnalysis, MotionCurve, SmoothedMotion, VideoMetadata, WallpaperCheckItem,
-    WallpaperReadiness,
+    CheckStatus, ClipEdit, FrameChange, MotionAnalysis, MotionCurve, SmoothedMotion, VideoMetadata, WakeFit,
+    WallpaperCheckItem, WallpaperReadiness,
 };
 
 /// The longest side Apple's frame interpolation accepts. A longer one is refused with "does not support
@@ -426,24 +426,47 @@ pub fn evaluate_edited_readiness(
     evaluate_encoded(meta, size, fps, "edit", start_sec, duration_sec, keyframe_sec)
 }
 
-/// Checks for a clip condensed with `fit_wake` (compressed to 1.5 s at 30 fps when longer than 1.5 s).
+/// Checks for a clip condensed with `wake_fit` (`clip` = full target at 24 fps, `wake` = yellow 14-frame window at 24 fps).
 pub fn evaluate_fit_wake_readiness(
     meta: &VideoMetadata,
     framed: bool,
     start_sec: f64,
     duration_sec: f64,
     keyframe_sec: f64,
+    mode: WakeFit,
+    target_sec: f64,
 ) -> WallpaperReadiness {
-    let out_duration = ClipEdit::wake_output_duration(duration_sec);
-    let scale = ClipEdit::wake_time_scale(duration_sec);
-    let out_keyframe = start_sec + ((keyframe_sec - start_sec) / scale).clamp(0.0, out_duration.max(0.0));
-    let fps = if scale > 1.005 {
-        LOCK_SCREEN_TARGET_FPS
+    let edit = ClipEdit { wake_fit: mode, wake_target_sec: target_sec, ..ClipEdit::UNCHANGED };
+    let out_duration = edit.output_duration(duration_sec);
+    let out_keyframe = start_sec + edit.output_cover(duration_sec, keyframe_sec - start_sec);
+    let condensing = mode == WakeFit::Wake || edit.time_scale(duration_sec) > 1.005;
+    let fps = if condensing {
+        ClipEdit::WAKE_FPS
     } else {
         lock_screen_fps(meta.fps).unwrap_or(meta.fps)
     };
     let size = if framed { ClipEdit::CANVAS } else { motion_size(meta.width, meta.height) };
-    evaluate_encoded(meta, size, fps, "edit", start_sec, out_duration, out_keyframe)
+    let mut report = evaluate_encoded(meta, size, fps, "edit", start_sec, out_duration, out_keyframe);
+    if mode.is_active() {
+        let speed = match mode {
+            WakeFit::Off => 1.0,
+            WakeFit::Clip => edit.time_scale(duration_sec),
+            WakeFit::Wake => ((keyframe_sec - start_sec).max(0.0) / ClipEdit::WAKE_WINDOW_SEC).max(1.0),
+        };
+        let status = if speed > 8.0 {
+            report.score = report.score.saturating_sub(40);
+            CheckStatus::Fail
+        } else if speed > 4.0 {
+            report.score = report.score.saturating_sub(15);
+            CheckStatus::Warn
+        } else {
+            CheckStatus::Pass
+        };
+        report.checks.push(WallpaperCheckItem { id: "condense".into(), status });
+        let has_fail = report.checks.iter().any(|c| c.status == CheckStatus::Fail);
+        report.ready = !has_fail && report.score >= 70;
+    }
+    report
 }
 
 /// Checks for a clip without edits. `keep_original` copies the video as it is; otherwise one that is too
@@ -689,7 +712,8 @@ mod tests {
             offset_y: -90.0,
             blurred_background: true,
             settle: 5.0,
-            fit_wake: false,
+            wake_fit: WakeFit::Off,
+            wake_target_sec: 1.5,
             quarter_turns: 5,
             mirrored: false,
             motion_curve: MotionCurve::EaseIn,
@@ -977,7 +1001,7 @@ mod tests {
         for case in spec["fit_wake"].as_array().unwrap() {
             let source = case["source_duration"].as_f64().unwrap();
             let cover = case["source_cover"].as_f64().unwrap();
-            let edit = ClipEdit { fit_wake: true, ..ClipEdit::UNCHANGED };
+            let edit = ClipEdit { wake_fit: WakeFit::Clip, ..ClipEdit::UNCHANGED };
             assert!((edit.output_duration(source) - case["output_duration"].as_f64().unwrap()).abs() < 1e-6);
             assert!((edit.time_scale(source) - case["time_scale"].as_f64().unwrap()).abs() < 1e-6);
             assert!((edit.output_cover(source, cover) - case["output_cover"].as_f64().unwrap()).abs() < 1e-6);
@@ -987,7 +1011,7 @@ mod tests {
             path: "/tmp/demo.mov".into(),
             file_name: "demo.mov".into(),
             file_size_bytes: 12_000_000,
-            duration_sec: 10.0,
+            duration_sec: 15.0,
             width: 1080,
             height: 1920,
             fps: 60.0,
@@ -997,11 +1021,15 @@ mod tests {
             rotation_degrees: 0,
             has_audio: true,
         };
-        // A 4.5s clip fails normal duration check, but with fit_wake condenses to 1.5s @ 30fps and passes at 100/100.
         assert!(!evaluate_wallpaper_readiness(&meta, 0.0, 4.5, 3.375).ready);
-        let wake = evaluate_fit_wake_readiness(&meta, false, 0.0, 4.5, 3.375);
-        assert!(wake.ready);
-        assert_eq!(wake.score, 100);
-        assert_eq!(wake.output_fps, 30.0);
+        let clip_mode = evaluate_fit_wake_readiness(&meta, false, 0.0, 4.5, 3.375, WakeFit::Clip, 2.3);
+        assert!(clip_mode.ready && clip_mode.score == 100 && clip_mode.output_fps == 24.0);
+        // 15s packed into 0.583s yellow window is ~20x speed -> honestly flagged Fail so iPhone won't silently reject.
+        let wake_too_fast = evaluate_fit_wake_readiness(&meta, false, 0.0, 15.0, 12.0, WakeFit::Wake, 2.3);
+        assert!(!wake_too_fast.ready);
+        assert!(wake_too_fast.checks.iter().any(|c| c.id == "condense" && c.status == CheckStatus::Fail));
+        // 2.2s packed into 0.583s yellow window is ~3.8x speed -> safe Pass (100/100).
+        let wake_safe = evaluate_fit_wake_readiness(&meta, false, 0.0, 2.5, 2.2, WakeFit::Wake, 2.3);
+        assert!(wake_safe.ready && wake_safe.score == 100 && wake_safe.output_fps == 24.0);
     }
 }

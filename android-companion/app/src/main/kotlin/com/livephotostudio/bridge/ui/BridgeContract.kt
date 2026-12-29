@@ -151,14 +151,22 @@ data class BridgeUiState(
             val video = studioVideo ?: return null
             val plan = studioPlan ?: return null
             val sourceDurSec = plan.clipDurationMs / 1000.0
-            val effectivePlan = if (activeEdit.timeScale(sourceDurSec) > 1.005) {
+            val effectivePlan = if (activeEdit.wakeFit != com.livephotostudio.bridge.domain.WakeFit.OFF && (activeEdit.wakeFit == com.livephotostudio.bridge.domain.WakeFit.WAKE || activeEdit.timeScale(sourceDurSec) > 1.005)) {
                 val outDurMs = (activeEdit.outputDuration(sourceDurSec) * 1000.0).toLong()
                 val outCoverMs = (activeEdit.outputCover(sourceDurSec, plan.keyframeOffsetSec) * 1000.0).toLong()
                 plan.copy(endMs = plan.startMs + outDurMs, keyframeMs = plan.startMs + outCoverMs)
             } else {
                 plan
             }
-            val report = evaluateStudioReadiness(writtenVideo(video, activeEdit, studioKeepOriginal), effectivePlan)
+            var report = evaluateStudioReadiness(writtenVideo(video, activeEdit, studioKeepOriginal), effectivePlan)
+            if (activeEdit.wakeFit != com.livephotostudio.bridge.domain.WakeFit.OFF) {
+                val speed = if (activeEdit.wakeFit == com.livephotostudio.bridge.domain.WakeFit.WAKE) {
+                    maxOf(1.0, plan.keyframeOffsetSec / ClipEdit.WAKE_WINDOW_SEC)
+                } else {
+                    activeEdit.timeScale(sourceDurSec)
+                }
+                report = report.addingCondense(speed)
+            }
             return studioMotion?.let { report.adding(it, repaired = !studioKeepOriginal) } ?: report
         }
 }

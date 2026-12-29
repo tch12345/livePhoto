@@ -60,8 +60,9 @@ internal object EditRenderer {
         val lengthUs = plan.clipDurationMs * 1000
         val length = lengthUs / 1e6
         val outLength = edit.outputDuration(length)
+        val isWakePack = edit.wakeFit == com.livephotostudio.bridge.domain.WakeFit.WAKE
         val timeScale = edit.timeScale(length)
-        val condensing = timeScale > 1.005
+        val condensing = isWakePack || timeScale > 1.005
         val outLengthUs = (outLength * 1e6).roundToLong()
         val meets = edit.isCollage && repeats.any { it.isNotEmpty() }
         val clip = ClipFrames(context, video, plan, edit, repeats.first(), meets)
@@ -108,9 +109,26 @@ internal object EditRenderer {
                 )
             }
 
+            val outCover = edit.outputCover(length, plan.keyframeOffsetSec)
+            val wakeLead = outCover - ClipEdit.WAKE_WINDOW_SEC
+            val srcCover = plan.keyframeOffsetSec.coerceIn(0.0, length)
             frames.times.forEachIndexed { index, time ->
                 checkpoint()
-                val moment = edit.sourceTime(outLength, frames.cover, time) * timeScale
+                val moment = if (isWakePack) {
+                    val splitPoint = srcCover * 0.08
+                    if (time < wakeLead) {
+                        if (wakeLead > 0.0) (time / wakeLead) * splitPoint else 0.0
+                    } else if (time <= outCover) {
+                        val u = ((time - wakeLead) / ClipEdit.WAKE_WINDOW_SEC).coerceIn(0.0, 1.0)
+                        splitPoint + (srcCover - splitPoint) * (if (edit.changesSpeed) edit.curve.progress(edit.strength, u) else u)
+                    } else {
+                        val tail = max(0.001, outLength - outCover)
+                        val u = ((time - outCover) / tail).coerceIn(0.0, 1.0)
+                        srcCover + (length - srcCover) * (if (edit.changesSpeed) edit.curve.afterCover.progress(edit.strength, u) else u)
+                    }
+                } else {
+                    edit.sourceTime(outLength, frames.cover, time) * timeScale
+                }
                 // The cover stays one real frame, never a mix of two.
                 val blended = frames.blended && index != frames.coverIndex
                 val shown = sources.map { it.show(moment, blended) }

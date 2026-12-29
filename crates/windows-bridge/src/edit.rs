@@ -38,14 +38,34 @@ pub(crate) fn edit_filter(
     };
     let direction = playback_filter(edit.playback, source_fps, duration);
     let out_duration = edit.output_duration(duration);
+    let is_wake_pack = edit.wake_fit == livephoto_core::WakeFit::Wake;
     let time_scale = edit.time_scale(duration);
-    let condensing = time_scale > 1.005;
+    let condensing = is_wake_pack || time_scale > 1.005;
     let out_cover = edit.output_cover(duration, cover);
-    let compress = if condensing { format!(",setpts=PTS/{time_scale:.6}") } else { String::new() };
-    let timing = if condensing && edit.changes_speed() {
-        format!(",{},{}", settle_filter(out_duration, out_cover, edit.settle, edit.motion_curve), blended(30))
+    let timing = if is_wake_pack {
+        let wake_lead = out_cover - ClipEdit::WAKE_WINDOW_SEC;
+        let wake_win = ClipEdit::WAKE_WINDOW_SEC;
+        let tail = (out_duration - out_cover).max(0.001);
+        let src_cover = cover.max(0.001);
+        let src_rest = (duration - cover).max(0.001);
+        let before_expr = if edit.changes_speed() {
+            format!("{wake_lead:.6}+{wake_win:.6}*({})", time_share(edit.motion_curve, edit.settle, &format!("min(1,T/{src_cover:.6})")))
+        } else {
+            format!("{wake_lead:.6}+{wake_win:.6}*min(1,T/{src_cover:.6})")
+        };
+        let after_expr = if edit.changes_speed() {
+            format!("{out_cover:.6}+{tail:.6}*({})", time_share(edit.motion_curve.after_cover(), edit.settle, &format!("max(0,T-{cover:.6})/{src_rest:.6}")))
+        } else {
+            format!("{out_cover:.6}+{tail:.6}*max(0,T-{cover:.6})/{src_rest:.6}")
+        };
+        format!(
+            ",setpts='if(lt(T,{cover:.6}),{before_expr},{after_expr})/TB',tpad=start_duration={wake_lead:.6}:start_mode=clone,{}",
+            blended(24)
+        )
+    } else if condensing && edit.changes_speed() {
+        format!(",setpts=PTS/{time_scale:.6},{},{}", settle_filter(out_duration, out_cover, edit.settle, edit.motion_curve), blended(24))
     } else if condensing {
-        format!(",{}", blended(30))
+        format!(",setpts=PTS/{time_scale:.6},{}", blended(24))
     } else if edit.changes_speed() {
         format!(",{},{}", settle_filter(duration, cover, edit.settle, edit.motion_curve), blended(60))
     } else if let Some(target_fps) = livephoto_core::lock_screen_fps(source_fps + if repair.is_some() { 0.5 } else { 0.0 }) {
@@ -61,7 +81,7 @@ pub(crate) fn edit_filter(
         "[0:v]{}format=yuv420p,split=2[bg][fg];\
          [bg]scale={cw}:{ch}:force_original_aspect_ratio=increase,crop={cw}:{ch},{background}[b];\
          [fg]scale={front_w}:{front_h}[f];\
-         [b][f]overlay={x}:{y},setsar=1{direction}{compress}{timing}[out]",
+         [b][f]overlay={x}:{y},setsar=1{direction}{timing}[out]",
         repair.map(|repair| format!("{},", repair.filter)).unwrap_or_default(),
     )
 }
@@ -239,9 +259,9 @@ pub(crate) fn collage_filter(
     let out_cover = edit.output_cover(duration, cover);
     let compress = if condensing { format!(",setpts=PTS/{time_scale:.6}") } else { String::new() };
     let timing = if condensing && edit.changes_speed() {
-        format!(",{},{}", settle_filter(out_duration, out_cover, edit.settle, edit.motion_curve), blended(30))
+        format!(",{},{}", settle_filter(out_duration, out_cover, edit.settle, edit.motion_curve), blended(24))
     } else if condensing {
-        format!(",{}", blended(30))
+        format!(",{}", blended(24))
     } else if edit.changes_speed() {
         format!(",{},{}", settle_filter(duration, cover, edit.settle, edit.motion_curve), blended(60))
     } else if meets {
@@ -280,7 +300,7 @@ pub fn render_wallpaper_edit(
     let sanitized = edit.sanitized();
     let out_length = sanitized.output_duration(length);
     let out_dur_str = format!("{out_length:.3}");
-    let condensing = sanitized.time_scale(length) > 1.005;
+    let condensing = sanitized.wake_fit == livephoto_core::WakeFit::Wake || sanitized.time_scale(length) > 1.005;
     let keep_audio = sanitized.playback == Playback::Forward && !condensing;
     let wanted_cover = (keyframe_sec - start).clamp(0.0, length);
     let repair = match repeated_frames.first() {

@@ -93,6 +93,7 @@ enum WallpaperCheckID: String, Codable, Equatable, Sendable {
     case aspect
     case size
     case bitrate
+    case condense
     case motion
     case metadata
 }
@@ -135,6 +136,22 @@ struct WallpaperReadinessReport: Equatable, Sendable {
         let item = WallpaperCheckItem(id: .motion, status: status, title: L10n.tr("check.motion.title"), detail: detail)
         return WallpaperReadinessReport(
             ready: ready && status != .fail, score: max(0, score - FrameMotion.penalty(status)),
+            recommendedStartSec: recommendedStartSec, recommendedDurationSec: recommendedDurationSec,
+            recommendedKeyframeSec: recommendedKeyframeSec,
+            outputWidth: outputWidth, outputHeight: outputHeight, outputFPS: outputFPS, checks: checks + [item]
+        )
+    }
+
+    func addingCondense(speed: Double) -> WallpaperReadinessReport {
+        let status: WallpaperCheckStatus = speed > 8.0 ? .fail : (speed > 4.0 ? .warn : .pass)
+        let penalty = status == .fail ? 40 : (status == .warn ? 15 : 0)
+        let item = WallpaperCheckItem(
+            id: .condense, status: status, title: L10n.tr("check.condense.title"),
+            detail: L10n.tr("check.condense.\(status.rawValue).detail")
+        )
+        let nextScore = max(0, score - penalty)
+        return WallpaperReadinessReport(
+            ready: ready && status != .fail && nextScore >= 70, score: nextScore,
             recommendedStartSec: recommendedStartSec, recommendedDurationSec: recommendedDurationSec,
             recommendedKeyframeSec: recommendedKeyframeSec,
             outputWidth: outputWidth, outputHeight: outputHeight, outputFPS: outputFPS, checks: checks + [item]

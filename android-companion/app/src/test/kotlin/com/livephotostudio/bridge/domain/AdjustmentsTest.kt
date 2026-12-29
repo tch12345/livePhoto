@@ -50,7 +50,7 @@ class AdjustmentsTest {
     fun fitWake_givesTheSharedResults() {
         val cases = cases("fit_wake")
         assertEquals(5, cases.size)
-        val edit = ClipEdit(fitWake = true)
+        val edit = ClipEdit(wakeFit = WakeFit.CLIP, wakeTargetSec = 1.5)
         for (case in cases) {
             val source = text(case, "source_duration").toDouble()
             val cover = text(case, "source_cover").toDouble()

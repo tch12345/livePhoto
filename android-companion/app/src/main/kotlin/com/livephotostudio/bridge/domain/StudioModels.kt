@@ -40,6 +40,7 @@ enum class StudioCheckId {
     COVER_LEADIN,
     IPHONE_RESOLUTION,
     DATA_RATE,
+    CONDENSE,
     MOTION,
 }
 
@@ -67,6 +68,29 @@ data class StudioReadinessReport(
             },
             iphoneLockScreenPass = iphoneLockScreenPass && status == StudioCheckStatus.PASS,
             checks = checks + StudioReadinessCheck(StudioCheckId.MOTION, status),
+        )
+    }
+
+    fun addingCondense(speed: Double): StudioReadinessReport {
+        val status = when {
+            speed > 8.0 -> StudioCheckStatus.FAIL
+            speed > 4.0 -> StudioCheckStatus.WARN
+            else -> StudioCheckStatus.PASS
+        }
+        val penalty = when (status) {
+            StudioCheckStatus.FAIL -> 40
+            StudioCheckStatus.WARN -> 15
+            StudioCheckStatus.PASS -> 0
+        }
+        return copy(
+            score = maxOf(0, score - penalty),
+            verdict = when {
+                status == StudioCheckStatus.FAIL -> MotionPassVerdict.FAIL
+                status == StudioCheckStatus.WARN && verdict == MotionPassVerdict.PASS -> MotionPassVerdict.CAUTION
+                else -> verdict
+            },
+            iphoneLockScreenPass = iphoneLockScreenPass && status != StudioCheckStatus.FAIL,
+            checks = checks + StudioReadinessCheck(StudioCheckId.CONDENSE, status),
         )
     }
 }

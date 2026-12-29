@@ -125,6 +125,10 @@ fn default_panel_zoom() -> f64 {
     1.0
 }
 
+fn default_wake_target_sec() -> f64 {
+    ClipEdit::WAKE_DURATION_SEC
+}
+
 impl Default for PanelFraming {
     fn default() -> Self {
         Self { zoom: 1.0, offset_x: 0.0, offset_y: 0.0 }
@@ -183,6 +187,25 @@ impl Playback {
     }
 }
 
+/// How a longer clip is condensed for the iPhone Lock Screen's short wake animation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WakeFit {
+    /// Original speed and length (regular Live Photo).
+    #[default]
+    Off,
+    /// Condenses the entire selected clip (green box) into 1.5 s at 30 fps.
+    Clip,
+    /// Packs 100% of the selected clip (start to cover, with curve) into the ~15-frame yellow Lock Screen window before the cover.
+    Wake,
+}
+
+impl WakeFit {
+    pub fn is_active(self) -> bool {
+        self != Self::Off
+    }
+}
+
 /// How the user placed the video on the phone screen, and how its motion settles.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ClipEdit {
@@ -195,10 +218,12 @@ pub struct ClipEdit {
     pub blurred_background: bool,
     /// Strength of the motion curve. 0 keeps the original speed.
     pub settle: f64,
-    /// Condenses clips longer than 1.5 s into 1.5 s at 30 fps so the iPhone Lock Screen wake animation
-    /// shows much more of the selected motion.
+    /// How longer clips are condensed for the iPhone Lock Screen (`off`, `clip` = full target, `wake` = yellow ~14-frame window).
     #[serde(default)]
-    pub fit_wake: bool,
+    pub wake_fit: WakeFit,
+    /// Target output duration in seconds when `wake_fit` is active (1.5–3.0 s; default 1.5 s).
+    #[serde(default = "default_wake_target_sec")]
+    pub wake_target_sec: f64,
     /// The main video is first turned clockwise this many quarter turns, then `mirrored` left to right.
     #[serde(default)]
     pub quarter_turns: u8,
@@ -228,7 +253,8 @@ impl ClipEdit {
         offset_y: 0.0,
         blurred_background: false,
         settle: 0.0,
-        fit_wake: false,
+        wake_fit: WakeFit::Off,
+        wake_target_sec: Self::WAKE_DURATION_SEC,
         quarter_turns: 0,
         mirrored: false,
         motion_curve: MotionCurve::EaseOut,
@@ -240,40 +266,70 @@ impl ClipEdit {
 
     /// iPhone screen shape, at the greatest height that passes the iPhone's motion check for this shape.
     pub const CANVAS: (u32, u32) = (884, 1920);
-    /// Output length when `fit_wake` condenses a longer clip for the iPhone Lock Screen wake window.
+    /// Default output length when `wake_fit` condenses a clip for the iPhone Lock Screen wake window.
     pub const WAKE_DURATION_SEC: f64 = 1.5;
-    /// Longest source span allowed when `fit_wake` is on (up to 4× condensation into 1.5 s).
-    pub const WAKE_MAX_SOURCE_SEC: f64 = 6.0;
+    /// Maximum output length for `wake_fit` (iOS Lock Screen ideal upper bound).
+    pub const WAKE_MAX_TARGET_SEC: f64 = 3.0;
+    /// Frame rate for `wake_fit` (24 fps = exact 25 ticks/frame on 600 Hz clock, giving the widest 0.583 s 14-frame wake window).
+    pub const WAKE_FPS: f64 = 24.0;
+    /// Duration of the 14-frame yellow Lock Screen wake window at 24 fps (`14 / 24 = 0.583333 s`).
+    pub const WAKE_WINDOW_SEC: f64 = 14.0 / 24.0;
+    /// Longest source span allowed when `wake_fit` is active.
+    pub const WAKE_MAX_SOURCE_SEC: f64 = 15.0;
 
-    /// Output length in seconds when `fit_wake` is active on a `source_duration` clip.
-    pub fn wake_output_duration(source_duration: f64) -> f64 {
-        if source_duration > Self::WAKE_DURATION_SEC + 0.01 {
-            Self::WAKE_DURATION_SEC
-        } else {
-            source_duration
+    /// Clamped target output duration in seconds (`1.5..=3.0`).
+    pub fn clamped_wake_target(target: f64) -> f64 {
+        if target.is_finite() { target.clamp(Self::WAKE_DURATION_SEC, Self::WAKE_MAX_TARGET_SEC) } else { Self::WAKE_DURATION_SEC }
+    }
+
+    /// Output length in seconds for a `wake_fit` mode and target duration on a `source_duration` clip.
+    pub fn wake_output_duration(mode: WakeFit, source_duration: f64, target_sec: f64) -> f64 {
+        let target = Self::clamped_wake_target(target_sec);
+        match mode {
+            WakeFit::Off => source_duration,
+            WakeFit::Clip => {
+                if source_duration > target + 0.01 { target } else { source_duration }
+            }
+            WakeFit::Wake => target,
         }
     }
 
-    /// Speed factor (`source / output`) when `fit_wake` is active on a `source_duration` clip.
-    pub fn wake_time_scale(source_duration: f64) -> f64 {
-        let out = Self::wake_output_duration(source_duration);
-        if out > 0.0 { source_duration / out } else { 1.0 }
+    /// Speed factor (`source / output`) for `wake_fit`.
+    pub fn wake_time_scale(mode: WakeFit, source_duration: f64, target_sec: f64) -> f64 {
+        match mode {
+            WakeFit::Off => 1.0,
+            WakeFit::Clip => {
+                let out = Self::wake_output_duration(mode, source_duration, target_sec);
+                if out > 0.0 { source_duration / out } else { 1.0 }
+            }
+            WakeFit::Wake => (source_duration / Self::WAKE_WINDOW_SEC).max(1.0),
+        }
     }
 
     /// Output clip length in seconds for this edit.
     pub fn output_duration(&self, source_duration: f64) -> f64 {
-        if self.fit_wake { Self::wake_output_duration(source_duration) } else { source_duration }
+        Self::wake_output_duration(self.wake_fit, source_duration, self.wake_target_sec)
     }
 
-    /// Speed factor (`source / output`) for this edit (> 1.0 when `fit_wake` condenses a longer clip).
+    /// Speed factor (`source / output`) for this edit.
     pub fn time_scale(&self, source_duration: f64) -> f64 {
-        if self.fit_wake { Self::wake_time_scale(source_duration) } else { 1.0 }
+        Self::wake_time_scale(self.wake_fit, source_duration, self.wake_target_sec)
     }
 
     /// Relative cover offset in the output clip, preserving the same source frame.
     pub fn output_cover(&self, source_duration: f64, rel_cover: f64) -> f64 {
-        let out = self.output_duration(source_duration);
-        (rel_cover / self.time_scale(source_duration)).clamp(0.0, out.max(0.0))
+        match self.wake_fit {
+            WakeFit::Off => rel_cover.clamp(0.0, source_duration.max(0.0)),
+            WakeFit::Clip => {
+                let out = self.output_duration(source_duration);
+                (rel_cover / self.time_scale(source_duration)).clamp(0.0, out.max(0.0))
+            }
+            WakeFit::Wake => {
+                let total_frames = (Self::clamped_wake_target(self.wake_target_sec) * Self::WAKE_FPS).round() as u32;
+                let cover_frame = total_frames.saturating_sub(2).max(14);
+                f64::from(cover_frame) / Self::WAKE_FPS
+            }
+        }
     }
 
     /// Whether anything differs from the video as it is.
@@ -283,7 +339,7 @@ impl ClipEdit {
             || edit.offset_x != 0.0
             || edit.offset_y != 0.0
             || edit.changes_speed()
-            || edit.fit_wake
+            || edit.wake_fit.is_active()
             || edit.playback != Playback::Forward
             || edit.is_turned()
             || !edit.collage_videos.is_empty()
@@ -291,7 +347,7 @@ impl ClipEdit {
 
     /// Whether the picture is placed on the phone-shaped canvas. A changed speed, wake condensation or a turned video keeps the shape of the video.
     pub fn is_framed(&self) -> bool {
-        Self { settle: 0.0, fit_wake: false, playback: Playback::Forward, quarter_turns: 0, mirrored: false, ..self.clone() }.is_edited()
+        Self { settle: 0.0, wake_fit: WakeFit::Off, playback: Playback::Forward, quarter_turns: 0, mirrored: false, ..self.clone() }.is_edited()
     }
 
     pub fn is_turned(&self) -> bool {
@@ -336,7 +392,8 @@ impl ClipEdit {
             offset_y: within(self.offset_y, -4.0, 4.0, 0.0),
             blurred_background: self.blurred_background,
             settle: within(self.settle, 0.0, 0.8, 0.0),
-            fit_wake: self.fit_wake,
+            wake_fit: self.wake_fit,
+            wake_target_sec: Self::clamped_wake_target(self.wake_target_sec),
             quarter_turns: self.quarter_turns % 4,
             mirrored: self.mirrored,
             motion_curve: self.motion_curve,

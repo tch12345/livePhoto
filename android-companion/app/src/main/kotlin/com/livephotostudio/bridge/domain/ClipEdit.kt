@@ -125,6 +125,13 @@ fun limitFraming(
     return PanelFraming(zoom, framing.offsetX.coerceIn(-roomX, roomX), framing.offsetY.coerceIn(-roomY, roomY))
 }
 
+/** How a longer clip is condensed for the iPhone Lock Screen's short wake animation. */
+enum class WakeFit(val id: String) {
+    OFF("off"),
+    CLIP("clip"),
+    WAKE("wake"),
+}
+
 data class ClipEdit(
     /** Only the main video is turned, also in a collage. */
     val turn: Turn = Turn(),
@@ -133,8 +140,10 @@ data class ClipEdit(
     val curve: MotionCurve = MotionCurve.EASE_OUT,
     /** 0 is the original speed. */
     val strength: Double = 0.0,
-    /** Condenses clips longer than 1.5 s into 1.5 s at 30 fps for the iPhone Lock Screen wake window. */
-    val fitWake: Boolean = false,
+    /** How longer clips are condensed for the iPhone Lock Screen (`off`, `clip` = target length, `wake` = yellow 14-frame window). */
+    val wakeFit: WakeFit = WakeFit.OFF,
+    /** Target output duration in seconds when [wakeFit] is active (1.5..3.0). */
+    val wakeTargetSec: Double = WAKE_DEFAULT_TARGET_SEC,
     /** What was chosen. A collage does not use it, see [direction]. */
     val playback: Playback = Playback.FORWARD,
     val layout: CollageLayout = CollageLayout.ROWS,
@@ -154,19 +163,36 @@ data class ClipEdit(
     /** The picture is placed on the Lock Screen canvas. A curve or a turn alone keeps the shape of the video. */
     val usesCanvas: Boolean get() = framed || isCollage
 
-    val isEdited: Boolean get() = !turn.isNone || framed || isCollage || changesSpeed || fitWake || direction != Playback.FORWARD
+    val isEdited: Boolean get() = !turn.isNone || framed || isCollage || changesSpeed || wakeFit != WakeFit.OFF || direction != Playback.FORWARD
 
-    fun outputDuration(sourceDuration: Double): Double =
-        if (fitWake && sourceDuration > WAKE_DURATION_SEC + 0.01) WAKE_DURATION_SEC else sourceDuration
+    val clampedWakeTarget: Double get() = wakeTargetSec.coerceIn(WAKE_DURATION_SEC, WAKE_MAX_TARGET_SEC)
 
-    fun timeScale(sourceDuration: Double): Double {
-        val out = outputDuration(sourceDuration)
-        return if (out > 0.0) sourceDuration / out else 1.0
+    fun outputDuration(sourceDuration: Double): Double = when (wakeFit) {
+        WakeFit.OFF -> sourceDuration
+        WakeFit.CLIP -> if (sourceDuration > clampedWakeTarget + 0.01) clampedWakeTarget else sourceDuration
+        WakeFit.WAKE -> clampedWakeTarget
     }
 
-    fun outputCover(sourceDuration: Double, relCover: Double): Double {
-        val out = outputDuration(sourceDuration)
-        return (relCover / timeScale(sourceDuration)).coerceIn(0.0, max(0.0, out))
+    fun timeScale(sourceDuration: Double): Double = when (wakeFit) {
+        WakeFit.OFF -> 1.0
+        WakeFit.CLIP -> {
+            val out = outputDuration(sourceDuration)
+            if (out > 0.0) sourceDuration / out else 1.0
+        }
+        WakeFit.WAKE -> max(1.0, sourceDuration / WAKE_WINDOW_SEC)
+    }
+
+    fun outputCover(sourceDuration: Double, relCover: Double): Double = when (wakeFit) {
+        WakeFit.OFF -> relCover.coerceIn(0.0, max(0.0, sourceDuration))
+        WakeFit.CLIP -> {
+            val out = outputDuration(sourceDuration)
+            (relCover / timeScale(sourceDuration)).coerceIn(0.0, max(0.0, out))
+        }
+        WakeFit.WAKE -> {
+            val totalFrames = max(36, (clampedWakeTarget * WAKE_FPS).roundToInt())
+            val coverFrame = max(14, totalFrames - 2)
+            coverFrame / WAKE_FPS
+        }
     }
 
     fun panelRects(): List<PixelRect> = if (isCollage) {
@@ -200,8 +226,12 @@ data class ClipEdit(
         const val MAX_STRENGTH = 0.8
         /** The strength a newly chosen curve starts with. */
         const val NEW_STRENGTH = 0.5
-        /** Output length when [fitWake] condenses a longer clip for the iPhone Lock Screen wake window. */
+        /** Output length bounds when [wakeFit] condenses a longer clip for the iPhone Lock Screen wake window. */
         const val WAKE_DURATION_SEC = 1.5
+        const val WAKE_DEFAULT_TARGET_SEC = 2.3
+        const val WAKE_MAX_TARGET_SEC = 3.0
+        const val WAKE_FPS = 24.0
+        const val WAKE_WINDOW_SEC = 14.0 / 24.0
     }
 }
 
@@ -245,7 +275,8 @@ fun planOutputFrames(
     repeated: List<Double> = emptyList(),
     meets: Boolean = false,
     direction: Playback = Playback.FORWARD,
-    fitWake: Boolean = false,
+    wakeFit: WakeFit = WakeFit.OFF,
+    wakeTargetSec: Double = ClipEdit.WAKE_DEFAULT_TARGET_SEC,
 ): OutputFrames {
     val kept = frames.filter { frame -> repeated.none { abs(it - frame) < 0.001 } }
     val keptCover = kept.lastOrNull { it <= wantedCover + 0.001 } ?: kept.first()
@@ -259,13 +290,20 @@ fun planOutputFrames(
     } else {
         shown.lastOrNull { it <= wantedCover + 0.001 } ?: shown.first()
     }
-    val outDuration = if (fitWake && duration > ClipEdit.WAKE_DURATION_SEC + 0.01) ClipEdit.WAKE_DURATION_SEC else duration
+    val target = wakeTargetSec.coerceIn(ClipEdit.WAKE_DURATION_SEC, ClipEdit.WAKE_MAX_TARGET_SEC)
+    if (wakeFit == WakeFit.WAKE) {
+        val totalFrames = max(36, (target * ClipEdit.WAKE_FPS).roundToInt())
+        val coverFrame = max(14, totalFrames - 2)
+        val times = (0 until totalFrames).map { it / ClipEdit.WAKE_FPS }
+        return OutputFrames(times, coverFrame, blended = true, sources = shown, order = order)
+    }
+    val outDuration = if (wakeFit == WakeFit.CLIP && duration > target + 0.01) target else duration
     val timeScale = if (outDuration > 0.0) duration / outDuration else 1.0
     val condensing = timeScale > 1.005
     val outCover = (cover / timeScale).coerceIn(0.0, max(0.0, outDuration))
     val sourceFps = kept.size / duration
     val rate = when {
-        condensing -> LockScreen.TARGET_FPS
+        condensing -> ClipEdit.WAKE_FPS
         changesSpeed || meets -> LockScreen.MAX_FPS
         // A counted rate is not exact, so it gets some room.
         isRepaired || knownFps <= 0.0 -> when {
@@ -338,7 +376,7 @@ fun writtenVideo(video: StudioVideoInfo, edit: ClipEdit, keepOriginal: Boolean):
         turn = Turn(),
         fps = when {
             video.fps <= 0.0 -> 0.0
-            edit.fitWake -> LockScreen.TARGET_FPS
+            edit.wakeFit != WakeFit.OFF -> ClipEdit.WAKE_FPS
             edit.changesSpeed -> LockScreen.MAX_FPS
             else -> LockScreen.adjustedFps(video.fps) ?: video.fps
         },

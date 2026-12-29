@@ -495,7 +495,7 @@ fn blackbox_fit_wake_condenses_3s_to_1_5s_at_30fps() {
     let dir = std::env::temp_dir().join(format!("lp-fit-wake-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let movie = dir.join("wake.mov");
-    let edit = ClipEdit { fit_wake: true, ..ClipEdit::UNCHANGED };
+    let edit = ClipEdit { wake_fit: livephoto_core::WakeFit::Clip, ..ClipEdit::UNCHANGED };
     let size = livephoto_core::motion_size(meta.width, meta.height);
     let wanted_cover = source_len * 0.75;
     let edited = render_wallpaper_edit(&video, movie.to_str().unwrap(), 0.0, source_len, wanted_cover, &edit, size, &[])
@@ -515,7 +515,7 @@ fn blackbox_fit_wake_condenses_3s_to_1_5s_at_30fps() {
     .expect("convert fit_wake movie");
     assert_eq!(result.mode, "passthrough");
     assert!((result.duration_sec - 1.5).abs() < 0.08, "duration {}", result.duration_sec);
-    assert!((43..=47).contains(&result.frame_count), "expected ~45 frames (30fps * 1.5s), got {}", result.frame_count);
+    assert!((34..=38).contains(&result.frame_count), "expected ~36 frames (24fps * 1.5s), got {}", result.frame_count);
     assert!(!probe_video(&result.video_path).unwrap().has_audio, "condensed clip should omit audio");
     assert_lock_screen_metadata(&result.video_path, size, result.frame_count as usize);
     let _ = std::fs::remove_dir_all(&dir);

@@ -209,6 +209,13 @@ private fun checkText(
             } else {
                 stringResource(R.string.check_data_warn) to stringResource(R.string.check_data_warn_detail)
             }
+        StudioCheckId.CONDENSE -> stringResource(R.string.check_condense) to stringResource(
+            when {
+                isPass -> R.string.check_condense_pass
+                isWarn -> R.string.check_condense_warn
+                else -> R.string.check_condense_fail
+            },
+        )
         StudioCheckId.MOTION -> stringResource(R.string.check_motion) to when {
             motion == null -> ""
             isPass -> stringResource(R.string.check_motion_value, motion.totalFrames)

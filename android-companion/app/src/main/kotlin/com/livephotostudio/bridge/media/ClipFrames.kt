@@ -34,7 +34,7 @@ internal class ClipFrames(
             .associateBy { max(0L, it - startUs) / 1e6 }
         output = planOutputFrames(
             stored.keys.toList(), plan.clipDurationMs / 1000.0, plan.keyframeOffsetSec, edit.changesSpeed, video.fps,
-            repeated, meets, edit.direction, edit.fitWake,
+            repeated, meets, edit.direction, edit.wakeFit, edit.wakeTargetSec,
         )
         usedUs = stored.filterKeys { time -> repeated.none { abs(it - time) < 0.001 } }.values.toList()
     }

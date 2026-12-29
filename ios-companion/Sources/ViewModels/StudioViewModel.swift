@@ -135,12 +135,12 @@ final class StudioViewModel: ObservableObject {
     private var plannedMetadata: StudioVideoMetadata? {
         guard let meta = metadata, activeEdit.isEdited else { return metadata }
         let framed = activeEdit.isFramed
-        let condensing = activeEdit.timeScale(for: durationSec) > 1.005
+        let condensing = activeEdit.wakeFit == .wake || activeEdit.timeScale(for: durationSec) > 1.005
         return StudioVideoMetadata(
             url: meta.url, fileName: meta.fileName, fileSizeBytes: 0, durationSec: meta.durationSec,
             width: framed ? Int(ClipEdit.canvas.width) : shownSize.width,
             height: framed ? Int(ClipEdit.canvas.height) : shownSize.height,
-            fps: condensing ? 30.0 : (activeEdit.changesSpeed ? SmoothMotion.frameRate : meta.fps),
+            fps: condensing ? ClipEdit.wakeFPS : (activeEdit.changesSpeed ? SmoothMotion.frameRate : meta.fps),
             codec: "hevc", isPassthroughCompatible: true, isHDR: false, rotationDegrees: 0, hasAudio: meta.hasAudio
         )
     }
@@ -149,13 +149,19 @@ final class StudioViewModel: ObservableObject {
         guard let meta = plannedMetadata else { return nil }
         let effDuration = activeEdit.outputDuration(for: durationSec)
         let effKeyframe = startSec + activeEdit.outputCover(for: durationSec, relCover: max(0, keyframeSec - startSec))
-        let report = WallpaperReadiness.evaluateUnedited(
+        var report = WallpaperReadiness.evaluateUnedited(
             meta: meta,
             startSec: startSec,
             durationSec: effDuration,
             keyframeSec: effKeyframe,
             keepOriginal: losslessPassthrough
         )
+        if activeEdit.wakeFit != .off {
+            let speed = activeEdit.wakeFit == .wake
+                ? max(1.0, max(0, keyframeSec - startSec) / ClipEdit.wakeWindowSec)
+                : activeEdit.timeScale(for: durationSec)
+            report = report.addingCondense(speed: speed)
+        }
         guard let motion else { return report }
         return report.adding(motion, repaired: !losslessPassthrough)
     }
@@ -180,7 +186,7 @@ final class StudioViewModel: ObservableObject {
     }
 
     var maxClipDurationSec: Double {
-        min(6.0, totalDurationSec)
+        min(edit.wakeFit != .off ? 15.0 : 6.0, totalDurationSec)
     }
 
     var isDurationIdeal: Bool {
@@ -200,7 +206,7 @@ final class StudioViewModel: ObservableObject {
     }
 
     /// Sound does not fit a picture that runs backwards or is condensed to 1.5 s.
-    var canKeepSound: Bool { activeEdit.direction == .forward && activeEdit.timeScale(for: durationSec) <= 1.005 }
+    var canKeepSound: Bool { activeEdit.direction == .forward && activeEdit.wakeFit != .wake && activeEdit.timeScale(for: durationSec) <= 1.005 }
 
     /// Too small for the Lock Screen unless the motion is smoothed.
     var isSmallVideo: Bool {
@@ -591,12 +597,18 @@ final class StudioViewModel: ObservableObject {
         playPreview()
     }
 
-    func setFitWake(_ enabled: Bool) {
-        guard enabled != edit.fitWake else { return }
-        edit.fitWake = enabled
-        if enabled { edit.settle = 0 }
+    func setWakeFit(_ mode: WakeFit) {
+        guard mode != edit.wakeFit else { return }
+        edit.wakeFit = mode
         didEdit()
         replayMotion()
+    }
+
+    func setWakeTarget(_ seconds: Double) {
+        let clamped = min(ClipEdit.wakeMaxTargetSec, max(ClipEdit.wakeDurationSec, (seconds * 10).rounded() / 10))
+        guard abs(clamped - edit.wakeTargetSec) > 0.001 else { return }
+        edit.wakeTargetSec = clamped
+        didEdit()
     }
 
     func playPreview() {
@@ -619,9 +631,10 @@ final class StudioViewModel: ObservableObject {
 
     private func play(_ urls: [URL], from start: Double) {
         let scale = activeEdit.timeScale(for: durationSec)
-        let writtenFps = scale > 1.005 ? 30.0 : (activeEdit.changesSpeed ? SmoothMotion.frameRate : max(1.0, metadata?.fps ?? 30.0))
+        let isWakePack = activeEdit.wakeFit == .wake
+        let writtenFps = (isWakePack || scale > 1.005) ? ClipEdit.wakeFPS : (activeEdit.changesSpeed ? SmoothMotion.frameRate : max(1.0, metadata?.fps ?? 30.0))
         let cover = max(0, min(keyframeSec - startSec, durationSec))
-        let lockWindow = min((14.0 / writtenFps) * scale, max(0.05, cover))
+        let lockWindow = isWakePack ? max(0.05, cover) : min((14.0 / writtenFps) * scale, max(0.05, cover))
         let wakeStart = max(0, cover - lockWindow)
         player.play(StudioPlayer.Scene(
             urls: urls, startSec: start, curve: settleCurve,

@@ -135,7 +135,7 @@ pub(super) fn convert_into_staging(
     let source = platform::probe_video(&request.video_path)?;
     if !is_collage && source.width.max(source.height) > size.0.max(size.1) {
         // A clip that does not play forward or is condensed shows another source moment there.
-        let shown = if edit.sanitized().playback == Playback::Forward && !edit.fit_wake {
+        let shown = if edit.sanitized().playback == Playback::Forward && !edit.wake_fit.is_active() {
             result.keyframe_offset_sec
         } else {
             edited.source_keyframe_sec
