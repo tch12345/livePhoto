@@ -29,6 +29,7 @@ When your change makes one of them wrong, update it in the same change.
 10. Slow work runs in `spawn_blocking`. Never call the blocking Swift bridge functions from the main thread; AirDrop would deadlock.
 11. Mock data must never appear inside the real Tauri app. Show the real error instead.
 12. Only offer file types that AVFoundation can actually open.
+12a. **All four platforms ship together**: Every new feature or core conversion/editing fix MUST be implemented across **macOS, Windows, iOS/iPadOS (`ios-companion/`), and Android (`android-companion/`)** in one pass — never ship a macOS-only feature and defer the other platforms. Only genuine OS-impossible APIs may differ (e.g., AirDrop/PhotoKit are Apple-only; Bluetooth OBEX is non-iOS). Keep `spec/wallpaper-rules.json` in sync across all four platforms.
 
 ## User data
 13. Never overwrite, move or delete the source video.

@@ -17,7 +17,7 @@ native Mac feel in English and Simplified Chinese.
 | `ui/batch.js`, `ui/undo.js` | The list of several videos, and the steps of Undo and Redo. Both know nothing about the page and are tested with Node |
 | `ui/quiet.js` | `?` help tips, "More" menus and sections that open by themselves. Styles in `styles/quiet.css`; `styles/responsive.css` is loaded last |
 | `ui/i18n/`                                  | `i18n.js` library and one file per language in `locales/`                                                                   |
-| `src-tauri/src/commands.rs`                 | Every command the UI can call. Thin: it calls the crates                                                                        |
+| `src-tauri/src/commands/`                   | Every command the UI can call (`media`, `convert`, `devices`, `transfer`, `library`). Thin: it calls the crates                 |
 | `src-tauri/src/live_tools.rs` | A finished Live Photo as photo and video, frames, GIF, or with another cover (Check page) |
 | `src-tauri/src/cli.rs`, `bin/livephoto.rs` | The command line `livephoto`: `convert` and `check`, one line of JSON per result. It never touches history or settings |
 | `src-tauri/src/updates.rs` | Asks GitHub for a newer version, only when the user presses the button or turned it on |
@@ -87,7 +87,7 @@ The desktop, iPhone and Android apps have the same framing, collage and motion c
   and are enlarged with one (`SmoothMotion.swift`).
 - **Android:** `domain/ClipEdit.kt` has the maths, `media/EditRenderer.kt` renders an edited clip once with MediaCodec and OpenGL. The
   same videos are encoded or enlarged as on the iPhone; all others, or with "Keep original video", are copied.
-  Its screens copy the iPhone design: change both together.
+  Uses native Material 3 dynamic colors, `NavigationBar`/`NavigationRail`, `ModalBottomSheet` pickers, and `SingleChoiceSegmentedButtonRow`.
 - "Keep original video" on the iPhone switches all adjustments off.
 
 ### Date, place and sound
