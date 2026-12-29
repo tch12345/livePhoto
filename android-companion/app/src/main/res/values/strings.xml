@@ -305,4 +305,9 @@
     <string name="photo_check_choose">Choose Photo</string>
     <string name="photo_check_close">Close</string>
     <string name="photo_check_error">This photo has no video that can be read.</string>
+    <string name="preview_compare_original">Compare</string>
+    <string name="preview_safe_area">Safe area guides</string>
+    <string name="timeline_frame_prev">Previous frame</string>
+    <string name="timeline_frame_next">Next frame</string>
+    <string name="timeline_zoom">Zoom timeline</string>
 </resources>

@@ -302,4 +302,9 @@
     <string name="photo_check_choose">选择照片</string>
     <string name="photo_check_close">关闭</string>
     <string name="photo_check_error">无法从这张照片中读取视频。</string>
+    <string name="preview_compare_original">对比原片</string>
+    <string name="preview_safe_area">锁屏安全区辅助线</string>
+    <string name="timeline_frame_prev">上一帧</string>
+    <string name="timeline_frame_next">下一帧</string>
+    <string name="timeline_zoom">缩放时间轴</string>
 </resources>

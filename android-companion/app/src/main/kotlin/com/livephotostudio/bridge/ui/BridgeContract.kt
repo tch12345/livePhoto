@@ -61,6 +61,8 @@ data class BridgeUiState(
     val studioVideo: StudioVideoInfo? = null,
     val studioPlan: StudioTrimPlan? = null,
     val studioCoverPreview: Bitmap? = null,
+    /** Unturned raw frame used by Hold-to-Compare Original. */
+    val studioRawCoverPreview: Bitmap? = null,
     val isLoadingPreview: Boolean = false,
     val studioCreatedResult: StudioCreatedResult? = null,
     val studioEdit: ClipEdit = ClipEdit(),
@@ -81,6 +83,8 @@ data class BridgeUiState(
     val studioKeepInfo: Boolean = true,
     /** Small frames of the whole video, as far as they are read. */
     val studioFilmstrip: List<Bitmap> = emptyList(),
+    /** Normalized mono audio peaks across the video (0..1), empty when silent. */
+    val studioWaveform: List<Float> = emptyList(),
     val isFindingMoment: Boolean = false,
     /** What the last search for the best moment found. */
     val bestMomentNote: String? = null,

@@ -1,6 +1,7 @@
 package com.livephotostudio.bridge.ui.studio
 
 import android.graphics.Bitmap
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -35,6 +36,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
@@ -81,6 +85,8 @@ internal fun ClipTrimmer(
     isIdeal: Boolean,
     /** Small frames of the whole video, as far as they are read. */
     filmstrip: List<Bitmap>,
+    /** Normalized mono audio peaks across the video (0..1), empty when silent or muted. */
+    waveform: List<Float> = emptyList(),
     onChange: (Span, Part) -> Unit,
     onHold: (Boolean) -> Unit,
 ) {
@@ -94,6 +100,7 @@ internal fun ClipTrimmer(
     var heldPart by remember { mutableStateOf<Part?>(null) }
     var heldView by remember { mutableStateOf<Span?>(null) }
     var isScrubbing by remember { mutableStateOf(false) }
+    var zoomLevel by remember { mutableStateOf(1.0) }
 
     fun send(next: Span, part: Part) {
         if (next != latest) change(next, part)
@@ -101,7 +108,7 @@ internal fun ClipTrimmer(
 
     fun nudge(part: Part, direction: Int) = send(latestTrim.moved(latest, part, direction * ClipTrim.NUDGE_STEP), part)
 
-    val view = heldView?.let { ClipTrim.following(span, it) } ?: trim.closeUp(span)
+    val view = heldView?.let { ClipTrim.following(span, it) } ?: trim.closeUp(span, zoomLevel)
 
     @Composable
     fun time(seconds: Double, isHeld: Boolean, style: TextStyle) = Text(
@@ -168,6 +175,25 @@ internal fun ClipTrimmer(
                     color = if (isIdeal) colors.secondary else colors.orange,
                 )
             }
+            if (trim.hasOverview) {
+                val zoomDesc = stringResource(R.string.timeline_zoom)
+                Box(
+                    Modifier.heightIn(min = 44.dp).widthIn(min = 40.dp).clip(RoundedCornerShape(10.dp))
+                        .background(if (zoomLevel > 1.0) colors.accent.copy(alpha = 0.16f) else colors.well)
+                        .clickable(role = Role.Button) {
+                            zoomLevel = when (zoomLevel) {
+                                1.0 -> 2.0
+                                2.0 -> 4.0
+                                else -> 1.0
+                            }
+                        }
+                        .semantics { contentDescription = zoomDesc }
+                        .padding(horizontal = 6.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text("${zoomLevel.toInt()}×", style = Type.caption.digits().weight(FontWeight.SemiBold), color = colors.accent)
+                }
+            }
             nudgeButton(Part.WINDOW, 1, clipLabel)
         }
 
@@ -188,7 +214,7 @@ internal fun ClipTrimmer(
                     var from = latest
                     holdAndDrag(
                         onStart = { x, _ ->
-                            val shown = latestTrim.closeUp(latest)
+                            val shown = latestTrim.closeUp(latest, zoomLevel)
                             fun at(sec: Double) = (width * ((sec - shown.start) / shown.length)).toFloat() / density
                             val part = ClipTrim.part((x - inset) / density, at(latest.start), at(latest.end))
                             if (part != null) {
@@ -283,6 +309,16 @@ internal fun ClipTrimmer(
             }
         }
 
+        if (waveform.isNotEmpty() && trim.total > 0.0) {
+            WaveformBar(
+                peaks = waveform,
+                total = trim.total,
+                span = span,
+                mainSec = mainSec,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = INSET).height(18.dp),
+            )
+        }
+
         RowOrStack(fill = false) {
             edge(Part.START, stringResource(R.string.timeline_start), span.start)
             edge(Part.END, stringResource(R.string.timeline_end), span.end)
@@ -301,6 +337,44 @@ private fun FilmstripBar(frames: List<Bitmap>, modifier: Modifier) = Row(
         Image(
             remember(frame) { frame.asImageBitmap() }, null,
             Modifier.weight(1f).fillMaxHeight(), contentScale = ContentScale.Crop,
+        )
+    }
+}
+
+@Composable
+private fun WaveformBar(
+    peaks: List<Float>,
+    total: Double,
+    span: Span,
+    mainSec: Double,
+    modifier: Modifier,
+) {
+    val accent = App.colors.accent
+    val muted = App.colors.secondary.copy(alpha = 0.35f)
+    val gold = App.colors.yellow
+    Canvas(modifier.clearAndSetSemantics {}) {
+        val count = peaks.size
+        if (count == 0 || total <= 0.0) return@Canvas
+        val step = size.width / count
+        val barW = maxOf(1.5f, step * 0.6f)
+        for (i in 0 until count) {
+            val t = ((i + 0.5) / count) * total
+            val inClip = t in span.start..span.end
+            val barH = maxOf(2f, peaks[i].coerceIn(0f, 1f) * (size.height - 4f))
+            val x = i * step + (step - barW) / 2f
+            val y = (size.height - barH) / 2f
+            drawRoundRect(
+                color = if (inClip) accent.copy(alpha = 0.85f) else muted,
+                topLeft = Offset(x, y),
+                size = Size(barW, barH),
+                cornerRadius = CornerRadius(barW / 2f, barW / 2f),
+            )
+        }
+        val coverX = ((mainSec / total) * size.width).toFloat().coerceIn(0f, size.width)
+        drawRect(
+            color = gold.copy(alpha = 0.9f),
+            topLeft = Offset(coverX - 1f, 1f),
+            size = Size(2f, size.height - 2f),
         )
     }
 }

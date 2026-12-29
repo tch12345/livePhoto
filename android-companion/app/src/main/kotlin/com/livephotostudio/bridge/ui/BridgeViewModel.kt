@@ -47,6 +47,7 @@ import com.livephotostudio.bridge.domain.startingEdit
 import com.livephotostudio.bridge.domain.turned
 import com.livephotostudio.bridge.domain.writtenVideo
 import com.livephotostudio.bridge.media.ClipFrames
+import com.livephotostudio.bridge.media.AudioWaveform
 import com.livephotostudio.bridge.media.Filmstrip
 import com.livephotostudio.bridge.media.MadePhoto
 import com.livephotostudio.bridge.media.MotionMeter
@@ -102,6 +103,7 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
     private var previewExtractJob: Job? = null
     private var motionJob: Job? = null
     private var filmstripJob: Job? = null
+    private var waveformJob: Job? = null
     private var bestMomentJob: Job? = null
     private var batchJob: Job? = null
     private val batchThumbLock = Mutex()
@@ -354,6 +356,7 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
                         studioRemoveSound = false,
                         studioKeepInfo = true,
                         studioFilmstrip = emptyList(),
+                        studioWaveform = emptyList(),
                         studioMotion = null,
                         studioRepeats = emptyList(),
                         isLoadingPreview = true,
@@ -687,6 +690,7 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
     /** Waits for the main frame, which matters more. The frames then appear one by one. */
     private fun loadFilmstrip(video: StudioVideoInfo) {
         filmstripJob?.cancel()
+        waveformJob?.cancel()
         val mainFrame = previewExtractJob
         filmstripJob = viewModelScope.launch {
             mainFrame?.join()
@@ -696,6 +700,15 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
                 throw e
             } catch (_: Exception) {
                 // The bar works without pictures.
+            }
+        }
+        if (video.hasAudio) {
+            waveformJob = viewModelScope.launch {
+                mainFrame?.join()
+                val peaks = AudioWaveform.load(appContext, video)
+                if (_uiState.value.studioVideo?.uriString == video.uriString) {
+                    _uiState.update { it.copy(studioWaveform = peaks) }
+                }
             }
         }
     }
@@ -753,6 +766,7 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
         previewExtractJob?.cancel()
         motionJob?.cancel()
         filmstripJob?.cancel()
+        waveformJob?.cancel()
         stopSearch()
         stopPreview()
         playbackClips = emptyMap()
@@ -773,6 +787,7 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
                 studioError = null,
                 studioTool = StudioTool.TIMELINE,
                 studioFilmstrip = emptyList(),
+                studioWaveform = emptyList(),
                 studioMotion = null,
                 studioRepeats = emptyList(),
             )

@@ -16,14 +16,15 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Cancel
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -84,7 +85,7 @@ internal fun BatchPage(state: BridgeUiState, isWide: Boolean, onAdd: () -> Unit,
             item {
                 PageHeader(stringResource(R.string.batch_title), isWide) {
                     SymbolButton(
-                        Icons.Outlined.Cancel, stringResource(R.string.batch_close),
+                        Icons.Rounded.Close, stringResource(R.string.batch_close),
                         { onEvent(BridgeUiEvent.BatchClosed) }, color = App.colors.label, size = 22.dp,
                     )
                 }
@@ -137,7 +138,19 @@ private fun BatchRow(item: BatchItem<MadePhoto>, thumb: Bitmap?, canChange: Bool
                         (if (item.isSaved) "${stringResource(R.string.result_title)} · $words" else words) to ground
                     }
                 }
-                Text(text, style = Type.caption, color = ink, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    val dotColor = when (item.state) {
+                        BatchItemState.WAITING -> colors.secondary.copy(alpha = 0.5f)
+                        BatchItemState.WORKING -> colors.accent
+                        BatchItemState.FAILED -> colors.red
+                        BatchItemState.DONE -> if (item.verdict == MotionPassVerdict.PASS) colors.green else colors.orange
+                    }
+                    Box(Modifier.size(7.dp).background(dotColor, CircleShape))
+                    Text(text, style = Type.caption, color = ink, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                }
             }
             if (item.state == BatchItemState.FAILED) {
                 SymbolButton(
@@ -165,6 +178,7 @@ private fun BatchBar(state: BridgeUiState, isBusy: Boolean, onAdd: () -> Unit, o
     contentAlignment = Alignment.Center,
 ) {
     val waiting = state.batchItems.count { it.state == BatchItemState.WAITING }
+    val finished = state.batchItems.count { it.state == BatchItemState.DONE || it.state == BatchItemState.FAILED }
     val hasUnsaved = state.batchItems.any { it.photo != null }
     var isAsking by remember { mutableStateOf(false) }
     if (isAsking) {
@@ -177,6 +191,12 @@ private fun BatchBar(state: BridgeUiState, isBusy: Boolean, onAdd: () -> Unit, o
         Modifier.widthIn(max = 680.dp).fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
+        if (state.isBatchRunning || finished > 0) {
+            LinearProgressIndicator(
+                progress = { finished.toFloat() / state.batchItems.size.coerceAtLeast(1) },
+                modifier = Modifier.fillMaxWidth().clip(CircleShape),
+            )
+        }
         Row(Modifier.heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(batchSummary(state), style = Type.subheadline.digits().weight(FontWeight.SemiBold))
             HelpTip(R.string.batch_help)

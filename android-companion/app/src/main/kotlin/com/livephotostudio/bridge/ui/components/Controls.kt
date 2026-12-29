@@ -1,12 +1,10 @@
 package com.livephotostudio.bridge.ui.components
 
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -19,11 +17,13 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -75,7 +75,8 @@ fun Modifier.shrinkToFit(): Modifier = layout { measurable, constraints ->
     }
 }
 
-/** The one-of-several switch. */
+/** Native Material 3 single-choice segmented control. */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun <T> Segmented(
     options: List<Pair<T, String>>,
@@ -84,44 +85,23 @@ fun <T> Segmented(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
 ) {
-    val colors = App.colors
-    BoxWithConstraints(modifier.heightIn(min = 44.dp), contentAlignment = Alignment.Center) {
-        val part = (maxWidth - 4.dp) / options.size
-        val index = options.indexOfFirst { it.first == selected }.coerceAtLeast(0)
-        val place by animateDpAsState(part * index, label = "segment")
-        Box(Modifier.fillMaxWidth().height(32.dp).background(colors.fill, CircleShape))
-        Box(
-            Modifier.fillMaxWidth().padding(horizontal = 2.dp),
-            contentAlignment = Alignment.CenterStart,
-        ) {
-            Box(
-                Modifier.offset(x = place).width(part).height(28.dp)
-                    .shadow(1.dp, CircleShape).background(colors.segment, CircleShape),
-            )
-        }
-        Row(Modifier.fillMaxWidth().padding(horizontal = 2.dp).selectableGroup()) {
-            for ((value, title) in options) {
-                val isSelected = value == selected
-                Box(
-                    Modifier.width(part).height(44.dp).selectable(
-                        selected = isSelected,
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        enabled = enabled,
-                        role = Role.RadioButton,
-                        onClick = { if (!isSelected) onSelect(value) },
-                    ).padding(horizontal = 6.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        title,
-                        style = Type.footnote.copy(fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium),
-                        color = colors.label,
-                        maxLines = 1,
-                        softWrap = false,
-                        modifier = Modifier.shrinkToFit(),
-                    )
-                }
+    SingleChoiceSegmentedButtonRow(modifier.heightIn(min = 44.dp)) {
+        options.forEachIndexed { index, (value, title) ->
+            val isSelected = value == selected
+            SegmentedButton(
+                selected = isSelected,
+                onClick = { if (!isSelected) onSelect(value) },
+                enabled = enabled,
+                shape = SegmentedButtonDefaults.itemShape(index = index, count = options.size),
+                icon = {},
+            ) {
+                Text(
+                    title,
+                    style = Type.footnote.copy(fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium),
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier.shrinkToFit(),
+                )
             }
         }
     }
@@ -206,24 +186,12 @@ fun AppSlider(
 
 @Composable
 fun AppSwitch(checked: Boolean, onChange: (Boolean) -> Unit, label: String, enabled: Boolean = true) {
-    val colors = App.colors
-    val place by animateDpAsState(if (checked) 22.dp else 2.dp, label = "switch")
-    Box(
-        Modifier.size(64.dp, 44.dp)
-            .toggleable(
-                value = checked,
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                enabled = enabled,
-                role = Role.Switch,
-                onValueChange = onChange,
-            )
-            .semantics { contentDescription = label },
-        contentAlignment = Alignment.CenterStart,
-    ) {
-        Box(Modifier.size(64.dp, 28.dp).background(if (checked) colors.green else colors.switchOff, CircleShape))
-        Box(Modifier.offset(x = place).size(40.dp, 24.dp).shadow(1.dp, CircleShape).background(Color.White, CircleShape))
-    }
+    Switch(
+        checked = checked,
+        onCheckedChange = onChange,
+        enabled = enabled,
+        modifier = Modifier.semantics { contentDescription = label },
+    )
 }
 
 enum class PillStyle { PRIMARY, GREY, TINTED }

@@ -44,9 +44,11 @@ data class ClipTrim(
     }
 
     /** The part of the video the trimmer shows: the clip fills a little under half of it, so both handles and the bar
-     *  between them stay easy to grab in a video of any length. */
-    fun closeUp(span: Span): Span {
-        val width = min(total, span.length * 2.2)
+     *  between them stay easy to grab in a video of any length. [zoom] narrows the window up to 4x. */
+    fun closeUp(span: Span, zoom: Double = 1.0): Span {
+        val scale = zoom.coerceIn(1.0, 4.0)
+        val baseWidth = min(total, span.length * 2.2)
+        val width = min(total, max(span.length * 1.15, baseWidth / scale))
         val start = min(max((span.start + span.end - width) / 2, 0.0), total - width)
         return Span(start, start + width)
     }

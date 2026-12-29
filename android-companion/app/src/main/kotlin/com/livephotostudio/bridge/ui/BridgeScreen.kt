@@ -11,8 +11,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -21,39 +19,33 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.SwapHorizontalCircle
-import androidx.compose.material.icons.rounded.WatchLater
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.SwapHoriz
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -171,8 +163,8 @@ private class Section(val tab: BridgeTab, val title: Int, val icon: ImageVector)
 
 private val SECTIONS = listOf(
     Section(BridgeTab.STUDIO, R.string.nav_studio, MovingPhotoIcon),
-    Section(BridgeTab.TRANSFER, R.string.nav_transfer, Icons.Rounded.SwapHorizontalCircle),
-    Section(BridgeTab.RECENT, R.string.nav_recent, Icons.Rounded.WatchLater),
+    Section(BridgeTab.TRANSFER, R.string.nav_transfer, Icons.Rounded.SwapHoriz),
+    Section(BridgeTab.RECENT, R.string.nav_recent, Icons.Rounded.History),
 )
 
 /** The three pages with the tab bar below them, or a list beside them on a wide screen. */
@@ -217,71 +209,79 @@ internal fun BridgeShell(
                     WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
                 ),
             ) { page() }
-            TabBar(state.selectedTab, onEvent)
+            TabBar(state, onEvent)
         }
     }
 }
 
 @Composable
-private fun TabBar(selected: BridgeTab, onEvent: (BridgeUiEvent) -> Unit) = Column(Modifier.background(App.colors.card)) {
-    Box(Modifier.fillMaxWidth().height(0.5.dp).background(App.colors.separator))
-    Row(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.navigationBars).selectableGroup()) {
-        for (section in SECTIONS) {
-            val isSelected = section.tab == selected
-            val ink = if (isSelected) App.colors.accent else App.colors.secondary
-            Column(
-                Modifier.weight(1f).heightIn(min = 50.dp).selectable(
-                    selected = isSelected,
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    role = Role.Tab,
-                    onClick = { onEvent(BridgeUiEvent.SelectTab(section.tab)) },
-                ).padding(horizontal = 4.dp, vertical = 5.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(3.dp),
-            ) {
-                Icon(section.icon, null, tint = ink, modifier = Modifier.size(25.dp))
-                Text(
-                    stringResource(section.title), style = Type.caption2.weight(FontWeight.Medium), color = ink,
-                    maxLines = 1, softWrap = false, modifier = Modifier.shrinkToFit(),
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun SideList(state: BridgeUiState, onEvent: (BridgeUiEvent) -> Unit) = Column(
-    Modifier.width(228.dp).fillMaxHeight().padding(horizontal = 10.dp).selectableGroup(),
+private fun TabBar(state: BridgeUiState, onEvent: (BridgeUiEvent) -> Unit) = NavigationBar(
+    containerColor = MaterialTheme.colorScheme.surfaceContainer,
 ) {
-    Box(Modifier.heightIn(min = 76.dp).padding(start = 6.dp), contentAlignment = Alignment.CenterStart) {
-        Text(stringResource(R.string.app_name), style = Type.headline.weight(FontWeight.Bold))
-    }
     for (section in SECTIONS) {
         val isSelected = section.tab == state.selectedTab
-        Row(
-            Modifier.fillMaxWidth().heightIn(min = 46.dp).clip(RoundedCornerShape(8.dp))
-                .background(if (isSelected) App.colors.fill else App.colors.page)
-                .selectable(isSelected, role = Role.Tab) { onEvent(BridgeUiEvent.SelectTab(section.tab)) }
-                .padding(horizontal = 9.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            val ink = if (isSelected) App.colors.accent else App.colors.label
-            Icon(section.icon, null, tint = App.colors.accent, modifier = Modifier.size(20.dp))
-            Text(stringResource(section.title), style = Type.body, color = ink, modifier = Modifier.weight(1f))
-            if (section.tab == BridgeTab.TRANSFER && state.hostSession != null) {
-                val active = stringResource(R.string.nav_transfer_active)
-                Box(Modifier.size(8.dp).background(App.colors.green, CircleShape).semantics { contentDescription = active })
-            } else if (section.tab == BridgeTab.RECENT && state.recentItems.isNotEmpty()) {
+        NavigationBarItem(
+            selected = isSelected,
+            onClick = { onEvent(BridgeUiEvent.SelectTab(section.tab)) },
+            icon = { SectionIcon(section, state) },
+            label = {
                 Text(
-                    "${state.recentItems.size}",
-                    style = Type.caption2.weight(FontWeight.SemiBold),
-                    color = App.colors.secondary,
-                    modifier = Modifier.background(App.colors.fill, CircleShape).padding(horizontal = 7.dp, vertical = 2.dp),
+                    stringResource(section.title),
+                    style = Type.caption2.weight(FontWeight.Medium),
+                    maxLines = 1,
+                    softWrap = false,
                 )
+            },
+        )
+    }
+}
+
+@Composable
+private fun SideList(state: BridgeUiState, onEvent: (BridgeUiEvent) -> Unit) = NavigationRail(
+    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+    header = {
+        Icon(
+            MovingPhotoIcon,
+            contentDescription = stringResource(R.string.app_name),
+            tint = App.colors.accent,
+            modifier = Modifier.padding(vertical = 12.dp).size(28.dp),
+        )
+    },
+) {
+    for (section in SECTIONS) {
+        val isSelected = section.tab == state.selectedTab
+        NavigationRailItem(
+            selected = isSelected,
+            onClick = { onEvent(BridgeUiEvent.SelectTab(section.tab)) },
+            icon = { SectionIcon(section, state) },
+            label = {
+                Text(
+                    stringResource(section.title),
+                    style = Type.caption2.weight(FontWeight.Medium),
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            },
+        )
+    }
+}
+
+@Composable
+private fun SectionIcon(section: Section, state: BridgeUiState) {
+    val activeDesc = stringResource(R.string.nav_transfer_active)
+    BadgedBox(
+        badge = {
+            if (section.tab == BridgeTab.TRANSFER && state.hostSession != null) {
+                Badge(
+                    containerColor = App.colors.green,
+                    modifier = Modifier.semantics { contentDescription = activeDesc },
+                )
+            } else if (section.tab == BridgeTab.RECENT && state.recentItems.isNotEmpty()) {
+                Badge { Text("${state.recentItems.size}") }
             }
-        }
+        },
+    ) {
+        Icon(section.icon, contentDescription = null, modifier = Modifier.size(24.dp))
     }
 }
 

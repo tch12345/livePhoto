@@ -4,6 +4,8 @@ import android.graphics.Bitmap
 import android.graphics.Matrix
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -26,21 +28,23 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Redo
 import androidx.compose.material.icons.automirrored.rounded.Undo
-import androidx.compose.material.icons.outlined.Cancel
-import androidx.compose.material.icons.outlined.VideoCall
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.ChevronLeft
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.QrCode
-import androidx.compose.material.icons.rounded.VideoCall
 import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -53,8 +57,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -94,41 +101,48 @@ private val BAR_HEIGHT = 138.dp
 /** Where a video comes from. */
 enum class VideoSource { GALLERY, FILES }
 
-/** Gallery or files, as a menu below the button that opened it. */
+/** Native Material 3 bottom sheet for picking Gallery, Files, or Batch videos. */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SourceMenu(
     isOpen: Boolean,
     onDismiss: () -> Unit,
     onPick: (VideoSource) -> Unit,
     onPickSeveral: (() -> Unit)? = null,
-) = DropdownMenu(
-    expanded = isOpen,
-    onDismissRequest = onDismiss,
-    shape = RoundedCornerShape(14.dp),
-    containerColor = App.colors.card,
 ) {
-    for ((source, text, icon) in listOf(
-        Triple(VideoSource.GALLERY, R.string.menu_photos, Icons.Rounded.PhotoLibrary),
-        Triple(VideoSource.FILES, R.string.menu_files, Icons.Rounded.Folder),
-    )) {
-        DropdownMenuItem(
-            text = { Text(stringResource(text), style = Type.body) },
-            onClick = {
-                onDismiss()
-                onPick(source)
-            },
-            leadingIcon = { Icon(icon, null) },
-        )
-    }
-    if (onPickSeveral != null) {
-        DropdownMenuItem(
-            text = { Text(stringResource(R.string.batch_choose), style = Type.body) },
-            onClick = {
-                onDismiss()
-                onPickSeveral()
-            },
-            leadingIcon = { Icon(Icons.Rounded.VideoLibrary, null) },
-        )
+    if (!isOpen) return
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = App.colors.card,
+        contentColor = App.colors.label,
+    ) {
+        Column(Modifier.padding(bottom = 24.dp)) {
+            for ((source, text, icon) in listOf(
+                Triple(VideoSource.GALLERY, R.string.menu_photos, Icons.Rounded.PhotoLibrary),
+                Triple(VideoSource.FILES, R.string.menu_files, Icons.Rounded.Folder),
+            )) {
+                ListItem(
+                    headlineContent = { Text(stringResource(text), style = Type.body) },
+                    leadingContent = { Icon(icon, null, tint = App.colors.accent) },
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                    modifier = Modifier.clickable(role = Role.Button) {
+                        onDismiss()
+                        onPick(source)
+                    },
+                )
+            }
+            if (onPickSeveral != null) {
+                ListItem(
+                    headlineContent = { Text(stringResource(R.string.batch_choose), style = Type.body) },
+                    leadingContent = { Icon(Icons.Rounded.VideoLibrary, null, tint = App.colors.accent) },
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                    modifier = Modifier.clickable(role = Role.Button) {
+                        onDismiss()
+                        onPickSeveral()
+                    },
+                )
+            }
+        }
     }
 }
 
@@ -170,13 +184,13 @@ internal fun StudioPage(
                         { onEvent(BridgeUiEvent.StudioRedo) }, color = ink, enabled = state.canRedo && !state.isCreating,
                     )
                     SymbolButton(
-                        Icons.Outlined.Cancel, stringResource(R.string.studio_close),
+                        Icons.Rounded.Close, stringResource(R.string.studio_close),
                         { onEvent(BridgeUiEvent.StudioClearVideo) }, color = ink, size = 22.dp, enabled = !state.isCreating,
                     )
                     Box {
                         SymbolButton(
-                            Icons.Outlined.VideoCall, stringResource(R.string.studio_change),
-                            { isChoosing = true }, color = ink, size = 26.dp, enabled = !state.isCreating,
+                            Icons.Rounded.VideoLibrary, stringResource(R.string.studio_change),
+                            { isChoosing = true }, color = ink, size = 22.dp, enabled = !state.isCreating,
                         )
                         SourceMenu(isChoosing, { isChoosing = false }, onPickVideo, openBatch)
                     }
@@ -191,6 +205,7 @@ internal fun StudioPage(
         val edit = state.activeEdit
         val shown = state.copy(
             studioVideo = edit.turned(video),
+            studioRawCoverPreview = state.studioCoverPreview,
             studioCoverPreview = remember(state.studioCoverPreview, edit.turn) { state.studioCoverPreview?.turned(edit.turn) },
             studioFilmstrip = remember(state.studioFilmstrip, edit.turn) { state.studioFilmstrip.map { it.turned(edit.turn) } },
         )
@@ -246,11 +261,11 @@ private fun EmptyStudio(
                 Column(Modifier.widthIn(max = 420.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     PillButton(
                         stringResource(R.string.empty_choose), { onPickVideo(VideoSource.GALLERY) }, Modifier.fillMaxWidth(),
-                        style = PillStyle.PRIMARY, icon = Icons.Rounded.VideoCall, height = 66.dp, textStyle = Type.headline,
+                        style = PillStyle.PRIMARY, icon = Icons.Rounded.VideoLibrary, height = 56.dp, textStyle = Type.headline,
                     )
                     PillButton(
                         stringResource(R.string.menu_files), { onPickVideo(VideoSource.FILES) }, Modifier.fillMaxWidth(),
-                        icon = Icons.Rounded.CreateNewFolder, height = 62.dp, textStyle = Type.subheadline.weight(FontWeight.SemiBold),
+                        icon = Icons.Rounded.CreateNewFolder, height = 52.dp, textStyle = Type.subheadline.weight(FontWeight.SemiBold),
                     )
                     TextButton(onOpenBatch, Modifier.fillMaxWidth().heightIn(min = 44.dp)) {
                         Text(
@@ -464,6 +479,7 @@ private fun TimelineTools(
         main,
         isIdeal = plan.isGoldenRange,
         filmstrip = state.studioFilmstrip,
+        waveform = if (state.studioRemoveSound) emptyList() else state.studioWaveform,
         onChange = { span, part -> onEvent(BridgeUiEvent.StudioRangeChanged(span, part)) },
         onHold = hold,
     )
@@ -493,13 +509,34 @@ private fun TimelineTools(
 
     Column {
         val label = stringResource(R.string.timeline_main)
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        val frameStepMs = (1000.0 / video.fps.coerceAtLeast(1.0)).roundToLong().coerceAtLeast(1L)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(label, style = Type.subheadline.weight(FontWeight.Medium), modifier = Modifier.weight(1f))
+            Box(
+                Modifier.size(34.dp, 30.dp).clip(RoundedCornerShape(8.dp)).background(App.colors.well)
+                    .clickable(role = Role.Button) {
+                        val next = (plan.keyframeMs - frameStepMs).coerceIn(plan.startMs, plan.endMs)
+                        onEvent(BridgeUiEvent.StudioKeyframeChanged(next))
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Rounded.ChevronLeft, stringResource(R.string.timeline_frame_prev), tint = App.colors.accent, modifier = Modifier.size(18.dp))
+            }
             Text(
                 "${ClipTrim.timeText(main)} (+${ClipTrim.shortText(plan.keyframeOffsetSec)})",
                 style = Type.subheadline.digits().weight(FontWeight.SemiBold),
                 color = App.colors.secondary,
             )
+            Box(
+                Modifier.size(34.dp, 30.dp).clip(RoundedCornerShape(8.dp)).background(App.colors.well)
+                    .clickable(role = Role.Button) {
+                        val next = (plan.keyframeMs + frameStepMs).coerceIn(plan.startMs, plan.endMs)
+                        onEvent(BridgeUiEvent.StudioKeyframeChanged(next))
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(Icons.Rounded.ChevronRight, stringResource(R.string.timeline_frame_next), tint = App.colors.accent, modifier = Modifier.size(18.dp))
+            }
         }
         AppSlider(
             value = if (plan.clipDurationMs > 0) plan.keyframeOffsetMs.toFloat() / plan.clipDurationMs else 0f,

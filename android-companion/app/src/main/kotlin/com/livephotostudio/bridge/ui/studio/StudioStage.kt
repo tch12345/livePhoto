@@ -100,13 +100,14 @@ internal fun StudioPicture(
     plan: StudioTrimPlan,
     moment: PlayedMoment?,
     touchable: Boolean,
+    showingOriginal: Boolean = false,
     onEvent: (BridgeUiEvent) -> Unit,
     onHold: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val edit = state.activeEdit
-    val isPhone = state.studioPreviewMode == StudioPreviewMode.LOCK_SCREEN
-    val still = state.studioCoverPreview
+    val isPhone = state.studioPreviewMode == StudioPreviewMode.LOCK_SCREEN && !showingOriginal
+    val still = if (showingOriginal) (state.studioRawCoverPreview ?: state.studioCoverPreview) else state.studioCoverPreview
     val needsBackdrop = isPhone && edit.framed && !edit.isCollage && edit.blurredBackground
     val backdrop by produceState<Bitmap?>(null, still, needsBackdrop) {
         value = if (still != null && needsBackdrop) withContext(Dispatchers.Default) { blurredBackdrop(still) } else null
@@ -121,6 +122,15 @@ internal fun StudioPicture(
             val scale = size.width / StudioCanvas.WIDTH
             drawIntoCanvas { target ->
                 val canvas = target.nativeCanvas
+                if (showingOriginal) {
+                    val raw = still ?: return@drawIntoCanvas
+                    val rawRatio = raw.width.toFloat() / raw.height.coerceAtLeast(1)
+                    val fit = min(size.width / rawRatio, size.height)
+                    val left = (size.width - fit * rawRatio) / 2
+                    val top = (size.height - fit) / 2
+                    canvas.draw(raw, RectF(left, top, size.width - left, size.height - top), paint, 1f)
+                    return@drawIntoCanvas
+                }
                 val stills = videos.mapIndexed { index, one ->
                     val picture = if (index == 0) still else state.studioCollageStills[one.uriString]
                     picture?.let { Layer(it, if (index == 0) backdrop else null) }
