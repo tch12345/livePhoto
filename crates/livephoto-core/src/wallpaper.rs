@@ -184,6 +184,12 @@ pub fn high_res_cover_canvas(source_width: u32, source_height: u32) -> (u32, u32
     (even(ClipEdit::CANVAS.0), even(ClipEdit::CANVAS.1))
 }
 
+/// The size of the large cover of an edited clip: phone-shaped when the picture was placed there, otherwise the
+/// full size of the turned video.
+pub fn high_res_cover_size(edit: &ClipEdit, width: u32, height: u32) -> (u32, u32) {
+    if edit.is_framed() { high_res_cover_canvas(width, height) } else { edit.turned_size(width, height) }
+}
+
 /// The size a video must shrink to before the Lock Screen can play it, or `None` when it already fits.
 /// The whole picture is kept, in the same shape.
 pub fn lock_screen_size(width: u32, height: u32) -> Option<(u32, u32)> {
@@ -604,7 +610,10 @@ mod tests {
             offset_y: -90.0,
             blurred_background: true,
             settle: 5.0,
+            quarter_turns: 5,
+            mirrored: false,
             motion_curve: MotionCurve::EaseIn,
+            playback: crate::Playback::Reverse,
             collage_videos: vec![" ".into(), "a.mov".into(), "b.mov".into(), "c.mov".into()],
             collage_layout: CollageLayout::Columns,
             collage_panels: vec![
@@ -644,6 +653,24 @@ mod tests {
     #[test]
     fn motion_curves_give_the_results_shared_by_all_apps() {
         let spec: serde_json::Value = serde_json::from_str(include_str!("../../../spec/adjustments.json")).unwrap();
+        for case in spec["turn"].as_array().unwrap() {
+            let quarter_turns = case["quarter_turns"].as_u64().unwrap() as u8;
+            let edit = ClipEdit { quarter_turns, mirrored: case["mirrored"] == true, ..ClipEdit::UNCHANGED };
+            let (width, height) = edit.turned_size(1920, 1080);
+            assert_eq!(serde_json::json!([width, height]), case["size"], "{case}");
+            assert!(!edit.is_framed(), "a turned video keeps its own shape");
+            assert_eq!(edit.is_edited(), quarter_turns != 0 || edit.mirrored);
+        }
+        for case in spec["playback"].as_array().unwrap() {
+            let playback: crate::Playback = serde_json::from_value(case["playback"].clone()).unwrap();
+            let times: Vec<f64> = serde_json::from_value(case["times"].clone()).unwrap();
+            let wanted: Vec<(usize, f64)> = serde_json::from_value(case["plan"].clone()).unwrap();
+            let plan = playback.plan(&times, case["length"].as_f64().unwrap());
+            assert_eq!(plan.len(), wanted.len(), "{case}");
+            for (got, want) in plan.iter().zip(&wanted) {
+                assert!(got.0 == want.0 && (got.1 - want.1).abs() < 1e-9, "{case}: {plan:?}");
+            }
+        }
         let canvas: (u32, u32) = serde_json::from_value(spec["canvas"].clone()).unwrap();
         assert_eq!(canvas, ClipEdit::CANVAS);
         for case in spec["curves"].as_array().unwrap() {

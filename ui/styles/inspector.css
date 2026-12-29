@@ -20,11 +20,45 @@
 
 .timeline-track {
   position: relative;
-  height: 38px;
+  height: 44px;
   border-radius: 7px;
   background: var(--bg-secondary);
   border: 0.5px solid var(--border);
   cursor: pointer;
+}
+
+/* Small frames of the whole video. What lies outside the clip is dimmed. */
+.filmstrip {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  overflow: hidden;
+  border-radius: inherit;
+  pointer-events: none;
+}
+
+.filmstrip img {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  object-fit: cover;
+}
+
+.filmstrip:not(:empty)::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  opacity: 0.68;
+  background: linear-gradient(
+    to right,
+    var(--bg-secondary) var(--clip-start, 0%),
+    transparent var(--clip-start, 0%) var(--clip-end, 100%),
+    var(--bg-secondary) var(--clip-end, 100%)
+  );
+}
+
+.filmstrip:not(:empty) ~ .timeline-clip {
+  background: transparent;
 }
 
 .timeline-clip {
@@ -623,6 +657,16 @@
 
 .toggle-row + .quiet-line {
   margin-top: 6px;
+}
+
+.quiet-line + .toggle-row,
+.toggle-row + .toggle-row,
+.toggle-row + .disclosure {
+  margin-top: 10px;
+}
+
+.toggle-row[hidden] {
+  display: none;
 }
 
 .result-warning {

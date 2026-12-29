@@ -26,7 +26,7 @@ window.createMockBackend = (state) => {
         source_missing: false,
       },
     ],
-    settings: { schema_version: 1, export_dir: null, default_export_dir: '/Users/demo/Pictures/LivePhoto Studio' },
+    settings: { schema_version: 1, export_dir: null, folder_name: 'name_first', default_export_dir: '/Users/demo/Pictures/LivePhoto Studio' },
     cache: { total_bytes: 46_400_000, imports_bytes: 45_300_000, staging_bytes: 1_100_000, file_count: 4 },
     devices: [
       {
@@ -167,6 +167,12 @@ window.createMockBackend = (state) => {
     switch (cmd) {
       case 'pick_video_file':
         return '/Users/demo/Movies/Kyoto_Evening_4K60_HDR.mov';
+      case 'pick_video_files':
+        return ['Kyoto_Evening.mov', 'Harbour_Walk.mp4', 'Cat_On_Roof.mov'].map((name) => `/Users/demo/Movies/${name}`);
+      case 'pick_video_folder':
+        return '/Users/demo/Movies';
+      case 'list_videos':
+        return { videos: args.paths.filter((path) => /\.(mov|mp4|m4v)$/i.test(path)), live_photos: 0 };
       case 'pick_live_photo_file':
         return '/Users/demo/Pictures/IMG_4821.HEIC';
       case 'pick_android_motion_photo':
@@ -189,12 +195,20 @@ window.createMockBackend = (state) => {
           has_audio: true,
         };
         const readiness = mockEvaluateWallpaper(metadata, 0, 2.4, 1.2);
-        return { metadata, readiness, starting_settle: 0 };
+        return { metadata, readiness, starting_settle: 0, has_date: true, has_place: true };
       }
       case 'evaluate_wallpaper':
         return mockEvaluateWallpaper(args.metadata, args.startSec, args.durationSec, args.keyframeSec, args.edited, args.framed, args.keepOriginal);
       case 'analyze_clip_motion':
         return { status: 'warn', total_frames: 150, frozen_frames: 19, jump_spikes: 0, penalty: 15, smoothed: { status: 'pass', penalty: 0, fps: 54.4 } };
+      case 'export_from_live_photo':
+        return { folder: '/Users/demo/Pictures/LivePhoto Studio/Demo', count: 38 };
+      case 'pick_cover_picture':
+        return null;
+      case 'preview_playback':
+        return args.path;
+      case 'find_best_moment':
+        return { start_sec: 4.25, duration_sec: 2.5, keyframe_sec: 6.1 };
       case 'extract_frame_preview':
         return {
           data_url: renderMockFrameDataUrl(args.timeSec ?? 0),
@@ -216,6 +230,7 @@ window.createMockBackend = (state) => {
           fps: state.metadata?.fps || 60,
           frame_count: Math.round(req.duration_sec * (state.metadata?.fps || 60)),
           dropped_frames: 0,
+          copied_exactly: req.lossless_passthrough && !req.edit ? true : null,
         };
         const record = {
           id: `rec-${Date.now()}`,
@@ -231,7 +246,7 @@ window.createMockBackend = (state) => {
           width: result.width,
           height: result.height,
           fps: result.fps,
-          wallpaper_ready: Boolean(state.readiness?.ready),
+          wallpaper_ready: state.readiness ? Boolean(state.readiness.ready) : true,
           wallpaper_score: state.readiness?.score ?? null,
           imported_to_photos: false,
           files_missing: false,
@@ -379,6 +394,9 @@ window.createMockBackend = (state) => {
       case 'pick_export_dir':
         mockStore.settings.export_dir = '/Users/demo/Desktop/Live Photos';
         return mockStore.settings.export_dir;
+      case 'set_folder_name':
+        mockStore.settings.folder_name = args.naming;
+        return { ...mockStore.settings };
       case 'reset_export_dir':
         mockStore.settings.export_dir = null;
         return { ...mockStore.settings };

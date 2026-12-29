@@ -2,12 +2,13 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use livephoto_core::{
-    enlarged_size, evaluate_edited_readiness, evaluate_official_live_audit, evaluate_unedited_readiness,
+    best_moment, enlarged_size, evaluate_edited_readiness, evaluate_official_live_audit, evaluate_unedited_readiness,
     evaluate_wallpaper_readiness, extract_android_motion_photo, inspect_mov_atoms,
     inspect_still_asset_id, lock_screen_fps, lock_screen_size, motion_size, received_clip, AppPaths, AppSettings,
-    CacheSummary, ConnectedDevice, ClipEdit, ConversionRequest, ConversionResult, DeviceVideoItem,
+    BestMoment, CacheSummary, Playback, ConnectedDevice, ClipEdit, ConversionRequest, ConversionResult, DeviceVideoItem, FolderName,
     HistoryRecord, ImportOutcome, LiveAuditInput, LivePhotoAuditReport, MotionAnalysis,
-    CheckStatus, PermissionStatus, PulledVideo, VideoMetadata, WallpaperReadiness, SMOOTH_STRENGTH,
+    CheckStatus, PermissionStatus, PulledVideo, SourceInfo, VideoMetadata, WallpaperReadiness, WriteOptions,
+    SMOOTH_STRENGTH,
 };
 use serde::Serialize;
 use tauri::{AppHandle, Manager, State};
@@ -27,6 +28,9 @@ pub struct ProbeResponse {
     pub readiness: WallpaperReadiness,
     /// Strength of the motion curve a small video starts with; 0 for others.
     pub starting_settle: f64,
+    /// Whether the video names its date, place or camera.
+    pub has_date: bool,
+    pub has_place: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -46,11 +50,79 @@ pub struct ConvertResponse {
 pub async fn pick_video_file(title: String, filter_name: String) -> Result<Option<String>, CommandError> {
     let handle = rfd::AsyncFileDialog::new()
         .set_title(title)
-        .add_filter(filter_name, &["mov", "mp4", "m4v"])
+        .add_filter(filter_name, &VIDEO_EXTENSIONS)
         .pick_file()
         .await;
 
     Ok(handle.map(|f| f.path().to_string_lossy().into_owned()))
+}
+
+/// Opens a native file picker for several source videos. Empty when the user cancels.
+#[tauri::command]
+pub async fn pick_video_files(title: String, filter_name: String) -> Result<Vec<String>, CommandError> {
+    let files = rfd::AsyncFileDialog::new()
+        .set_title(title)
+        .add_filter(filter_name, &VIDEO_EXTENSIONS)
+        .pick_files()
+        .await;
+    Ok(files.unwrap_or_default().iter().map(|f| f.path().to_string_lossy().into_owned()).collect())
+}
+
+/// Opens a native folder picker for a folder of videos. `None` when the user cancels.
+#[tauri::command]
+pub async fn pick_video_folder(title: String) -> Result<Option<String>, CommandError> {
+    let folder = rfd::AsyncFileDialog::new().set_title(title).pick_folder().await;
+    Ok(folder.map(|f| f.path().to_string_lossy().into_owned()))
+}
+
+const VIDEO_EXTENSIONS: [&str; 3] = ["mov", "mp4", "m4v"];
+
+#[derive(Debug, Default, PartialEq, Serialize)]
+pub struct FoundVideos {
+    pub videos: Vec<String>,
+    /// Movies left out because they are one half of a Live Photo.
+    pub live_photos: usize,
+}
+
+/// The videos among chosen files and folders. A folder is not searched any deeper.
+#[tauri::command]
+pub async fn list_videos(paths: Vec<String>) -> Result<FoundVideos, CommandError> {
+    tauri::async_runtime::spawn_blocking(move || find_videos(&paths)).await.map_err(CommandError::internal)?
+}
+
+fn find_videos(paths: &[String]) -> Result<FoundVideos, CommandError> {
+    let has_extension = |path: &Path, wanted: &[&str]| {
+        path.extension().and_then(|e| e.to_str()).is_some_and(|e| wanted.iter().any(|w| e.eq_ignore_ascii_case(w)))
+    };
+    let mut found = FoundVideos::default();
+    for path in paths.iter().map(Path::new) {
+        if !path.is_dir() {
+            if has_extension(path, &VIDEO_EXTENSIONS) {
+                found.videos.push(path.to_string_lossy().into_owned());
+            }
+            continue;
+        }
+        let mut files: Vec<PathBuf> = fs::read_dir(path)
+            .map_err(CommandError::storage)?
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|file| file.is_file() && !file.file_name().unwrap_or_default().to_string_lossy().starts_with('.'))
+            .collect();
+        files.sort();
+        let photos: std::collections::HashSet<_> = files
+            .iter()
+            .filter(|file| has_extension(file, &["heic", "heif", "jpg", "jpeg"]))
+            .filter_map(|file| file.file_stem())
+            .collect();
+        for file in files.iter().filter(|file| has_extension(file, &VIDEO_EXTENSIONS)) {
+            if has_extension(file, &["mov"]) && file.file_stem().is_some_and(|stem| photos.contains(stem)) {
+                found.live_photos += 1;
+            } else {
+                found.videos.push(file.to_string_lossy().into_owned());
+            }
+        }
+    }
+    Ok(found)
 }
 
 /// Opens a native file picker for an existing iOS Live Photo (either half of a paired still + .mov).
@@ -103,7 +175,10 @@ pub async fn probe_video(
         let readiness =
             evaluate_unedited_readiness(&metadata, rec_start, rec_duration, rec_keyframe, false);
         let small = enlarged_size(metadata.width, metadata.height).is_some();
+        let info = platform::read_source_info(&path).unwrap_or_default().stored();
         Ok(ProbeResponse {
+            has_date: info.exif_date.is_some(),
+            has_place: info.latitude.is_some(),
             starting_settle: if small { SMOOTH_STRENGTH } else { 0.0 },
             metadata,
             readiness,
@@ -145,49 +220,60 @@ pub async fn analyze_clip_motion(
     .map_err(CommandError::internal)?
 }
 
+/// Suggests a clip and a cover from the first minute of the video. `None` when it is too short to choose.
+#[tauri::command]
+pub async fn find_best_moment(path: String) -> Result<Option<BestMoment>, CommandError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let metadata = platform::probe_video(&path)?;
+        Ok(best_moment(&platform::scan_frames(&path)?, metadata.duration_sec))
+    })
+    .await
+    .map_err(CommandError::internal)?
+}
+
 /// Reopens an exported Live Photo (`.pvt`, `.mov`, or paired `.jpg`/`.heic`) and runs the full
 /// official Apple `VCPSettlingEffectAnalyzer` / QuickTime binary atom / EXIF / FRC audit.
 #[tauri::command]
 pub async fn audit_live_photo(input_path: String) -> Result<LivePhotoAuditReport, CommandError> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let path = Path::new(&input_path);
-        if !path.exists() {
-            return Err(CommandError::new("file_missing", input_path));
+    tauri::async_runtime::spawn_blocking(move || audit(&input_path)).await.map_err(CommandError::internal)?
+}
+
+pub(crate) fn audit(input_path: &str) -> Result<LivePhotoAuditReport, CommandError> {
+    let path = Path::new(input_path);
+    if !path.exists() {
+        return Err(CommandError::new("file_missing", input_path));
+    }
+    let (still_path, mov_path) = match transfer::resolve_live_photo_pair(path) {
+        Ok((img, mov)) => (Some(img), mov),
+        Err(_) if path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("mov")) => {
+            (None, path.to_path_buf())
         }
-        let (still_path, mov_path) = match transfer::resolve_live_photo_pair(path) {
-            Ok((img, mov)) => (Some(img), mov),
-            Err(_) if path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("mov")) => {
-                (None, path.to_path_buf())
-            }
-            Err(err) => return Err(err),
-        };
+        Err(err) => return Err(err),
+    };
 
-        let mov_bytes = fs::read(&mov_path).map_err(CommandError::storage)?;
-        let mov_atoms = inspect_mov_atoms(&mov_bytes);
-        let still_info = match &still_path {
-            Some(sp) => fs::read(sp).ok().map(|b| inspect_still_asset_id(&b)),
-            None => None,
-        };
+    let mov_bytes = fs::read(&mov_path).map_err(CommandError::storage)?;
+    let mov_atoms = inspect_mov_atoms(&mov_bytes);
+    let still_info = match &still_path {
+        Some(sp) => fs::read(sp).ok().map(|b| inspect_still_asset_id(&b)),
+        None => None,
+    };
 
-        let mov_str = mov_path.to_string_lossy().into_owned();
-        let metadata = platform::probe_video(&mov_str).map_err(CommandError::from)?;
-        let (shown_frame_times, all_packet_count) =
-            platform::probe_frame_times(&mov_str).unwrap_or_default();
-        let motion = platform::analyze_clip_motion(&mov_str, 0.0, metadata.duration_sec.max(0.5)).ok();
+    let mov_str = mov_path.to_string_lossy().into_owned();
+    let metadata = platform::probe_video(&mov_str).map_err(CommandError::from)?;
+    let (shown_frame_times, all_packet_count) =
+        platform::probe_frame_times(&mov_str).unwrap_or_default();
+    let motion = platform::analyze_clip_motion(&mov_str, 0.0, metadata.duration_sec.max(0.5)).ok();
 
-        Ok(evaluate_official_live_audit(LiveAuditInput {
-            mov_path: mov_str,
-            still_path: still_path.map(|p| p.to_string_lossy().into_owned()),
-            metadata,
-            mov_atoms,
-            still_info,
-            shown_frame_times,
-            all_packet_count,
-            motion,
-        }))
-    })
-    .await
-    .map_err(CommandError::internal)?
+    Ok(evaluate_official_live_audit(LiveAuditInput {
+        mov_path: mov_str,
+        still_path: still_path.map(|p| p.to_string_lossy().into_owned()),
+        metadata,
+        mov_atoms,
+        still_info,
+        shown_frame_times,
+        all_packet_count,
+        motion,
+    }))
 }
 
 /// Packages an Android Motion Photo (`MVIMG_*.jpg`) and opens native Windows Bluetooth File
@@ -270,7 +356,8 @@ fn needed_render(request: &ConversionRequest) -> Result<Option<Render>, CommandE
             ClipEdit::CANVAS
         } else {
             let source = platform::probe_video(&request.video_path)?;
-            motion_size(source.width, source.height)
+            let (width, height) = edit.turned_size(source.width, source.height);
+            motion_size(width, height)
         };
         return Ok(Some((edit.clone(), size, left_out)));
     }
@@ -305,16 +392,33 @@ fn convert_into_staging(
     staging_dir: &Path,
 ) -> Result<ConversionResult, CommandError> {
     let staging = staging_dir.to_string_lossy();
+    // Nice to have: a video that cannot be asked gets today's date, like one that says nothing.
+    let info = if request.keep_info {
+        platform::read_source_info(&request.video_path).unwrap_or_default()
+    } else {
+        SourceInfo::default()
+    };
     let Some((edit, size, repeated)) = needed_render(request)? else {
-        return platform::convert_video_to_live_photo(
+        let options =
+            WriteOptions { passthrough: request.lossless_passthrough, mute: request.mute, info };
+        let mut result = platform::convert_video_to_live_photo(
             &request.video_path,
             &staging,
             request.start_sec,
             request.duration_sec,
             request.keyframe_sec,
-            request.lossless_passthrough,
-        )
-        .map_err(CommandError::from);
+            options,
+        )?;
+        if result.mode == "passthrough" {
+            result.copied_exactly = platform::copied_exactly(
+                &request.video_path,
+                &result.video_path,
+                request.start_sec,
+                request.duration_sec,
+            )
+            .ok();
+        }
+        return Ok(result);
     };
 
     // Same file name as the source, because the exported files are named after their input.
@@ -339,7 +443,7 @@ fn convert_into_staging(
         0.0,
         edited.duration_sec,
         edited.keyframe_sec,
-        true,
+        WriteOptions { passthrough: true, mute: request.mute, info: info.clone() },
     )?;
     // Upgrade the still cover to full source resolution (e.g. native 4K) while keeping the
     // Lock-Screen-safe video resolution, matching how iPhone's own Camera pairs high-res stills
@@ -347,19 +451,65 @@ fn convert_into_staging(
     let is_collage = !edit.collage_videos.is_empty();
     let source = platform::probe_video(&request.video_path)?;
     if !is_collage && source.width.max(source.height) > size.0.max(size.1) {
-        let cover_time = request.start_sec.max(0.0) + result.keyframe_offset_sec;
+        // A clip that does not play forward shows another moment there.
+        let shown = if edit.sanitized().playback == Playback::Forward { result.keyframe_offset_sec } else { edited.source_keyframe_sec };
+        let cover_time = request.start_sec.max(0.0) + shown;
         platform::write_high_res_cover(
             &request.video_path,
             cover_time,
             &result.asset_id,
-            request.edit.as_ref().filter(|edit| edit.is_framed()),
+            request.edit.as_ref().filter(|edit| edit.is_framed() || edit.is_turned()),
             &result.image_path,
             &result.pvt_path,
+            &info,
         )?;
     }
     // The second step copied the frames, but they are not the original ones any more.
     result.mode = "hevc".into();
     Ok(result)
+}
+
+/// A small movie of a clip that was turned, or that does not play forward, for the preview: a page plays a file as it is.
+/// It starts at 0 and replaces the one before it.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn preview_playback(
+    path: String,
+    start_sec: f64,
+    duration_sec: f64,
+    playback: Playback,
+    quarter_turns: u8,
+    mirrored: bool,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<String, CommandError> {
+    let paths = state.paths.clone();
+    let cache_use = state.cache_use.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _using_cache = cache_use.read().map_err(CommandError::internal)?;
+        let edit = ClipEdit { playback, quarter_turns, mirrored, ..ClipEdit::UNCHANGED };
+        let movie = render_playback_preview(&paths.preview_dir()?, &path, start_sec, duration_sec, &edit)?;
+        app.asset_protocol_scope().allow_file(&movie).map_err(CommandError::internal)?;
+        Ok(movie)
+    })
+    .await
+    .map_err(CommandError::internal)?
+}
+
+fn render_playback_preview(
+    dir: &Path,
+    path: &str,
+    start_sec: f64,
+    duration_sec: f64,
+    edit: &ClipEdit,
+) -> Result<String, CommandError> {
+    let source = platform::probe_video(path)?;
+    let scale = (960.0 / f64::from(source.width.max(source.height).max(1))).min(1.0);
+    let even = |side: u32| ((f64::from(side) * scale / 2.0).round() as u32 * 2).max(2);
+    // A new name each time, or the page would show the movie it already knows.
+    let movie = dir.join(format!("{}.mov", Uuid::new_v4())).to_string_lossy().into_owned();
+    let size = edit.turned_size(even(source.width), even(source.height));
+    Ok(platform::render_wallpaper_edit(path, &movie, start_sec, duration_sec, start_sec, edit, size, &[])?.video_path)
 }
 
 /// Extracts a preview JPEG data URL for the requested timestamp.
@@ -384,7 +534,7 @@ pub async fn extract_frame_preview(
 
 /// Moves a file or directory (such as a `.pvt` bundle) from staging to final export directory.
 /// Uses atomic `fs::rename` first, falling back to recursive copy + remove on cross-device moves.
-fn move_entry_atomic(src: &Path, dst: &Path) -> Result<(), CommandError> {
+pub(crate) fn move_entry_atomic(src: &Path, dst: &Path) -> Result<(), CommandError> {
     if fs::rename(src, dst).is_ok() {
         return Ok(());
     }
@@ -426,11 +576,7 @@ fn move_staged_artifact(staged_path: &str, export_dir: &Path) -> Result<String, 
     Ok(dst.to_string_lossy().into_owned())
 }
 
-/// Converts a video clip into a lossless Apple Live Photo (`.heic` + `.mov` + `.pvt`).
-///
-/// Stages output inside `~/Library/Caches/com.livephotostudio.app/staging/<uuid>/`,
-/// verifies all artifacts, then atomically moves them into a collision-safe export folder
-/// and records the entry in `HistoryStore`.
+/// Converts a video clip into an Apple Live Photo (`.heic` + `.mov` + `.pvt`) and adds it to the history.
 #[tauri::command]
 pub async fn convert_video(
     request: ConversionRequest,
@@ -443,105 +589,105 @@ pub async fn convert_video(
 
     tauri::async_runtime::spawn_blocking(move || {
         let _using_cache = cache_use.read().map_err(CommandError::internal)?;
-        let output_dir = match &request.output_dir {
-            Some(dir) => Some(dir.clone()),
-            None => settings.lock().map_err(CommandError::internal)?.load()?.export_dir,
-        };
-        // Checked first: a drive may be unplugged, and the export must not land somewhere unexpected.
-        if let Some(dir) = output_dir.as_deref().filter(|dir| !Path::new(dir).is_dir()) {
-            return Err(CommandError::new("export_dir_missing", dir));
-        }
-
-        let staging_dir = paths
-            .create_staging_dir()
-            .map_err(CommandError::from)?;
-
-        let mut result = match convert_into_staging(&request, &staging_dir) {
-            Ok(res) => res,
-            Err(err) => {
-                let _ = fs::remove_dir_all(&staging_dir);
-                return Err(err);
-            }
-        };
-
-        let source_path = Path::new(&request.video_path);
-        let source_name = source_path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("LivePhoto")
-            .to_string();
-        let stem = source_path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("LivePhoto");
-
-        let base_export_dir = output_dir.as_deref().map(Path::new);
-        let export_dir = match paths.next_export_folder(base_export_dir, stem) {
-            Ok(dir) => dir,
-            Err(err) => {
-                let _ = fs::remove_dir_all(&staging_dir);
-                return Err(err.into());
-            }
-        };
-
-        let publish_outcome = (|| -> Result<(), CommandError> {
-            result.image_path = move_staged_artifact(&result.image_path, &export_dir)?;
-            result.video_path = move_staged_artifact(&result.video_path, &export_dir)?;
-            result.pvt_path = move_staged_artifact(&result.pvt_path, &export_dir)?;
-            Ok(())
-        })();
-
-        let _ = fs::remove_dir_all(&staging_dir);
-        if let Err(err) = publish_outcome {
-            let _ = fs::remove_dir_all(&export_dir);
-            return Err(err);
-        }
-
-        let output_meta = platform::probe_video(&result.video_path).ok();
-        let output_readiness = output_meta.as_ref().map(|meta| {
-            evaluate_wallpaper_readiness(meta, 0.0, result.duration_sec, result.keyframe_offset_sec)
-        });
-        let (motion_works, penalty) = judge_motion(&request, &result.mode);
-        let wallpaper_ready = motion_works && output_readiness.as_ref().map(|r| r.ready).unwrap_or(false);
-        let wallpaper_score = output_readiness.as_ref().map(|r| r.score.saturating_sub(penalty));
-
-        let history_record = HistoryRecord {
-            id: Uuid::new_v4().to_string(),
-            asset_id: result.asset_id.clone(),
-            created_at: chrono::Local::now().format("%Y-%m-%d %H:%M").to_string(),
-            source_name,
-            source_path: request.video_path,
-            image_path: result.image_path.clone(),
-            video_path: result.video_path.clone(),
-            pvt_path: result.pvt_path.clone(),
-            mode: result.mode.clone(),
-            duration_sec: result.duration_sec,
-            width: result.width,
-            height: result.height,
-            fps: result.fps,
-            wallpaper_ready,
-            wallpaper_score,
-            imported_to_photos: false,
-            files_missing: false,
-            source_missing: false,
-        };
-
-        {
-            let store = history
-                .lock()
-                .map_err(CommandError::internal)?;
-            store
-                .append(history_record.clone())
-                .map_err(CommandError::from)?;
-        }
-
-        Ok(ConvertResponse {
-            result,
-            history_record,
-        })
+        let settings = settings.lock().map_err(CommandError::internal)?.load()?;
+        let output_dir = request.output_dir.clone().or(settings.export_dir);
+        let made = export_clip(request, output_dir, settings.folder_name, &paths)?;
+        history.lock().map_err(CommandError::internal)?.append(made.history_record.clone())?;
+        Ok(made)
     })
     .await
     .map_err(CommandError::internal)?
+}
+
+/// Works in a staging folder, checks everything there, then moves it into a new folder in `output_dir`.
+pub(crate) fn export_clip(
+    request: ConversionRequest,
+    output_dir: Option<String>,
+    naming: FolderName,
+    paths: &AppPaths,
+) -> Result<ConvertResponse, CommandError> {
+    // Checked first: a drive may be unplugged, and the export must not land somewhere unexpected.
+    if let Some(dir) = output_dir.as_deref().filter(|dir| !Path::new(dir).is_dir()) {
+        return Err(CommandError::new("export_dir_missing", dir));
+    }
+
+    let staging_dir = paths
+        .create_staging_dir()
+        .map_err(CommandError::from)?;
+
+    let mut result = match convert_into_staging(&request, &staging_dir) {
+        Ok(res) => res,
+        Err(err) => {
+            let _ = fs::remove_dir_all(&staging_dir);
+            return Err(err);
+        }
+    };
+
+    let source_path = Path::new(&request.video_path);
+    let source_name = source_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("LivePhoto")
+        .to_string();
+    let stem = source_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("LivePhoto");
+
+    let base_export_dir = output_dir.as_deref().map(Path::new);
+    let export_dir = match paths.next_export_folder(base_export_dir, stem, naming) {
+        Ok(dir) => dir,
+        Err(err) => {
+            let _ = fs::remove_dir_all(&staging_dir);
+            return Err(err.into());
+        }
+    };
+
+    let publish_outcome = (|| -> Result<(), CommandError> {
+        result.image_path = move_staged_artifact(&result.image_path, &export_dir)?;
+        result.video_path = move_staged_artifact(&result.video_path, &export_dir)?;
+        result.pvt_path = move_staged_artifact(&result.pvt_path, &export_dir)?;
+        Ok(())
+    })();
+
+    let _ = fs::remove_dir_all(&staging_dir);
+    if let Err(err) = publish_outcome {
+        let _ = fs::remove_dir_all(&export_dir);
+        return Err(err);
+    }
+
+    let output_meta = platform::probe_video(&result.video_path).ok();
+    let output_readiness = output_meta.as_ref().map(|meta| {
+        evaluate_wallpaper_readiness(meta, 0.0, result.duration_sec, result.keyframe_offset_sec)
+    });
+    let (motion_works, penalty) = judge_motion(&request, &result.mode);
+    let wallpaper_ready = motion_works && output_readiness.as_ref().map(|r| r.ready).unwrap_or(false);
+    let wallpaper_score = output_readiness.as_ref().map(|r| r.score.saturating_sub(penalty));
+
+    let history_record = HistoryRecord {
+        id: Uuid::new_v4().to_string(),
+        asset_id: result.asset_id.clone(),
+        created_at: chrono::Local::now().format("%Y-%m-%d %H:%M").to_string(),
+        source_name,
+        source_path: request.video_path,
+        image_path: result.image_path.clone(),
+        video_path: result.video_path.clone(),
+        pvt_path: result.pvt_path.clone(),
+        mode: result.mode.clone(),
+        duration_sec: result.duration_sec,
+        width: result.width,
+        height: result.height,
+        fps: result.fps,
+        wallpaper_ready,
+        wallpaper_score,
+        imported_to_photos: false,
+        copied_exactly: result.copied_exactly,
+        new_cover: false,
+        files_missing: false,
+        source_missing: false,
+    };
+
+    Ok(ConvertResponse { result, history_record })
 }
 
 /// Imports a generated Live Photo pair into macOS Photos via PhotoKit and marks history.
@@ -744,7 +890,8 @@ pub async fn convert_android_motion_photo_to_ios(
 
     tauri::async_runtime::spawn_blocking(move || {
         let _using_cache = cache_use.read().map_err(CommandError::internal)?;
-        let output_dir = settings.lock().map_err(CommandError::internal)?.load()?.export_dir;
+        let settings = settings.lock().map_err(CommandError::internal)?.load()?;
+        let output_dir = settings.export_dir;
         if let Some(dir) = output_dir.as_deref().filter(|dir| !Path::new(dir).is_dir()) {
             return Err(CommandError::new("export_dir_missing", dir));
         }
@@ -805,6 +952,7 @@ pub async fn convert_android_motion_photo_to_ios(
             output_dir: output_dir.clone(),
             // Hand-held phone videos are refused without it.
             edit: Some(ClipEdit { settle: SMOOTH_STRENGTH, ..ClipEdit::UNCHANGED }),
+            ..Default::default()
         };
 
         let mut result = match convert_into_staging(&request, &staging_dir) {
@@ -816,7 +964,7 @@ pub async fn convert_android_motion_photo_to_ios(
         };
 
         let base_export_dir = output_dir.as_deref().map(Path::new);
-        let export_dir = match paths.next_export_folder(base_export_dir, stem) {
+        let export_dir = match paths.next_export_folder(base_export_dir, stem, settings.folder_name) {
             Ok(dir) => dir,
             Err(err) => {
                 let _ = fs::remove_dir_all(&staging_dir);
@@ -862,6 +1010,8 @@ pub async fn convert_android_motion_photo_to_ios(
             wallpaper_ready,
             wallpaper_score,
             imported_to_photos: false,
+            copied_exactly: result.copied_exactly,
+            new_cover: false,
             files_missing: false,
             source_missing: false,
         };
@@ -1139,6 +1289,17 @@ pub async fn reset_export_dir(state: State<'_, AppState>) -> Result<SettingsResp
 }
 
 #[tauri::command]
+pub async fn set_folder_name(naming: FolderName, state: State<'_, AppState>) -> Result<SettingsResponse, CommandError> {
+    let (store, paths) = (state.settings.clone(), state.paths.clone());
+    tauri::async_runtime::spawn_blocking(move || {
+        let settings = store.lock().map_err(CommandError::internal)?.set_folder_name(naming)?;
+        Ok(settings_response(settings, &paths))
+    })
+    .await
+    .map_err(CommandError::internal)?
+}
+
+#[tauri::command]
 pub async fn get_cache_summary(state: State<'_, AppState>) -> Result<CacheSummary, CommandError> {
     let paths = state.paths.clone();
     tauri::async_runtime::spawn_blocking(move || paths.measure_cache())
@@ -1247,6 +1408,7 @@ mod tests {
                 lossless_passthrough: lock_screen_size(width, height).is_none(),
                 output_dir: None,
                 edit: None,
+                ..Default::default()
             };
             let result = convert_into_staging(&request, &folder).expect(&name);
             let movie = platform::probe_video(&result.video_path).expect(&name);
@@ -1259,8 +1421,22 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn a_folder_gives_its_videos_without_finished_live_photos() {
+        let dir = std::env::temp_dir().join(format!("lp-folder-{}", Uuid::new_v4()));
+        fs::create_dir_all(dir.join("deeper")).unwrap();
+        for name in ["b.MP4", "a.mov", "IMG_1.HEIC", "IMG_1.mov", ".hidden.mov", "notes.txt", "deeper/c.mov"] {
+            fs::write(dir.join(name), "").unwrap();
+        }
+        let path = |name: &str| dir.join(name).to_string_lossy().into_owned();
+        let found = find_videos(&[dir.to_string_lossy().into_owned(), path("IMG_1.mov"), path("notes.txt")]).unwrap();
+        // A movie that was chosen by itself is wanted, even when it belongs to a Live Photo.
+        assert_eq!(found, FoundVideos { videos: vec![path("a.mov"), path("b.MP4"), path("IMG_1.mov")], live_photos: 1 });
+        fs::remove_dir_all(dir).unwrap();
+    }
+
     fn audit(path: &str) -> LivePhotoAuditReport {
-        tauri::async_runtime::block_on(audit_live_photo(path.into())).unwrap()
+        super::audit(path).unwrap()
     }
 
     /// Whatever moment is chosen as the cover, the finished file must mark a real frame, carry a date and
@@ -1330,6 +1506,7 @@ mod tests {
                 lossless_passthrough: keep,
                 output_dir: None,
                 edit: (settle > 0.0).then_some(ClipEdit { settle, ..ClipEdit::UNCHANGED }),
+                ..Default::default()
             };
             let motion = |made: &ConversionResult| {
                 let report = audit(&made.pvt_path);
@@ -1377,6 +1554,7 @@ mod tests {
                 lossless_passthrough: false,
                 output_dir: None,
                 edit: Some(ClipEdit { settle: SMOOTH_STRENGTH, zoom, ..ClipEdit::UNCHANGED }),
+                ..Default::default()
             };
             let made = convert_into_staging(&request, &dir.join(&name)).unwrap();
             assert_eq!((made.width, made.height), expected, "{name}");
@@ -1411,6 +1589,7 @@ mod tests {
                 lossless_passthrough: false,
                 output_dir: None,
                 edit: Some(ClipEdit { settle: SMOOTH_STRENGTH, zoom, ..ClipEdit::UNCHANGED }),
+                ..Default::default()
             };
             let made = convert_into_staging(&request, &dir.join(name)).unwrap();
             assert!(!platform::probe_video(&made.video_path).unwrap().is_hdr, "{name}");
@@ -1446,6 +1625,7 @@ mod tests {
                 lossless_passthrough: false,
                 output_dir: None,
                 edit: Some(ClipEdit { collage_videos: vec![other.clone()], ..ClipEdit::UNCHANGED }),
+                ..Default::default()
             };
             let made = convert_into_staging(&request, &dir.join(name)).unwrap();
             assert!((made.fps - 60.0).abs() < 1.0 && (made.duration_sec - 2.5).abs() < 0.05, "{name}: {made:?}");
@@ -1453,6 +1633,184 @@ mod tests {
             assert!(after.frozen_frames <= 2 && after.status == CheckStatus::Pass, "{name}: {after:?}");
             assert!(audit(&made.pvt_path).can_enable_settling, "{name}");
         }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// The Live Photo carries what the video says about itself and nothing else, and can be silent.
+    #[test]
+    fn blackbox_keeps_date_place_and_camera_and_can_be_silent() {
+        let Ok(clip) = std::env::var("LP_BLACKBOX_VIDEO") else {
+            eprintln!("Skipping blackbox_keeps_date (LP_BLACKBOX_VIDEO not set)");
+            return;
+        };
+        let dir = std::env::temp_dir().join(format!("lp-info-{}", std::process::id()));
+        let info = SourceInfo {
+            created: Some("2024-05-01T18:30:00+0800".into()),
+            location: Some("-33.8568+151.2153+004.500/".into()),
+            make: Some("Google".into()),
+            model: Some("Pixel 9".into()),
+        };
+        let options = WriteOptions { passthrough: true, mute: false, info: info.clone() };
+        let source = platform::convert_video_to_live_photo(
+            &clip, &dir.join("source").to_string_lossy(), 0.0, 3.0, 1.5, options).unwrap().video_path;
+        assert_eq!(platform::read_source_info(&source).unwrap().stored(), info.stored());
+
+        let year = chrono::Local::now().format("%Y:").to_string();
+        for (name, keep_info, mute, edit) in [
+            ("copied", true, false, None),
+            ("silent", true, true, None),
+            ("framed", true, true, Some(ClipEdit { zoom: 1.4, ..ClipEdit::UNCHANGED })),
+            ("today", false, false, None),
+        ] {
+            let request = ConversionRequest {
+                video_path: source.clone(),
+                duration_sec: 2.5,
+                keyframe_sec: 1.8,
+                lossless_passthrough: true,
+                edit: edit.clone(),
+                mute,
+                keep_info,
+                ..Default::default()
+            };
+            let made = convert_into_staging(&request, &dir.join(name)).unwrap();
+            assert_eq!(made.copied_exactly, edit.is_none().then_some(true), "{name}");
+            assert_eq!(platform::probe_video(&made.video_path).unwrap().has_audio, !mute, "{name}");
+            let written = platform::read_source_info(&made.video_path).unwrap();
+            let photo = inspect_still_asset_id(&fs::read(&made.image_path).unwrap());
+            assert_eq!(photo.asset_id.as_deref(), Some(made.asset_id.as_str()), "{name}");
+            let taken = photo.exif_date.unwrap();
+            if keep_info {
+                assert_eq!(written.stored(), info.stored(), "{name}");
+                assert_eq!(taken, "2024:05:01 18:30:00", "{name}");
+            } else {
+                assert!(written.location.is_none() && written.make.is_none(), "{name}: {written:?}");
+                assert!(taken.starts_with(&year), "{name}: {taken}");
+            }
+            assert!(audit(&made.pvt_path).can_enable_settling, "{name}");
+        }
+        // An encoded movie is not a copy, and the check must notice.
+        let encoded = platform::convert_video_to_live_photo(
+            &source, &dir.join("encoded").to_string_lossy(), 0.0, 2.5, 1.8, false).unwrap();
+        assert!(!platform::copied_exactly(&source, &encoded.video_path, 0.0, 2.5).unwrap());
+        if std::env::var_os("LP_KEEP_INFO").is_none() {
+            let _ = fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// The suggestion lies inside the video and leaves enough frames before the cover.
+    #[test]
+    fn blackbox_best_moment_fits_the_video() {
+        let Ok(clip) = std::env::var("LP_BLACKBOX_VIDEO") else {
+            eprintln!("Skipping blackbox_best_moment (LP_BLACKBOX_VIDEO not set)");
+            return;
+        };
+        let found = tauri::async_runtime::block_on(find_best_moment(clip.clone())).unwrap().unwrap();
+        let length = platform::probe_video(&clip).unwrap().duration_sec;
+        assert!(found.start_sec >= 0.0 && found.start_sec + found.duration_sec <= length + 0.01, "{found:?}");
+        let lead = found.keyframe_sec - found.start_sec;
+        assert!((1.4..=2.2).contains(&lead), "{found:?}");
+        let frames = platform::scan_frames(&clip).unwrap();
+        assert!((frames.len() as f64 / length - 30.0).abs() < 1.0, "{} frames in {length} s", frames.len());
+        assert!(frames.iter().skip(1).any(|frame| frame.mean > 0.05) && frames.iter().all(|frame| frame.sharp > 0.0));
+    }
+
+    /// Length, main frame and frame count stay as chosen, and there is no sound. The macos-bridge tests check the order.
+    #[test]
+    fn blackbox_a_turned_video_has_its_corners_in_the_right_place() {
+        let Ok(clip) = std::env::var("LP_BLACKBOX_VIDEO") else {
+            eprintln!("Skipping blackbox_turned (LP_BLACKBOX_VIDEO not set)");
+            return;
+        };
+        let dir = std::env::temp_dir().join(format!("lp-turned-{}", Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let file = |name: &str| dir.join(name).to_string_lossy().into_owned();
+        let render = |from: &str, to: &str, edit: &ClipEdit, size| {
+            platform::render_wallpaper_edit(from, to, 0.0, 0.5, 0.25, edit, size, &[]).unwrap();
+        };
+        // Black movies with a bright picture in one corner only.
+        for (name, x) in [("top_left", -0.25), ("top_right", 0.25)] {
+            let corner = ClipEdit { zoom: 0.5, offset_x: x, offset_y: -0.25, ..ClipEdit::UNCHANGED };
+            render(&clip, &file(&format!("{name}.mov")), &corner, (360, 640));
+        }
+        let spec: serde_json::Value = serde_json::from_str(include_str!("../../spec/adjustments.json")).unwrap();
+        for case in spec["turn"].as_array().unwrap() {
+            for name in ["top_left", "top_right"] {
+                let edit = ClipEdit {
+                    // Twice the size shows a quarter of the picture: the one where the corner must be now.
+                    zoom: 2.0,
+                    offset_x: 1.0 - 2.0 * case[name][0].as_f64().unwrap(),
+                    offset_y: 1.0 - 2.0 * case[name][1].as_f64().unwrap(),
+                    quarter_turns: case["quarter_turns"].as_u64().unwrap() as u8,
+                    mirrored: case["mirrored"] == true,
+                    ..ClipEdit::UNCHANGED
+                };
+                let movie = file("turned.mov");
+                let _ = fs::remove_file(&movie);
+                render(&file(&format!("{name}.mov")), &movie, &edit, edit.turned_size(360, 640));
+                let seen = platform::scan_frames(&movie).unwrap();
+                let light = seen.iter().map(|frame| frame.mean).sum::<f64>() / seen.len() as f64;
+                let whole = platform::scan_frames(&clip).unwrap()[0].mean;
+                assert!(light > whole * 0.8, "{name} {case}: {light} of {whole}");
+            }
+        }
+
+        // The whole conversion: another shape, encoded once, with sound, and a cover of the same shape.
+        let request = ConversionRequest {
+            video_path: clip.clone(),
+            start_sec: 0.0,
+            duration_sec: 2.0,
+            keyframe_sec: 1.5,
+            lossless_passthrough: true,
+            output_dir: None,
+            edit: Some(ClipEdit { quarter_turns: 1, ..ClipEdit::UNCHANGED }),
+            mute: false,
+            keep_info: false,
+        };
+        let source = platform::probe_video(&clip).unwrap();
+        let made = convert_into_staging(&request, &dir.join("out")).unwrap();
+        assert_eq!((made.width, made.height), (source.height, source.width));
+        assert_eq!((made.mode.as_str(), made.frame_count), ("hevc", 60));
+        assert_eq!(platform::probe_video(&made.video_path).unwrap().has_audio, source.has_audio);
+        let report = super::audit(&made.pvt_path).unwrap();
+        assert!(report.can_enable_settling, "{:?}", report.flags);
+
+        // A cover larger than the movie takes another way.
+        platform::write_high_res_cover(&clip, 1.5, &made.asset_id, request.edit.as_ref(), &made.image_path, &made.pvt_path, &SourceInfo::default())
+            .unwrap();
+        let report = super::audit(&made.pvt_path).unwrap();
+        assert!(report.can_enable_settling, "{:?}", report.flags);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn blackbox_a_clip_can_play_backwards_and_there_and_back() {
+        let Ok(clip) = std::env::var("LP_BLACKBOX_VIDEO") else {
+            eprintln!("Skipping blackbox_playback (LP_BLACKBOX_VIDEO not set)");
+            return;
+        };
+        let dir = std::env::temp_dir().join(format!("lp-playback-{}", Uuid::new_v4()));
+        for (playback, settle) in [(Playback::Reverse, 0.0), (Playback::Boomerang, 0.0), (Playback::Reverse, 0.5)] {
+            let out = dir.join(format!("{playback:?}{settle}"));
+            fs::create_dir_all(&out).unwrap();
+            let request = ConversionRequest {
+                video_path: clip.clone(),
+                start_sec: 0.5,
+                duration_sec: 2.0,
+                keyframe_sec: 2.0,
+                edit: Some(ClipEdit { playback, settle, ..ClipEdit::UNCHANGED }),
+                ..Default::default()
+            };
+            let made = convert_into_staging(&request, &out).unwrap();
+            let movie = platform::probe_video(&made.video_path).unwrap();
+            assert!((movie.duration_sec - 2.0).abs() < 0.04, "{playback:?}: {} s", movie.duration_sec);
+            assert!((made.keyframe_offset_sec - 1.5).abs() < 0.04, "{playback:?}: {}", made.keyframe_offset_sec);
+            assert_eq!(made.frame_count, if settle > 0.0 { 120 } else { 60 }, "{playback:?}");
+            assert!(!movie.has_audio, "{playback:?}");
+            assert!(audit(&made.pvt_path).timing_delta_ns.unwrap() <= 0);
+        }
+        let small = render_playback_preview(&dir, &clip, 0.5, 2.0, &ClipEdit { playback: Playback::Reverse, ..ClipEdit::UNCHANGED }).unwrap();
+        let small = platform::probe_video(&small).unwrap();
+        assert!(small.width.max(small.height) <= 960 && (small.duration_sec - 2.0).abs() < 0.04);
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -1481,6 +1839,7 @@ mod tests {
                 lossless_passthrough: true,
                 output_dir: None,
                 edit: Some(ClipEdit { settle, collage_videos: extras, collage_layout, collage_panels, ..ClipEdit::UNCHANGED }),
+                ..Default::default()
             };
             let staging = dir.join(name);
             let made = convert_into_staging(&request, &staging).unwrap();

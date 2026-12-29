@@ -39,6 +39,8 @@ fn main() {
             "swift/LivePhotoBridge.swift",
             "swift/WallpaperEdit.swift",
             "swift/ClipAnalysis.swift",
+            "swift/SourceInfo.swift",
+            "swift/Extras.swift",
             "-o",
             lib_path.to_str().unwrap(),
         ])

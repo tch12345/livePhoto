@@ -12,6 +12,7 @@
   <link rel="stylesheet" href="styles/studio-tools.css" />
   <link rel="stylesheet" href="styles/audit.css" />
   <link rel="stylesheet" href="styles/dock.css" />
+  <link rel="stylesheet" href="styles/batch.css" />
   <link rel="stylesheet" href="styles/quiet.css" />
   <link rel="stylesheet" href="styles/responsive.css" />
 </head>
@@ -45,6 +46,17 @@
             </svg>
           </span>
           <span class="nav-label" data-i18n="view.studio"></span>
+        </button>
+
+        <button class="nav-item" id="nav-batch" data-view="batch" type="button" data-i18n-title="view.batch" hidden>
+          <span class="nav-icon" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 20 20" fill="none">
+              <rect x="2.5" y="7" width="15" height="10" rx="2.2" stroke="currentColor" stroke-width="1.5" />
+              <path d="M4.5 4.5H15.5M6.5 2.2H13.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+            </svg>
+          </span>
+          <span class="nav-label" data-i18n="view.batch"></span>
+          <span class="nav-badge" id="nav-batch-count" hidden>0</span>
         </button>
 
         <button class="nav-item" data-view="library" type="button" data-i18n-title="view.library">
@@ -111,6 +123,8 @@
         </div>
 
         <div class="titlebar-right">
+          <button class="toolbar-btn undo-btn" id="btn-undo" type="button" hidden data-i18n-title="edit.undo" data-i18n-aria-label="edit.undo"><svg width="14" height="14" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M7 4L3.5 7.5L7 11M4 7.5H12A4.2 4.2 0 0112 16H8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" /></svg></button>
+          <button class="toolbar-btn undo-btn" id="btn-redo" type="button" hidden data-i18n-title="edit.redo" data-i18n-aria-label="edit.redo"><svg width="14" height="14" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M13 4L16.5 7.5L13 11M16 7.5H8A4.2 4.2 0 008 16H12" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" /></svg></button>
           <!-- Inline search (only visible in Library view) -->
           <div class="title-search" id="library-search-wrap" hidden>
             <svg class="search-icon" width="13" height="13" viewBox="0 0 20 20" fill="none" aria-hidden="true">
@@ -184,8 +198,10 @@
                   <span data-i18n="empty.uploadPhone"></span>
                 </button>
                 <details class="menu">
-                  <summary class="btn-secondary btn-lg"><span data-i18n="empty.convert"></span><svg class="chevron" width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M4.5 2.5L8 6L4.5 9.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" /></svg></summary>
+                  <summary class="btn-secondary btn-lg"><span data-i18n="empty.moreWays"></span><svg class="chevron" width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M4.5 2.5L8 6L4.5 9.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" /></svg></summary>
                   <div class="menu-list">
+                    <button class="menu-item" id="btn-empty-batch" type="button"><span data-i18n="batch.chooseVideos"></span></button>
+                    <button class="menu-item" id="btn-empty-folder" type="button"><span data-i18n="batch.chooseFolder"></span></button>
                     <button class="menu-item" id="btn-empty-ios-to-android" type="button"><span data-i18n="android.convertIosBtn"></span></button>
                     <button class="menu-item" id="btn-empty-android-to-ios" type="button"><span data-i18n="android.convertToIosBtn"></span></button>
                   </div>
@@ -284,6 +300,7 @@
                     <button class="dock-tab" id="btn-dock-curve" data-dock-tab="curve" type="button" role="tab" aria-selected="false" data-i18n="dock.curve"></button>
                   </div>
                   <div class="dock-tabs-actions">
+                    <button class="btn-ghost btn-sm" id="btn-best-moment" type="button" data-i18n-title="timeline.bestMomentHint"></button>
                     <button class="btn-ghost btn-sm" id="btn-apply-recommended" type="button" hidden data-i18n="timeline.applyRecommended"></button>
                     <button class="btn-ghost btn-sm" id="btn-adjust-reset" type="button" data-i18n="adjust.reset" hidden></button>
                   </div>
@@ -295,6 +312,7 @@
                   <!-- Interactive Scrubber Track -->
                   <div class="timeline-track-wrap">
                     <div class="timeline-track" id="timeline-track">
+                      <div class="filmstrip" id="filmstrip" aria-hidden="true"></div>
                       <div class="timeline-clip" id="timeline-clip" data-i18n-title="timeline.dragClip">
                         <div class="clip-sweet-band" id="clip-sweet-band"></div>
                         <div class="clip-lock-band" id="clip-lock-band"></div>
@@ -369,6 +387,12 @@
                       <div class="adjust-buttons dock-fit-buttons">
                         <button class="btn-secondary btn-sm" id="btn-adjust-fill" type="button" data-i18n="adjust.fill"></button>
                         <button class="btn-secondary btn-sm" id="btn-adjust-fit" type="button" data-i18n="adjust.fit"></button>
+                        <button class="btn-secondary btn-sm turn-btn" id="btn-turn" type="button" data-i18n-title="adjust.turn" data-i18n-aria-label="adjust.turn">
+                          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M3 7.5h7.5v6H3zM5 4.5a5 5 0 0 1 8 3.5M13.5 5v3.2h-3.2" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" /></svg>
+                        </button>
+                        <button class="btn-secondary btn-sm turn-btn" id="btn-mirror" type="button" data-i18n-title="adjust.mirror" data-i18n-aria-label="adjust.mirror">
+                          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 2v12M6 4.5 2 12h4zM10 4.5l4 7.5h-4z" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" /></svg>
+                        </button>
                       </div>
                       <div class="adjust-row dock-bg-row" id="adjust-background-row">
                         <span class="adjust-label" data-i18n="adjust.background"></span>
@@ -466,6 +490,15 @@
                         <input type="range" id="range-settle" min="0" max="80" step="5" value="0" />
                         <span class="adjust-value mono" id="val-settle"></span>
                       </label>
+                      <div class="adjust-row playback-row" id="playback-row">
+                        <span class="adjust-label" data-i18n="playback.title"></span>
+                        <div class="segmented-control" role="group" data-i18n-aria-label="playback.title">
+                          <button class="seg-btn" type="button" data-playback="forward" data-i18n="playback.forward"></button>
+                          <button class="seg-btn" type="button" data-playback="reverse" data-i18n="playback.reverse"></button>
+                          <button class="seg-btn" type="button" data-playback="boomerang" data-i18n="playback.boomerang"></button>
+                        </div>
+                        <button class="help-tip" type="button" data-help="playback.hint" data-i18n-aria-label="help.label">?</button>
+                      </div>
                       <div class="xypad-presets">
                         <button class="btn-secondary btn-sm xypad-preset" id="btn-xypad-original" type="button" data-i18n="xypad.presetOriginal"></button>
                         <button class="btn-secondary btn-sm xypad-preset" id="btn-xypad-smooth" type="button" data-i18n="xypad.presetSmooth"></button>
@@ -615,6 +648,20 @@
                   </label>
                 </div>
                 <p class="quiet-line" id="output-note"></p>
+                <div class="toggle-row" id="mute-row" hidden>
+                  <div class="toggle-title"><label for="toggle-mute" data-i18n="output.mute"></label><button class="help-tip" type="button" data-help="output.muteHelp" data-i18n-aria-label="help.label">?</button></div>
+                  <label class="mac-switch">
+                    <input type="checkbox" id="toggle-mute" data-i18n-aria-label="output.mute" />
+                    <span class="mac-switch-track"></span>
+                  </label>
+                </div>
+                <div class="toggle-row" id="keep-info-row" hidden>
+                  <div class="toggle-title"><label for="toggle-keep-info" data-i18n="output.keepInfo"></label><button class="help-tip" type="button" data-help="output.keepInfoHelp" data-i18n-aria-label="help.label">?</button></div>
+                  <label class="mac-switch">
+                    <input type="checkbox" id="toggle-keep-info" data-i18n-aria-label="output.keepInfo" />
+                    <span class="mac-switch-track"></span>
+                  </label>
+                </div>
                 <details class="disclosure" id="autofix-summary" hidden>
                   <summary><svg class="chevron" width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M4.5 2.5L8 6L4.5 9.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" /></svg><span data-i18n="autofix.summaryTitle"></span></summary>
                   <ul class="autofix-list" id="autofix-list"></ul>
@@ -681,6 +728,30 @@
         </section>
 
         <!-- ==================== VIEW 2: LIBRARY ==================== -->
+        <!-- Several videos, one after the other (ui/batch.js) -->
+        <section class="view" id="view-batch" data-i18n-aria-label="view.batch" hidden>
+          <div class="batch-container">
+            <div class="batch-list" id="batch-list"></div>
+            <div class="batch-bar">
+              <div class="batch-summary"><span id="batch-summary" role="status"></span><button class="help-tip" type="button" data-help="batch.help" data-i18n-aria-label="help.label">?</button></div>
+              <div class="batch-options" id="batch-options">
+              <label class="batch-option"><span data-i18n="output.mute"></span>
+                <span class="mac-switch"><input type="checkbox" id="batch-mute" /><span class="mac-switch-track"></span></span>
+              </label>
+              <label class="batch-option"><span data-i18n="output.keepInfo"></span>
+                <span class="mac-switch"><input type="checkbox" id="batch-keep-info" /><span class="mac-switch-track"></span></span>
+              </label>
+              </div>
+              <div class="batch-actions">
+                <button class="btn-ghost" id="btn-batch-clear" type="button" data-i18n="batch.clear"></button>
+                <button class="btn-secondary" id="btn-batch-add" type="button" data-i18n="batch.add"></button>
+                <button class="btn-secondary" id="btn-batch-photos" type="button" data-i18n="batch.addToPhotos" hidden></button>
+                <button class="btn-primary" id="btn-batch-run" type="button"></button>
+              </div>
+            </div>
+          </div>
+        </section>
+
         <section class="view" id="view-library" data-i18n-aria-label="view.library" hidden>
           <div class="library-container">
             <div class="library-empty" id="library-empty" hidden>
@@ -730,6 +801,13 @@
                 <button class="btn-secondary" id="btn-audit-fix" type="button" data-i18n="audit.fix" hidden></button>
               </div>
               <div class="audit-flags-list" id="audit-problems" hidden></div>
+              <div class="audit-tools" id="audit-tools">
+                <button class="btn-secondary btn-sm" type="button" data-tool="files" data-i18n="tools.files"></button>
+                <button class="btn-secondary btn-sm" type="button" data-tool="gif" data-i18n="tools.gif"></button>
+                <button class="btn-secondary btn-sm" type="button" data-tool="frames" data-i18n="tools.frames"></button>
+                <button class="btn-secondary btn-sm" id="btn-new-cover" type="button" data-i18n="tools.cover"></button>
+                <button class="help-tip" type="button" data-help="tools.hint" data-i18n-aria-label="help.label">?</button>
+              </div>
               <details class="disclosure" id="audit-passed" hidden>
                 <summary><svg class="chevron" width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M4.5 2.5L8 6L4.5 9.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" /></svg><span id="audit-passed-label"></span></summary>
                 <div class="audit-flags-list" id="audit-passed-list"></div>
@@ -927,6 +1005,10 @@
           <kbd class="kbd" data-kbd-mac="⌘W" data-kbd-win="Ctrl+W">⌘W</kbd>
         </div>
         <div class="shortcut-row">
+          <span data-i18n="shortcuts.undo"></span>
+          <kbd class="kbd" data-kbd-mac="⌘Z" data-kbd-win="Ctrl+Z">⌘Z</kbd>
+        </div>
+        <div class="shortcut-row">
           <span data-i18n="shortcuts.fullscreen"></span>
           <kbd class="kbd">F</kbd>
         </div>
@@ -985,6 +1067,14 @@
           <button class="btn-secondary" id="btn-choose-export" type="button" data-i18n="settings.chooseFolder"></button>
           <button class="btn-secondary" id="btn-open-export" type="button"></button>
           <button class="btn-ghost" id="btn-reset-export" type="button" data-i18n="settings.resetFolder" hidden></button>
+        </div>
+        <div class="settings-row settings-detail">
+          <label for="folder-name-select" data-i18n="settings.folderName"></label>
+          <span class="select-wrap"><select id="folder-name-select">
+            <option value="name_first" data-i18n="settings.nameFirst"></option>
+            <option value="date_first" data-i18n="settings.dateFirst"></option>
+            <option value="name_only" data-i18n="settings.nameOnly"></option>
+          </select></span>
         </div>
       </section>
       <section class="settings-section">
@@ -1139,6 +1229,8 @@
   <script src="qr.js" defer></script>
   <script src="mock.js" defer></script>
   <script src="quiet.js" defer></script>
+  <script src="batch.js" defer></script>
+  <script src="undo.js" defer></script>
   <script src="app.js" defer></script>
 </body>
 </html>

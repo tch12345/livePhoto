@@ -7,7 +7,7 @@ use thiserror::Error;
 use uuid::Uuid;
 
 use crate::wallpaper::lock_screen_size;
-use crate::models::{AppSettings, CacheSummary, HistoryRecord};
+use crate::models::{AppSettings, CacheSummary, FolderName, HistoryRecord};
 
 const HISTORY_SCHEMA_VERSION: u32 = 1;
 #[cfg(not(target_os = "windows"))]
@@ -181,6 +181,16 @@ impl AppPaths {
         Ok(dir)
     }
 
+    /// An empty folder for the preview movie. Emptied each time, so only the newest one is kept.
+    pub fn preview_dir(&self) -> Result<PathBuf, StorageError> {
+        let dir = self.staging_root.join("preview");
+        if dir.exists() {
+            fs::remove_dir_all(&dir)?;
+        }
+        fs::create_dir_all(&dir)?;
+        Ok(dir)
+    }
+
     /// Purges leftover staging directories on startup to prevent cache bloat.
     pub fn cleanup_stale_staging(&self) {
         if let Ok(entries) = fs::read_dir(&self.staging_root) {
@@ -191,7 +201,12 @@ impl AppPaths {
     }
 
     /// Produces a collision-safe export subdirectory for a given video stem.
-    pub fn next_export_folder(&self, base_dir: Option<&Path>, stem: &str) -> Result<PathBuf, StorageError> {
+    pub fn next_export_folder(
+        &self,
+        base_dir: Option<&Path>,
+        stem: &str,
+        naming: FolderName,
+    ) -> Result<PathBuf, StorageError> {
         let root = base_dir.unwrap_or(&self.default_export_dir);
         fs::create_dir_all(root)?;
 
@@ -207,9 +222,22 @@ impl AppPaths {
         };
 
         let timestamp = chrono::Local::now().format("%Y%m%d_%H%M%S");
-        let folder = root.join(format!("{}_{}", clean_stem, timestamp));
-        fs::create_dir_all(&folder)?;
-        Ok(folder)
+        // Two exports can start in the same second. `create_dir` never takes a folder that already exists.
+        let name = match naming {
+            FolderName::NameFirst => format!("{clean_stem}_{timestamp}"),
+            FolderName::DateFirst => format!("{timestamp}_{clean_stem}"),
+            FolderName::NameOnly => clean_stem,
+        };
+        let mut folder = root.join(&name);
+        for number in 2.. {
+            match fs::create_dir(&folder) {
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                    folder = root.join(format!("{name}_{number}"));
+                }
+                created => return created.map(|()| folder).map_err(Into::into),
+            }
+        }
+        unreachable!("the loop only ends with a folder or an error")
     }
 }
 
@@ -320,11 +348,19 @@ impl SettingsStore {
     }
 
     pub fn set_export_dir(&self, export_dir: Option<String>) -> Result<AppSettings, StorageError> {
+        self.change(|settings| settings.export_dir = export_dir)
+    }
+
+    pub fn set_folder_name(&self, naming: FolderName) -> Result<AppSettings, StorageError> {
+        self.change(|settings| settings.folder_name = naming)
+    }
+
+    fn change(&self, apply: impl FnOnce(&mut AppSettings)) -> Result<AppSettings, StorageError> {
         let mut settings = match self.load() {
             Err(StorageError::SettingsDamaged { .. }) => AppSettings::default(),
             other => other?,
         };
-        settings.export_dir = export_dir;
+        apply(&mut settings);
         write_json_atomic(&self.path, &settings)?;
         Ok(settings)
     }
@@ -358,6 +394,29 @@ mod tests {
             .filter(|e| e.file_name().to_string_lossy().starts_with("history.damaged-"))
             .map(|e| fs::read_to_string(e.path()).unwrap())
             .collect()
+    }
+
+    #[test]
+    fn exports_made_in_the_same_second_get_their_own_folders() {
+        let (dir, _) = store();
+        let paths = AppPaths {
+            app_support_dir: dir.clone(),
+            cache_dir: dir.clone(),
+            staging_root: dir.clone(),
+            default_export_dir: dir.clone(),
+            history_file: dir.join("history.json"),
+            settings_file: dir.join("settings.json"),
+        };
+        let folders: std::collections::HashSet<_> =
+            (0..5).map(|_| paths.next_export_folder(Some(&dir), "clip", FolderName::NameFirst).unwrap()).collect();
+        assert_eq!(folders.len(), 5);
+        let named = |naming| {
+            let folder = paths.next_export_folder(Some(&dir), "clip", naming).unwrap();
+            folder.file_name().unwrap().to_string_lossy().into_owned()
+        };
+        assert_eq!([named(FolderName::NameOnly), named(FolderName::NameOnly)], ["clip", "clip_2"]);
+        assert!(named(FolderName::DateFirst).ends_with("_clip"));
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

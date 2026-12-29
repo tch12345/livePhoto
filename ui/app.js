@@ -8,7 +8,7 @@
 
   const { t } = I18n;
 
-  const VIEWS = ['studio', 'library', 'audit', 'devices'];
+  const VIEWS = ['studio', 'batch', 'library', 'audit', 'devices'];
 
   const DEVICE_POLL_MS = 4000;
 
@@ -17,7 +17,7 @@
   const MAX_ZOOM = 3;
   // About how many frames before the main frame the Lock Screen plays. Apple does not document it.
   const LOCK_SCREEN_LEAD_FRAMES = 14;
-  const NO_EDIT = Object.freeze({ zoom: 1, offsetX: 0, offsetY: 0, blurredBackground: true, settle: 0, motionCurve: 'ease_out' });
+  const NO_EDIT = Object.freeze({ zoom: 1, offsetX: 0, offsetY: 0, blurredBackground: true, settle: 0, motionCurve: 'ease_out', playback: 'forward', quarterTurns: 0, mirrored: false });
 
   const VIDEO_EXTENSIONS = new Set(['mov', 'mp4', 'm4v']);
 
@@ -37,6 +37,7 @@
 
   let mockCommand = null;
 
+  const FILMSTRIP_FRAMES = 12;
   const FULL_PANEL = Object.freeze({ zoom: 1, offsetX: 0, offsetY: 0 });
   const newPanels = () => [FULL_PANEL, FULL_PANEL, FULL_PANEL];
 
@@ -59,6 +60,9 @@
     durationSec: 2.4,
     keyframeSec: 1.2,
     losslessPassthrough: true,
+    mute: false,
+    keepInfo: true, // date, place and camera of the video
+    hasInfo: false,
     previewMode: 'original', // 'original' | 'iphone' | 'ipad'
     lockscreenMode: false,
     loopPreview: false,
@@ -73,8 +77,12 @@
     fullscreenHudVisible: true,
     auditReport: null,
     auditLoading: false,
+    toolRunning: false,
+    filmstripId: 0,
     edit: { ...NO_EDIT },
     isConverting: false,
+    isFindingMoment: false,
+    playbackMovie: null,
     lastResult: null,
     lastResultReady: false,
     lastResultScore: null,
@@ -125,6 +133,7 @@
 
     views: {
       studio: $('view-studio'),
+      batch: $('view-batch'),
       library: $('view-library'),
       audit: $('view-audit'),
       devices: $('view-devices'),
@@ -134,6 +143,20 @@
     studioDropzone: $('studio-dropzone'),
     btnEmptyOpen: $('btn-empty-open'),
     btnEmptyUploadPhone: $('btn-empty-upload-phone'),
+    btnEmptyBatch: $('btn-empty-batch'),
+    btnEmptyFolder: $('btn-empty-folder'),
+    navBatch: $('nav-batch'),
+    navBatchCount: $('nav-batch-count'),
+    batchList: $('batch-list'),
+    batchSummary: $('batch-summary'),
+    batchOptions: $('batch-options'),
+    batchMute: $('batch-mute'),
+    batchKeepInfo: $('batch-keep-info'),
+    btnBatchClear: $('btn-batch-clear'),
+    btnBatchAdd: $('btn-batch-add'),
+    btnBatchPhotos: $('btn-batch-photos'),
+    btnBatchRun: $('btn-batch-run'),
+    folderNameSelect: $('folder-name-select'),
     btnEmptyIosToAndroid: $('btn-empty-ios-to-android'),
     btnEmptyAndroidToIos: $('btn-empty-android-to-ios'),
     studioWorkspace: $('studio-workspace'),
@@ -153,6 +176,10 @@
     btnLoopPreview: $('btn-loop-preview'),
     curveDot: $('curve-dot'),
     curveButtons: document.querySelectorAll('[data-curve]'),
+    btnTurn: $('btn-turn'),
+    btnMirror: $('btn-mirror'),
+    playbackRow: $('playback-row'),
+    playbackButtons: document.querySelectorAll('[data-playback]'),
     btnPlayPreview: $('btn-play-preview'),
     previewLoading: $('preview-loading'),
     lockscreenOverlay: $('lockscreen-overlay'),
@@ -164,8 +191,12 @@
     valKeyframeSec: $('val-keyframe-sec'),
     valTotalDuration: $('val-total-duration'),
     btnApplyRecommended: $('btn-apply-recommended'),
+    btnBestMoment: $('btn-best-moment'),
+    btnUndo: $('btn-undo'),
+    btnRedo: $('btn-redo'),
 
     timelineTrack: $('timeline-track'),
+    filmstrip: $('filmstrip'),
     timelineClip: $('timeline-clip'),
     handleStart: $('handle-start'),
     handleEnd: $('handle-end'),
@@ -252,6 +283,10 @@
     btnXypadCinema: $('btn-xypad-cinema'),
 
     togglePassthrough: $('toggle-passthrough'),
+    muteRow: $('mute-row'),
+    toggleMute: $('toggle-mute'),
+    keepInfoRow: $('keep-info-row'),
+    toggleKeepInfo: $('toggle-keep-info'),
     btnConvert: $('btn-convert'),
     btnConvertLabel: $('btn-convert-label'),
 
@@ -287,6 +322,8 @@
     auditVerdictTitle: $('audit-verdict-title'),
     auditScore: $('audit-score'),
     auditProblems: $('audit-problems'),
+    auditTools: $('audit-tools'),
+    btnNewCover: $('btn-new-cover'),
     auditPassed: $('audit-passed'),
     auditPassedLabel: $('audit-passed-label'),
     auditPassedList: $('audit-passed-list'),
@@ -469,6 +506,7 @@
 
     dom.viewTitle.textContent = t(`view.${viewName}`);
     updateTitleBarActions();
+    renderBatch();
 
     if (viewName === 'library') {
       loadHistory();
@@ -492,6 +530,7 @@
     if (dom.titleActionClose) dom.titleActionClose.hidden = !(state.view === 'studio' && hasVideo);
     dom.titleActionOpen.hidden = !(state.view === 'studio' && hasVideo);
     dom.titleActionRefresh.hidden = state.view !== 'devices';
+    renderUndo();
   }
 
   function closeCurrentVideo() {
@@ -540,6 +579,7 @@
     if (next === 'curve') {
       renderMotionXYPad();
     }
+    renderBestMoment();
     updateRecommendedButtonVisibility();
   }
 
@@ -570,7 +610,7 @@
 
   /** Size of a video at 100% in a panel, where 1 is the panel's width or height. */
   function panelFill(slot, panelWidth, panelHeight) {
-    const video = slot === 0 ? state.metadata : state.collageSlots[slot - 1];
+    const video = slot === 0 ? state.metadata && shownVideo() : state.collageSlots[slot - 1];
     if (!video?.width || !video?.height) return { width: 1, height: 1 };
     const scale = Math.max(panelWidth / video.width, panelHeight / video.height);
     return { width: (video.width * scale) / panelWidth, height: (video.height * scale) / panelHeight };
@@ -823,6 +863,51 @@
     }
   }
 
+  /** Suggests a clip of a longer video. The user can still change it afterwards. */
+  async function findBestMoment() {
+    const { path } = state.metadata;
+    state.isFindingMoment = true;
+    renderBestMoment();
+    try {
+      const found = await invokeCommand('find_best_moment', { path });
+      if (state.metadata?.path !== path) return;
+      if (!found) {
+        showToast(t('timeline.bestMomentNone'), 'info');
+        return;
+      }
+      setTimelineValues({ startSec: found.start_sec, durationSec: found.duration_sec, keyframeSec: round3(found.keyframe_sec) }, true);
+      showToast(t('timeline.bestMomentFound', { start: found.start_sec.toFixed(1) }), 'success');
+    } catch (err) {
+      showToast(t('error.readVideo', { error: describeError(err) }), 'error');
+    } finally {
+      state.isFindingMoment = false;
+      renderBestMoment();
+    }
+  }
+
+  function renderBestMoment() {
+    // A video hardly longer than the clip leaves nothing to choose.
+    dom.btnBestMoment.hidden = state.dockTab !== 'timeline' || !(state.metadata?.duration_sec > 3.5);
+    dom.btnBestMoment.disabled = state.isFindingMoment;
+    dom.btnBestMoment.textContent = t(state.isFindingMoment ? 'timeline.bestMomentSearching' : 'timeline.bestMoment');
+  }
+
+  /** What a newly opened video starts with: the recommended clip, and whether it can be copied. */
+  function startingClip({ metadata, readiness }) {
+    const total = Math.max(0.5, Number(metadata.duration_sec) || 0.5);
+    const start = clamp(Number(readiness?.recommended_start_sec) || 0, 0, Math.max(0, total - 0.5));
+    const longest = Math.min(3.0, total - start);
+    const duration = clamp(Number(readiness?.recommended_duration_sec) || Math.min(2.4, total), Math.min(0.5, total), Math.max(0.5, longest));
+    const keyframe = clamp(Number(readiness?.recommended_keyframe_sec) || start + duration * 0.5, start, start + duration);
+    return {
+      start: round2(start),
+      duration: round2(duration),
+      keyframe: round2(keyframe),
+      lossless: Boolean(metadata.is_passthrough_compatible)
+        && !readiness.checks.some((check) => check.id === 'resize' || check.id === 'autofix'),
+    };
+  }
+
   async function loadVideoPath(path) {
     if (!path) return;
     if (state.view !== 'studio') {
@@ -841,6 +926,9 @@
       state.motionScanning = false;
       state.motionUnmeasured = false;
       state.keepOriginalChosen = false;
+      state.mute = false;
+      state.keepInfo = true;
+      state.hasInfo = Boolean(response.has_date || response.has_place);
       state.lastResult = null;
       state.lastResultReady = false;
       state.lastResultScore = null;
@@ -849,20 +937,13 @@
       state.activeFramingPreset = null;
       resetCollage();
       // Too large or outside 24–60 fps: auto-adjusted unless the user asks to keep the original.
-      state.losslessPassthrough = Boolean(metadata.is_passthrough_compatible)
-        && !readiness.checks.some((check) => check.id === 'resize' || check.id === 'autofix');
+      const clip = startingClip(response);
+      state.losslessPassthrough = clip.lossless;
       state.edit = { ...NO_EDIT, settle: Number(response.starting_settle) || 0 };
 
-      // Apply recommended clip window & keyframe from backend
-      const total = Math.max(0.5, Number(metadata.duration_sec) || 0.5);
-      const recStart = clamp(Number(readiness?.recommended_start_sec) || 0, 0, Math.max(0, total - 0.5));
-      const maxDur = Math.min(3.0, total - recStart);
-      const recDur = clamp(Number(readiness?.recommended_duration_sec) || Math.min(2.4, total), Math.min(0.5, total), Math.max(0.5, maxDur));
-      const recKey = clamp(Number(readiness?.recommended_keyframe_sec) || recStart + recDur * 0.5, recStart, recStart + recDur);
-
-      state.startSec = round2(recStart);
-      state.durationSec = round2(recDur);
-      state.keyframeSec = round2(recKey);
+      state.startSec = clip.start;
+      state.durationSec = clip.duration;
+      state.keyframeSec = clip.keyframe;
 
       dom.studioEmpty.hidden = true;
       dom.studioWorkspace.hidden = false;
@@ -875,11 +956,44 @@
       syncTimelineUI();
       debouncedAnalyzeMotion();
       if (isEdited()) debouncedEvaluateWallpaper();
+      syncTimelineUI();
+      undoSteps.reset(currentStep());
+      renderUndo();
+      loadFilmstrip();
       await requestFramePreview(state.keyframeSec);
 
     } catch (err) {
       dom.previewLoading.hidden = true;
       showToast(t('error.readVideo', { error: describeError(err) }), 'error');
+    }
+  }
+
+  /** Small frames of the whole video behind the timeline. They appear one by one and never hold anything up. */
+  async function loadFilmstrip() {
+    const { path, duration_sec: total } = state.metadata;
+    const strip = ++state.filmstripId;
+    const frames = Array.from({ length: FILMSTRIP_FRAMES }, () => {
+      const image = new Image();
+      image.alt = '';
+      image.draggable = false;
+      return image;
+    });
+    dom.filmstrip.replaceChildren();
+    const isCurrent = () => state.metadata?.path === path && strip === state.filmstripId;
+    for (const [index, image] of frames.entries()) {
+      try {
+        const timeSec = ((index + 0.5) / FILMSTRIP_FRAMES) * total;
+        const { data_url: found } = await invokeCommand('extract_frame_preview', { path, timeSec, maxWidth: 160 });
+        const url = await turnPicture(found);
+        if (!isCurrent()) return;
+        image.src = url;
+        // Until its own frame is ready, a place shows the latest one, so the strip is never empty.
+        for (const later of frames.slice(index + 1)) later.src = url;
+        if (index === 0) dom.filmstrip.replaceChildren(...frames);
+      } catch (err) {
+        console.error(err); // the timeline works without pictures
+        if (!isCurrent()) return;
+      }
     }
   }
 
@@ -891,15 +1005,16 @@
     try {
       const res = await invokeCommand('extract_frame_preview', {
         path: state.metadata.path,
-        timeSec,
+        timeSec: shownMoment(timeSec),
         maxWidth: 1200,
       });
+      const picture = await turnPicture(res.data_url);
       if (reqId !== state.frameReqId) return;
 
       refreshCollageStills(reqId);
-      dom.previewImage.src = res.data_url;
-      dom.previewBackdrop.src = res.data_url;
-      dom.stageTimecode.textContent = formatTimecode(res.actual_time_sec ?? timeSec);
+      dom.previewImage.src = picture;
+      dom.previewBackdrop.src = picture;
+      dom.stageTimecode.textContent = formatTimecode(playback() === 'forward' ? res.actual_time_sec ?? timeSec : timeSec);
       renderCollageUI();
       if (state.fullscreenOpen) syncFullscreenPreview();
     } catch (err) {
@@ -934,16 +1049,17 @@
   }
 
   /** The videos to play: the collage, or only the main one. */
-  function previewPlayers() {
+  async function previewPlayers(toVideoEnd) {
     const panels = dom.collageStage.hidden ? [] : [...dom.collageStage.querySelectorAll('.collage-panel')];
-    if (panels.length === 0) return [{ video: dom.previewVideo, path: state.metadata.path, start: state.startSec }];
+    if (panels.length === 0) {
+      const clip = toVideoEnd ? { path: state.metadata.path, start: state.startSec } : await clipToPlay();
+      return [{ video: dom.previewVideo, ...clip }];
+    }
+    const main = toVideoEnd ? { path: state.metadata.path, start: state.startSec } : await clipToPlay();
     return panels.map((panel) => {
       const slot = Number(panel.dataset.slot);
-      return {
-        video: panel.querySelector('video'),
-        path: slot === 0 ? state.metadata.path : state.collageSlots[slot - 1].path,
-        start: slot === 0 ? state.startSec : 0,
-      };
+      const clip = slot === 0 ? main : { path: state.collageSlots[slot - 1].path, start: 0 };
+      return { video: panel.querySelector('video'), ...clip };
     });
   }
 
@@ -960,9 +1076,10 @@
     renderPickButton();
   }
 
-  function previewEnd(toVideoEnd) {
-    if (toVideoEnd) return state.metadata.duration_sec - 0.05;
-    return state.previewMode === 'original' ? state.startSec + state.durationSec : state.keyframeSec;
+  /** How long to play, counted from the start of the clip. */
+  function previewLength(toVideoEnd) {
+    if (toVideoEnd) return state.metadata.duration_sec - 0.05 - state.startSec;
+    return state.previewMode === 'original' ? state.durationSec : state.keyframeSec - state.startSec;
   }
 
   const pause = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
@@ -1021,9 +1138,10 @@
 
   async function playOnce(over, toVideoEnd) {
     const wakes = state.previewMode !== 'original' && !toVideoEnd;
-    const players = previewPlayers();
-    const end = previewEnd(toVideoEnd);
-    const rate = (sec) => (toVideoEnd ? 1 : settleRate(sec - state.startSec));
+    const players = await previewPlayers(toVideoEnd);
+    if (over()) return;
+    const length = previewLength(toVideoEnd);
+    const rate = (offset) => (toVideoEnd ? 1 : settleRate(offset));
     if (wakes) dom.wakeShade.classList.add('dark');
     await Promise.all(players.map(async ({ video, path, start }) => {
       const src = window.__TAURI__.core.convertFileSrc(path);
@@ -1034,7 +1152,7 @@
     for (const { video } of players) {
       video.classList.remove('fading-out');
       video.hidden = false;
-      video.playbackRate = rate(state.startSec);
+      video.playbackRate = rate(0);
     }
     if (wakes) {
       dom.wakeShade.getBoundingClientRect(); // black is drawn before it fades
@@ -1045,15 +1163,16 @@
     await Promise.all(players.map(({ video }) => video.play()));
 
     const main = players[0].video;
+    const played = () => main.currentTime - players[0].start;
     await new Promise((resolve) => {
       const watch = () => {
-        if (over() || main.ended || main.currentTime >= end) {
+        if (over() || main.ended || played() >= length) {
           resolve();
           return;
         }
-        const now = rate(main.currentTime);
+        const now = rate(played());
         for (const { video } of players) video.playbackRate = now;
-        if (!toVideoEnd) showCurveDot(main.currentTime - state.startSec);
+        if (!toVideoEnd) showCurveDot(played());
         requestAnimationFrame(watch);
       };
       watch();
@@ -1086,12 +1205,18 @@
     requestFramePreview(timeSec);
   }, 110);
 
-  const debouncedEvaluateWallpaper = debounce(async () => {
+  /** Called after every change of the clip or the picture. */
+  function debouncedEvaluateWallpaper() {
+    evaluateSoon();
+    keepStepSoon();
+  }
+
+  const evaluateSoon = debounce(async () => {
     if (!state.metadata) return;
     const reqId = ++state.evalReqId;
     try {
       const readiness = await invokeCommand('evaluate_wallpaper', {
-        metadata: state.metadata,
+        metadata: shownVideo(),
         startSec: state.startSec,
         durationSec: state.durationSec,
         keyframeSec: state.keyframeSec,
@@ -1164,8 +1289,7 @@
   }
 
   /** Leaving out repeated frames would turn this clip's motion warning into a better result. */
-  function canSmooth() {
-    const motion = state.motion;
+  function canSmooth(motion = state.motion) {
     return Boolean(motion?.smoothed) && motion.status !== 'pass' && motion.smoothed.status !== motion.status;
   }
 
@@ -1195,9 +1319,13 @@
     dom.outputNote.textContent = copied
       ? t('output.copy')
       : t(m.is_hdr ? 'output.encodeHdr' : 'output.encode', {
-          size: `${state.readiness?.output_width ?? m.width}×${state.readiness?.output_height ?? m.height}`,
+          size: `${state.readiness?.output_width ?? shownVideo().width}×${state.readiness?.output_height ?? shownVideo().height}`,
           fps: Math.round(writtenFps()),
         });
+    dom.muteRow.hidden = !m.has_audio;
+    dom.toggleMute.checked = state.mute;
+    dom.keepInfoRow.hidden = !state.hasInfo;
+    dom.toggleKeepInfo.checked = state.keepInfo;
   }
 
   function checkIconSvg(status) {
@@ -1253,8 +1381,8 @@
   /** The 7 iPhone conditions, Android, and any other check that is not passed. */
   function lockScreenRows(r, motion) {
     const found = (...ids) => ids.map((id) => r.checks.find((c) => c.id === id)).find(Boolean);
-    const width = r.output_width ?? state.metadata.width;
-    const height = r.output_height ?? state.metadata.height;
+    const width = r.output_width ?? shownVideo().width;
+    const height = r.output_height ?? shownVideo().height;
     const fps = outputFps();
     const offsetSec = Math.max(0, state.keyframeSec - state.startSec);
     const row = (name, check, value) => ({
@@ -1306,8 +1434,8 @@
 
   function renderScreenFit(r) {
     if (!state.metadata || !dom.screenFitCategories) return;
-    const outW = r?.output_width ?? state.metadata.width;
-    const outH = r?.output_height ?? state.metadata.height;
+    const outW = r?.output_width ?? shownVideo().width;
+    const outH = r?.output_height ?? shownVideo().height;
     const ratio = outW / Math.max(1, outH);
 
     // Broad device categories covering phones, landscape tablets, foldables/vertical tablets, and widescreen displays.
@@ -1450,7 +1578,7 @@
     }
     if (fix.framePortrait) {
       addChange('autofix.changeAspect', { from: `${m.width}×${m.height}`, to: '884×1920' });
-      state.edit = { zoom: fitZoom(), offsetX: 0, offsetY: 0, blurredBackground: true, settle: state.edit.settle, motionCurve: state.edit.motionCurve };
+      state.edit = { zoom: fitZoom(), offsetX: 0, offsetY: 0, blurredBackground: true, settle: state.edit.settle, motionCurve: state.edit.motionCurve, playback: state.edit.playback, quarterTurns: state.edit.quarterTurns, mirrored: state.edit.mirrored };
       state.losslessPassthrough = false;
       dom.togglePassthrough.checked = false;
       setLockscreenMode(true);
@@ -1464,6 +1592,71 @@
     state.autoAdjustChanges = changes;
     setTimelineValues(fix, true);
     showToast(t('toast.wallpaperFixed'), 'success');
+  }
+
+  // =========================================================================
+  // Undo and Redo
+  // =========================================================================
+  const undoSteps = window.createUndo((a, b) => JSON.stringify(a) === JSON.stringify(b));
+
+  function currentStep() {
+    return {
+      startSec: state.startSec,
+      durationSec: state.durationSec,
+      keyframeSec: state.keyframeSec,
+      losslessPassthrough: state.losslessPassthrough,
+      keepOriginalChosen: state.keepOriginalChosen,
+      edit: { ...state.edit },
+      // The still picture of a video changes with the main frame, so it is not part of a step.
+      collageSlots: state.collageSlots.map((slot) => slot && { ...slot, thumbUrl: undefined }),
+      collagePanels: state.collagePanels.map((panel) => ({ ...panel })),
+      collageLayout: state.collageLayout,
+      autoAdjustSnapshot: state.autoAdjustSnapshot,
+      autoAdjustChanges: state.autoAdjustChanges,
+    };
+  }
+
+  /** A drag is one step: it is kept after the finger or the mouse has rested. */
+  const keepStepSoon = debounce(keepStep, 450);
+
+  function keepStep() {
+    if (!state.metadata) return;
+    undoSteps.add(currentStep());
+    renderUndo();
+  }
+
+  function goToStep(direction) {
+    if (!state.metadata || state.isConverting) return;
+    keepStep(); // a change that is still waiting
+    const step = direction === 'undo' ? undoSteps.undo() : undoSteps.redo();
+    if (!step) return;
+    const turnedBefore = `${state.edit.quarterTurns} ${state.edit.mirrored}`;
+    const shown = new Map(state.collageSlots.filter(Boolean).map((slot) => [slot.path, slot.thumbUrl]));
+    Object.assign(state, {
+      ...step,
+      edit: { ...step.edit },
+      collageSlots: step.collageSlots.map((slot) => slot && { ...slot, thumbUrl: shown.get(slot.path) || '' }),
+      collagePanels: step.collagePanels.map((panel) => ({ ...panel })),
+      activeFramingPreset: null,
+      activeCollageSlot: 0,
+    });
+    dom.togglePassthrough.checked = state.losslessPassthrough;
+    if (isEdited() && state.previewMode === 'original') setLockscreenMode(true);
+    renderSourceSpecs();
+    renderCollageUI();
+    renderAdjust();
+    setTimelineValues(step, true);
+    debouncedAnalyzeMotion();
+    if (turnedBefore !== `${state.edit.quarterTurns} ${state.edit.mirrored}`) loadFilmstrip();
+    renderUndo();
+  }
+
+  function renderUndo() {
+    const open = Boolean(state.metadata) && state.view === 'studio';
+    dom.btnUndo.hidden = !open;
+    dom.btnRedo.hidden = !open;
+    dom.btnUndo.disabled = !undoSteps.canUndo;
+    dom.btnRedo.disabled = !undoSteps.canRedo;
   }
 
   function resetWallpaperFix() {
@@ -1498,6 +1691,7 @@
   }
 
   function syncTimelineUI() {
+    renderBestMoment();
     const m = state.metadata;
     if (!m) return;
 
@@ -1515,6 +1709,8 @@
 
     dom.timelineClip.style.left = `${startPct}%`;
     dom.timelineClip.style.width = `${widthPct}%`;
+    dom.filmstrip.style.setProperty('--clip-start', `${startPct}%`);
+    dom.filmstrip.style.setProperty('--clip-end', `${startPct + widthPct}%`);
 
     const inSweetSpot = state.durationSec >= 1.5 && state.durationSec <= 3.0;
     dom.timelineClip.classList.toggle('sweet-spot', inSweetSpot);
@@ -1611,6 +1807,8 @@
     const playing = dom.btnPlayPreview.classList.contains('playing');
     dom.btnFramePick.textContent = t(playing ? 'timeline.pickStop' : 'timeline.pickPlay');
     dom.btnFramePick.classList.toggle('picking', playing);
+    // The rest of the video only plays forward and unturned, so it would not look like the clip.
+    dom.btnFramePick.disabled = playback() !== 'forward' || isTurned();
   }
 
   function setupTimelineInteractions() {
@@ -1735,6 +1933,9 @@
       setMainFrame(Number(dom.rangeKeyframe.value));
     });
 
+    dom.btnBestMoment.addEventListener('click', findBestMoment);
+    dom.btnUndo.addEventListener('click', () => goToStep('undo'));
+    dom.btnRedo.addEventListener('click', () => goToStep('redo'));
     dom.btnApplyRecommended.addEventListener('click', () => {
       if (!state.readiness) return;
       setTimelineValues({
@@ -1823,7 +2024,7 @@
     dom.fsVerdictPill.className = `fs-verdict-pill ${verdict}`;
     dom.fsVerdictPill.textContent = title;
     dom.fsHudSpecs.textContent = [
-      `${r.output_width || m.width}×${r.output_height || m.height}`,
+      `${r.output_width || shownVideo().width}×${r.output_height || shownVideo().height}`,
       `${writtenFps().toFixed(0)} fps`,
       `${state.durationSec.toFixed(2)}s`,
     ].join(' · ');
@@ -1892,14 +2093,15 @@
     }
     const extras = state.collageSlots.filter(Boolean);
     if (extras.length > 0 && dom.fsCollageStage && !dom.fsCollageStage.hidden) {
-      const paths = [state.metadata.path, ...extras.map((s) => s.path)];
       const videos = Array.from(dom.fsCollageStage.querySelectorAll('video'));
-      const end = state.startSec + state.durationSec;
+      let main;
       try {
+        main = await clipToPlay();
+        const paths = [main.path, ...extras.map((s) => s.path)];
         await Promise.all(videos.map(async (v, idx) => {
           const src = window.__TAURI__.core.convertFileSrc(paths[idx]);
           if (v.src !== src) v.src = src;
-          v.currentTime = idx === 0 ? state.startSec : 0;
+          v.currentTime = idx === 0 ? main.start : 0;
           v.playbackRate = settleRate(0);
           await v.play();
           v.hidden = false;
@@ -1914,11 +2116,11 @@
       const primary = videos[0];
       const watchFsCollage = () => {
         if (!dom.btnFsPlay.classList.contains('playing') || !state.fullscreenOpen) return;
-        if (!primary || primary.ended || primary.currentTime >= end) {
+        if (!primary || primary.ended || primary.currentTime >= main.start + state.durationSec) {
           stopFullscreenPlayback();
           return;
         }
-        const rate = settleRate(primary.currentTime - state.startSec);
+        const rate = settleRate(primary.currentTime - main.start);
         videos.forEach((v) => { v.playbackRate = rate; });
         requestAnimationFrame(watchFsCollage);
       };
@@ -1926,11 +2128,14 @@
       return;
     }
     const video = dom.fsVideo;
-    const src = window.__TAURI__.core.convertFileSrc(state.metadata.path);
-    const end = state.startSec + state.durationSec;
+    let start = state.startSec;
     try {
+      const clip = await clipToPlay();
+      if (!state.fullscreenOpen) return;
+      start = clip.start;
+      const src = window.__TAURI__.core.convertFileSrc(clip.path);
       if (video.src !== src) video.src = src;
-      video.currentTime = state.startSec;
+      video.currentTime = start;
       video.playbackRate = settleRate(0);
       await video.play();
       video.hidden = false;
@@ -1943,11 +2148,11 @@
     }
     const watch = () => {
       if (video.hidden || !state.fullscreenOpen) return;
-      if (video.ended || video.currentTime >= end) {
+      if (video.ended || video.currentTime >= start + state.durationSec) {
         stopFullscreenPlayback();
         return;
       }
-      video.playbackRate = settleRate(video.currentTime - state.startSec);
+      video.playbackRate = settleRate(video.currentTime - start);
       requestAnimationFrame(watch);
     };
     watch();
@@ -1973,7 +2178,99 @@
   // =========================================================================
 
   function isEdited() {
-    return state.edit.settle !== 0 || isFramed();
+    return state.edit.settle !== 0 || playback() !== 'forward' || isTurned() || isFramed();
+  }
+
+  function isTurned() {
+    return state.edit.quarterTurns !== 0 || state.edit.mirrored;
+  }
+
+  /** The open video as it is shown: a quarter turn swaps its sides. */
+  function shownVideo() {
+    const { width, height } = state.metadata;
+    return state.edit.quarterTurns % 2 === 1 ? { ...state.metadata, width: height, height: width } : state.metadata;
+  }
+
+  /** Turns a still picture like `Turn` in WallpaperEdit.swift: clockwise first, then mirrored. */
+  async function turnPicture(url) {
+    if (!isTurned()) return url;
+    const { quarterTurns, mirrored } = state.edit;
+    const image = new Image();
+    image.src = url;
+    await image.decode();
+    const { naturalWidth: width, naturalHeight: height } = image;
+    const canvas = document.createElement('canvas');
+    [canvas.width, canvas.height] = quarterTurns % 2 === 1 ? [height, width] : [width, height];
+    const pen = canvas.getContext('2d');
+    pen.translate(canvas.width / 2, canvas.height / 2);
+    if (mirrored) pen.scale(-1, 1);
+    pen.rotate((quarterTurns * Math.PI) / 2);
+    pen.drawImage(image, -width / 2, -height / 2);
+    return canvas.toDataURL('image/jpeg', 0.92);
+  }
+
+  /** Turns what is on screen, so a mirrored video has to turn the other way underneath. */
+  async function turnVideo({ quarters = 0, mirror = false }) {
+    if (!state.metadata || state.isConverting) return;
+    const { quarterTurns, mirrored, offsetX, zoom } = state.edit;
+    const wholeVideo = Math.abs(zoom - fitZoom()) < 0.01;
+    state.edit = {
+      ...state.edit,
+      quarterTurns: (quarterTurns + (mirrored ? 4 - quarters : quarters)) % 4,
+      mirrored: mirror ? !mirrored : mirrored,
+    };
+    // Another shape leaves another amount of room, and "Whole Video" stays the whole video.
+    setEdit(quarters === 0 ? { offsetX: -offsetX } : { offsetX: 0, offsetY: 0, zoom: wholeVideo && zoom !== 1 ? fitZoom() : zoom });
+    await showTurned();
+  }
+
+  /** The still, the timeline and the readiness follow a turned video. */
+  async function showTurned() {
+    renderPickButton();
+    renderSourceSpecs();
+    loadFilmstrip();
+    await requestFramePreview(state.keyframeSec);
+  }
+
+  /** The videos of a collage always play forward. */
+  function playback() {
+    return activeCollagePaths().length > 0 ? 'forward' : state.edit.playback;
+  }
+
+  /** The moment of the video that is shown at a moment of the clip: `Playback::plan` in crates/livephoto-core. */
+  function shownMoment(timeSec) {
+    const time = timeSec - state.startSec;
+    if (time < 0 || time > state.durationSec) return timeSec;
+    // The last frame before the turned moment, because a frame is shown from its start.
+    if (playback() === 'reverse') return Math.max(state.startSec, state.startSec + state.durationSec - time - 0.002);
+    if (playback() === 'boomerang') return state.startSec + Math.min(time, state.durationSec - time);
+    return timeSec;
+  }
+
+  function renderPlayback() {
+    const collage = activeCollagePaths().length > 0;
+    dom.playbackRow.classList.toggle('is-disabled', collage);
+    dom.playbackButtons.forEach((button) => {
+      const active = button.dataset.playback === playback();
+      button.disabled = collage;
+      button.classList.toggle('active', active);
+      button.setAttribute('aria-pressed', String(active));
+    });
+  }
+
+  /** A page plays a file as it is, so another direction or a turned video is played from a small movie made for it. */
+  async function clipToPlay() {
+    const { startSec, durationSec, metadata: { path } } = state;
+    if (playback() === 'forward' && !isTurned()) return { path, start: startSec };
+    const { quarterTurns, mirrored } = state.edit;
+    const key = [path, startSec, durationSec, playback(), quarterTurns, mirrored].join('|');
+    if (state.playbackMovie?.key !== key) {
+      const movie = await invokeCommand('preview_playback', {
+        path, startSec, durationSec, playback: playback(), quarterTurns, mirrored,
+      });
+      state.playbackMovie = { key, path: movie };
+    }
+    return { path: state.playbackMovie.path, start: 0 };
   }
 
   /** The picture was changed, so it is exported phone-shaped. A motion curve alone keeps the shape of the video. */
@@ -1984,7 +2281,8 @@
 
   /** Size of the video on the phone screen at 100%, where 1 is the full screen width or height. */
   function fillSize() {
-    const shape = state.metadata.width / state.metadata.height / PHONE_SHAPE;
+    const { width, height } = shownVideo();
+    const shape = width / height / PHONE_SHAPE;
     return { width: Math.max(1, shape), height: Math.max(1, 1 / shape) };
   }
 
@@ -2141,6 +2439,7 @@
     const points = Array.from({ length: 49 }, (_, i) => i / 48);
     dom.xypadCurvePath.setAttribute('d', points.map((x, i) => (
       `${i ? 'L' : 'M'} ${(x * 100).toFixed(2)} ${((1 - settleSourceTime(x * dur) / dur) * 100).toFixed(2)}`)).join(' '));
+    renderPlayback();
     const curve = settle < 0.001 ? 'linear' : state.edit.motionCurve;
     dom.curveButtons.forEach((button) => {
       const active = button.dataset.curve === curve;
@@ -2201,6 +2500,16 @@
       replayMotion();
     }));
 
+    dom.btnTurn.addEventListener('click', () => turnVideo({ quarters: 1 }));
+    dom.btnMirror.addEventListener('click', () => turnVideo({ mirror: true }));
+
+    dom.playbackButtons.forEach((button) => button.addEventListener('click', async () => {
+      setEdit({ playback: button.dataset.playback });
+      renderPickButton();
+      await requestFramePreview(state.keyframeSec);
+      replayMotion();
+    }));
+
     const applyPreset = (coverRatio, settle) => {
       if (!state.metadata || state.isConverting) return;
       state.edit = { ...state.edit, settle, motionCurve: 'ease_out' };
@@ -2226,7 +2535,9 @@
       resetCollage();
       renderCollageUI();
       state.autoAdjustChanges = state.autoAdjustChanges.filter((c) => c.key !== 'autofix.changeAspect');
+      const redraw = isTurned() || playback() !== 'forward';
       setEdit({ ...NO_EDIT });
+      if (redraw) showTurned();
     });
     dom.btnBackgroundBlur.addEventListener('click', () => setEdit({ blurredBackground: true }));
     dom.btnBackgroundBlack.addEventListener('click', () => setEdit({ blurredBackground: false }));
@@ -2318,7 +2629,8 @@
     const result = state.lastResult;
     if (!result) return;
     dom.resultMeta.textContent = t('convert.result', {
-      mode: t(result.mode === 'passthrough' ? 'convert.modePassthrough' : 'convert.modeReencode'),
+      mode: t(result.copied_exactly ? 'convert.modeIdentical'
+        : result.mode === 'passthrough' ? 'convert.modePassthrough' : 'convert.modeReencode'),
       frames: result.dropped_frames,
       duration: result.duration_sec.toFixed(2),
     });
@@ -2340,6 +2652,8 @@
         keyframe_sec: state.keyframeSec,
         lossless_passthrough: state.losslessPassthrough,
         output_dir: null,
+        mute: state.mute,
+        keep_info: state.hasInfo && state.keepInfo,
         edit: isEdited() ? {
           zoom: state.edit.zoom,
           offset_x: state.edit.offsetX,
@@ -2347,6 +2661,9 @@
           blurred_background: state.edit.blurredBackground,
           settle: state.edit.settle,
           motion_curve: state.edit.motionCurve,
+          playback: playback(),
+          quarter_turns: state.edit.quarterTurns,
+          mirrored: state.edit.mirrored,
           collage_videos: activeCollagePaths(),
           collage_layout: state.collageLayout,
           collage_panels: filledCollageSlots().map((slot) => {
@@ -2378,15 +2695,17 @@
     }
   }
 
-  async function runImportToPhotos(imagePath, videoPath, assetId) {
+  /** Whether the photo was added. */
+  async function runImportToPhotos(imagePath, videoPath, assetId, { quiet = false } = {}) {
     try {
       const outcome = await invokeCommand('import_to_photos', {
         imagePath,
         videoPath,
         assetId,
       });
-      showToast(t('outcome.photos_icloud'), outcome.success ? 'success' : 'warn');
+      if (!quiet) showToast(t('outcome.photos_icloud'), outcome.success ? 'success' : 'warn');
       loadHistory();
+      return outcome.success;
     } catch (err) {
       if (err && typeof err === 'object' && err.code === 'photos_denied') {
         state.permissionBypassed = false;
@@ -2394,6 +2713,7 @@
         renderPermissionGate();
       }
       showToast(t('error.import', { error: describeError(err) }), 'error');
+      return false;
     }
   }
 
@@ -2753,6 +3073,47 @@
     }
   }
 
+  /** Runs one export of the checked Live Photo. The buttons wait, because each one reads the whole movie. */
+  async function runTool(work) {
+    if (state.toolRunning || !state.auditReport) return;
+    state.toolRunning = true;
+    renderAuditTools();
+    try {
+      await work(state.auditReport.mov_path);
+    } catch (err) {
+      showToast(t('error.tools', { error: describeError(err) }), 'error');
+    } finally {
+      state.toolRunning = false;
+      renderAuditTools();
+    }
+  }
+
+  function exportFromLivePhoto(kind) {
+    return runTool(async (inputPath) => {
+      const { folder, count } = await invokeCommand('export_from_live_photo', { inputPath, kind });
+      showToast(t(`tools.done.${kind}`, { count }), 'success');
+      await invokeCommand('reveal_in_finder', { path: folder });
+    });
+  }
+
+  function replaceCover() {
+    return runTool(async (inputPath) => {
+      const picturePath = await invokeCommand('pick_cover_picture', { title: t('tools.coverPicker'), filterName: t('tools.pictures') });
+      if (!picturePath) return;
+      const record = await invokeCommand('replace_live_photo_cover', { inputPath, picturePath });
+      await loadHistory();
+      showToast(t('tools.done.cover'), 'success');
+      await runOfficialAudit(record.pvt_path);
+    });
+  }
+
+  function renderAuditTools() {
+    dom.auditTools.querySelectorAll('button:not(.help-tip)').forEach((button) => {
+      const needsPhoto = button.dataset.tool === 'files' || button === dom.btnNewCover;
+      button.disabled = state.toolRunning || (needsPhoto && !state.auditReport?.still_path);
+    });
+  }
+
   async function runOfficialAudit(inputPath) {
     if (!inputPath) return;
     if (state.view !== 'audit') {
@@ -2797,6 +3158,7 @@
     dom.auditVerdictCard.className = `audit-verdict-card ${verdict}`;
     dom.auditVerdictIcon.innerHTML = checkIconSvg(verdict);
     dom.auditVerdictTitle.textContent = t(pass ? 'audit.verdictPass' : 'audit.verdictFail');
+    renderAuditTools();
     dom.auditFileName.textContent = (rep.mov_path || '').split(/[\\/]/).pop() || 'LivePhoto.mov';
     dom.auditScore.textContent = t('inspector.score', { score: rep.score });
 
@@ -2812,6 +3174,11 @@
       { label: t('audit.metricMovUuid'), value: rep.mov_asset_id || 'missing' },
       { label: t('audit.metricStillUuid'), value: rep.still_asset_id || '—' },
     ];
+    // Compared with its source when it was made. Only known for photos in Recents.
+    const copied = state.history.find((r) => r.asset_id === rep.mov_asset_id)?.copied_exactly;
+    if (copied != null) {
+      metrics.push({ label: t('audit.metricCopy'), value: t(copied ? 'audit.copySame' : 'audit.copyDiffers') });
+    }
     dom.auditMetricsGrid.innerHTML = metrics.map((m) => `
       <div class="audit-metric-cell">
         <span class="audit-metric-label">${escapeHtml(m.label)}</span>
@@ -2975,6 +3342,7 @@
       ].filter(Boolean).join(' · ');
       // Only what needs attention gets a badge.
       const badge = rec.files_missing ? ['badge-red', 'badge.filesMissing']
+        : rec.new_cover ? ['badge-orange', 'badge.newCover']
         : !rec.wallpaper_ready ? ['badge-orange', 'badge.notForWallpaper'] : null;
 
       return `
@@ -3185,13 +3553,113 @@
   // Native Tauri v2 Drag-and-Drop + HTML5 Drag Feedback
   // =========================================================================
 
-  function extractFirstVideoPath(paths) {
-    if (!Array.isArray(paths) || paths.length === 0) return null;
-    for (const p of paths) {
-      const ext = String(p).split('.').pop()?.toLowerCase() || '';
-      if (VIDEO_EXTENSIONS.has(ext)) return p;
+  /** One dropped video opens in the Studio. Several, or a folder, go to the list. */
+  async function openDropped(paths) {
+    if (!Array.isArray(paths) || paths.length === 0) return;
+    const isVideo = (path) => VIDEO_EXTENSIONS.has(String(path).split('.').pop()?.toLowerCase());
+    if (paths.length === 1 && isVideo(paths[0]) && state.view !== 'batch') loadVideoPath(paths[0]);
+    else await addToBatch(paths);
+  }
+
+  // =========================================================================
+  // Several Videos at Once
+  // =========================================================================
+
+  const batch = window.createBatchQueue({
+    invoke: invokeCommand,
+    startingClip,
+    repairHelps: canSmooth,
+    describeError,
+    onChange: renderBatch,
+    onConverted: () => loadHistory(),
+  });
+
+  async function addToBatch(paths) {
+    try {
+      const { videos, live_photos: livePhotos } = await invokeCommand('list_videos', { paths });
+      if (livePhotos > 0) showToast(t('batch.livePhotosSkipped', { count: livePhotos }), 'info');
+      if (videos.length === 0) {
+        if (livePhotos === 0) showToast(t('batch.noVideos'), 'warn');
+        return;
+      }
+      switchView('batch');
+      await batch.add(videos);
+    } catch (err) {
+      showToast(t('error.openVideo', { error: describeError(err) }), 'error');
     }
-    return paths[0];
+  }
+
+  async function chooseBatchVideos() {
+    try {
+      const paths = await invokeCommand('pick_video_files', { title: t('batch.pickerTitle'), filterName: t('empty.pickerFilter') });
+      if (paths.length > 0) await addToBatch(paths);
+    } catch (err) {
+      showToast(t('error.openVideo', { error: describeError(err) }), 'error');
+    }
+  }
+
+  async function chooseBatchFolder() {
+    try {
+      const folder = await invokeCommand('pick_video_folder', { title: t('batch.folderPickerTitle') });
+      if (folder) await addToBatch([folder]);
+    } catch (err) {
+      showToast(t('error.openVideo', { error: describeError(err) }), 'error');
+    }
+  }
+
+  function batchItemText(item) {
+    if (item.state === 'failed') return item.error;
+    if (item.state !== 'done') return t(item.state === 'working' ? 'batch.working' : 'batch.waiting');
+    return t(item.record.wallpaper_ready ? 'batch.done' : 'badge.notForWallpaper');
+  }
+
+  function renderBatch() {
+    const { items } = batch;
+    dom.navBatch.hidden = items.length === 0 && state.view !== 'batch';
+    dom.navBatchCount.hidden = items.length === 0;
+    dom.navBatchCount.textContent = String(items.length);
+    dom.batchList.innerHTML = items.map((item) => {
+      const warn = item.state === 'done' && !item.record.wallpaper_ready;
+      const button = (action, label) =>
+        `<button class="btn-ghost btn-sm" type="button" data-batch="${action}" data-id="${item.id}">${escapeHtml(t(label))}</button>`;
+      return `
+        <div class="batch-row ${item.state} ${warn ? 'warn' : ''}">
+          <div class="batch-thumb" ${item.thumbUrl ? `style="background-image:url('${escapeHtml(item.thumbUrl)}')"` : ''}></div>
+          <div class="batch-copy">
+            <div class="batch-name" title="${escapeHtml(item.path)}">${escapeHtml(item.name)}</div>
+            <div class="batch-state">${escapeHtml(batchItemText(item))}</div>
+          </div>
+          ${item.state === 'failed' ? button('retry', 'batch.retry') : ''}
+          ${item.state === 'working' ? '' : button('edit', 'library.openInStudio') + button('remove', 'batch.remove')}
+        </div>`;
+    }).join('');
+
+    const waiting = batch.count('waiting');
+    const unsaved = items.filter((item) => item.state === 'done' && !item.imported).length;
+    dom.batchSummary.textContent = t('batch.summary', { done: batch.count('done'), total: items.length });
+    dom.batchOptions.classList.toggle('is-disabled', batch.running);
+    dom.batchMute.disabled = batch.running;
+    dom.batchKeepInfo.disabled = batch.running;
+    dom.btnBatchClear.disabled = batch.running || items.length === 0;
+    dom.btnBatchPhotos.hidden = isWindows() || batch.running || unsaved === 0;
+    dom.btnBatchRun.textContent = batch.running ? t(batch.stopping ? 'batch.stopping' : 'batch.stop') : t('batch.convertAll', { count: waiting });
+    dom.btnBatchRun.hidden = !batch.running && waiting === 0;
+    dom.btnBatchRun.disabled = batch.stopping;
+  }
+
+  async function importBatchToPhotos() {
+    dom.btnBatchPhotos.disabled = true;
+    let added = 0;
+    for (const item of batch.items.filter((one) => one.state === 'done' && !one.imported)) {
+      const { image_path: imagePath, video_path: videoPath, asset_id: assetId } = item.record;
+      // Stops at the first problem, such as missing permission: the others would fail the same way.
+      if (!await runImportToPhotos(imagePath, videoPath, assetId, { quiet: true })) break;
+      item.imported = true;
+      added += 1;
+    }
+    dom.btnBatchPhotos.disabled = false;
+    if (added > 0) showToast(t('batch.addedToPhotos', { count: added }), 'success');
+    renderBatch();
   }
 
   async function setupDragAndDrop() {
@@ -3207,10 +3675,7 @@
         await window.__TAURI__.event.listen('tauri://drag-drop', (event) => {
           dom.dragOverlay.hidden = true;
           const paths = event?.payload?.paths || event?.payload;
-          const videoPath = extractFirstVideoPath(paths);
-          if (videoPath) {
-            loadVideoPath(videoPath);
-          }
+          openDropped(paths);
         });
       } catch (err) {
         console.warn('Tauri drag-drop listener setup failed:', err);
@@ -3239,10 +3704,7 @@
       dragDepth = 0;
       dom.dragOverlay.hidden = true;
       if (!isTauri()) {
-        const file = e.dataTransfer?.files?.[0];
-        if (file) {
-          loadVideoPath(`/Users/demo/Movies/${file.name}`);
-        }
+        openDropped([...e.dataTransfer?.files ?? []].map((file) => `/Users/demo/Movies/${file.name}`));
       }
     });
   }
@@ -3288,10 +3750,7 @@
     dom.settingsExportPath.textContent = settings ? settings.export_dir || settings.default_export_dir : '—';
     dom.btnOpenExport.disabled = !settings;
     dom.btnResetExport.hidden = !settings?.export_dir;
-    dom.settingsCacheTotal.textContent = size(cache?.total_bytes);
-    dom.settingsCacheImports.textContent = size(cache?.imports_bytes);
-    dom.settingsCacheStaging.textContent = size(cache?.staging_bytes);
-    dom.btnClearCache.disabled = state.isClearingCache || !cache?.file_count;
+    dom.folderNameSelect.value = settings?.folder_name ?? 'name_first';
   }
 
   async function chooseExportFolder() {
@@ -3388,7 +3847,10 @@
 
       const key = e.key.toLowerCase();
 
-      if (key === 'w' && !e.shiftKey && state.view === 'studio' && state.metadata) {
+      if (key === 'z' && state.view === 'studio' && state.metadata && !e.target.closest('input[type=text], textarea')) {
+        e.preventDefault();
+        goToStep(e.shiftKey ? 'redo' : 'undo');
+      } else if (key === 'w' && !e.shiftKey && state.view === 'studio' && state.metadata) {
         e.preventDefault();
         closeCurrentVideo();
       } else if (key === 'o' && !e.shiftKey) {
@@ -3445,6 +3907,39 @@
       e.stopPropagation();
       openVideoDialog();
     });
+    dom.btnEmptyBatch.addEventListener('click', (e) => {
+      e.stopPropagation();
+      chooseBatchVideos();
+    });
+    dom.btnEmptyFolder.addEventListener('click', (e) => {
+      e.stopPropagation();
+      chooseBatchFolder();
+    });
+    dom.batchKeepInfo.checked = true;
+    dom.btnBatchAdd.addEventListener('click', chooseBatchVideos);
+    dom.btnBatchClear.addEventListener('click', () => batch.clear());
+    dom.btnBatchPhotos.addEventListener('click', importBatchToPhotos);
+    dom.btnBatchRun.addEventListener('click', () => {
+      if (batch.running) batch.stop();
+      else batch.run({ mute: dom.batchMute.checked, keepInfo: dom.batchKeepInfo.checked });
+    });
+    dom.batchList.addEventListener('click', (e) => {
+      const button = e.target.closest('[data-batch]');
+      if (!button) return;
+      const id = Number(button.dataset.id);
+      if (button.dataset.batch === 'retry') batch.retry(id);
+      else if (button.dataset.batch === 'remove') batch.remove(id);
+      else loadVideoPath(batch.items.find((item) => item.id === id).path);
+    });
+    dom.folderNameSelect.addEventListener('change', async () => {
+      try {
+        state.settings = await invokeCommand('set_folder_name', { naming: dom.folderNameSelect.value });
+      } catch (err) {
+        showToast(t('error.saveSettings', { error: describeError(err) }), 'error');
+      }
+      renderSettings();
+    });
+
     dom.btnEmptyUploadPhone.addEventListener('click', (e) => {
       e.stopPropagation();
       openPhoneUpload();
@@ -3522,6 +4017,10 @@
     dom.btnFsClose?.addEventListener('click', closeFullscreenInspect);
 
     dom.btnAuditPick?.addEventListener('click', pickAndAuditLivePhoto);
+    dom.auditTools.querySelectorAll('[data-tool]').forEach((button) => {
+      button.addEventListener('click', () => exportFromLivePhoto(button.dataset.tool));
+    });
+    dom.btnNewCover.addEventListener('click', replaceCover);
     dom.btnAuditEmptyPick?.addEventListener('click', pickAndAuditLivePhoto);
     [dom.btnAuditLatest, dom.btnAuditEmptyLatest].forEach((btn) => btn.addEventListener('click', () => {
       const target = latestAuditablePath();
@@ -3546,6 +4045,15 @@
       discardLastResult();
       renderSourceSpecs();
       debouncedEvaluateWallpaper();
+    });
+
+    dom.toggleMute.addEventListener('change', () => {
+      state.mute = dom.toggleMute.checked;
+      discardLastResult();
+    });
+    dom.toggleKeepInfo.addEventListener('change', () => {
+      state.keepInfo = dom.toggleKeepInfo.checked;
+      discardLastResult();
     });
 
     dom.btnFixWallpaper.addEventListener('click', applyWallpaperFix);
@@ -3775,6 +4283,7 @@
     syncTimelineUI();
     renderConvertLabel();
     renderResult();
+    renderBatch();
     renderHistory();
     renderDevices();
     renderIphoneVideos();

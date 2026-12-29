@@ -58,7 +58,7 @@ func jsonError(_ error: Error, fallback code: String) -> UnsafeMutablePointer<CC
 }
 
 /// Bridges an async macOS 13+ AVFoundation load call to a synchronous C ABI entry point.
-private func runBlocking<T>(_ operation: @escaping () async throws -> T) throws -> T {
+func runBlocking<T>(_ operation: @escaping () async throws -> T) throws -> T {
     let semaphore = DispatchSemaphore(value: 0)
     var outcome: Result<T, Error>!
     Task.detached(priority: .userInitiated) {
@@ -338,18 +338,23 @@ private struct ConversionPayload: Encodable {
 }
 
 /// What every cover photo carries: the ID it shares with its movie, and a date, which Photos sorts by.
-func coverProperties(assetIdentifier: String) -> CFDictionary {
+/// The date is the one of the video when `info` has it, otherwise now.
+func coverProperties(assetIdentifier: String, info: StoredInfo) -> CFDictionary {
     let now = Date()
     let format = DateFormatter()
     format.locale = Locale(identifier: "en_US_POSIX")
     format.dateFormat = "yyyy:MM:dd HH:mm:ss"
-    let date = format.string(from: now)
+    let today = format.string(from: now)
     format.dateFormat = "xxx"
-    let offset = format.string(from: now)
-    return [
+    let date = info.exif_date ?? today
+    let offset = info.exif_date == nil ? format.string(from: now) : info.exif_offset ?? "+00:00"
+    var tiff: [CFString: Any] = [kCGImagePropertyTIFFDateTime: date]
+    tiff[kCGImagePropertyTIFFMake] = info.make
+    tiff[kCGImagePropertyTIFFModel] = info.model
+    var properties: [CFString: Any] = [
         kCGImageDestinationLossyCompressionQuality: 1.0,
         kCGImagePropertyMakerAppleDictionary: ["17": assetIdentifier],
-        kCGImagePropertyTIFFDictionary: [kCGImagePropertyTIFFDateTime: date],
+        kCGImagePropertyTIFFDictionary: tiff,
         kCGImagePropertyExifDictionary: [
             kCGImagePropertyExifDateTimeOriginal: date,
             kCGImagePropertyExifDateTimeDigitized: date,
@@ -357,7 +362,9 @@ func coverProperties(assetIdentifier: String) -> CFDictionary {
             kCGImagePropertyExifOffsetTimeOriginal: offset,
             kCGImagePropertyExifOffsetTimeDigitized: offset,
         ],
-    ] as [CFString: Any] as CFDictionary
+    ]
+    properties[kCGImagePropertyGPSDictionary] = info.gps
+    return properties as CFDictionary
 }
 
 /// Writes the frame shown at `time`. Pass a moment inside the frame, not its exact start: rounding could
@@ -366,6 +373,7 @@ func writeHeicKeyFrame(
     asset: AVURLAsset,
     at time: CMTime,
     assetIdentifier: String,
+    info: StoredInfo,
     outputURL: URL
 ) throws {
     let generator = AVAssetImageGenerator(asset: asset)
@@ -377,7 +385,7 @@ func writeHeicKeyFrame(
     guard let dest = CGImageDestinationCreateWithURL(outputURL as CFURL, UTType.heic.identifier as CFString, 1, nil) else {
         throw BridgeFailure(code: "write_failed", detail: "Could not create the HEIC file")
     }
-    CGImageDestinationAddImage(dest, cgImage, coverProperties(assetIdentifier: assetIdentifier))
+    CGImageDestinationAddImage(dest, cgImage, coverProperties(assetIdentifier: assetIdentifier, info: info))
     guard CGImageDestinationFinalize(dest) else {
         throw BridgeFailure(code: "write_failed", detail: "Could not write the HEIC file")
     }
@@ -548,6 +556,8 @@ private func writePairedMovie(
     cover: CMTimeRange,
     assetIdentifier: String,
     usePassthrough: Bool,
+    mute: Bool,
+    info: StoredInfo,
     outputURL: URL
 ) throws -> (mode: String, actualDuration: Double, framesAppended: Int) {
     if FileManager.default.fileExists(atPath: outputURL.path) {
@@ -566,7 +576,7 @@ private func writePairedMovie(
     idItem.key = "com.apple.quicktime.content.identifier" as NSString
     idItem.value = assetIdentifier as NSString
     idItem.dataType = kCMMetadataBaseDataType_UTF8 as String
-    writer.metadata = [idItem]
+    writer.metadata = [idItem] + info.movieItems
 
     // Determine whether passthrough is valid for this track
     let formatDesc = loaded.videoFormatDescriptions.first
@@ -618,7 +628,7 @@ private func writePairedMovie(
     // Optional Audio Track (Passthrough)
     var audioReaderOutput: AVAssetReaderTrackOutput?
     var audioWriterInput: AVAssetWriterInput?
-    if let audioTrack = loaded.audioTrack {
+    if !mute, let audioTrack = loaded.audioTrack {
         let aDesc = loaded.audioFormatDescriptions.first
         let aReaderOut = AVAssetReaderTrackOutput(track: audioTrack, outputSettings: nil)
         aReaderOut.alwaysCopiesSampleData = false
@@ -859,7 +869,9 @@ public func lp_convert_video_to_live_photo(
     _ startSec: Double,
     _ durationSec: Double,
     _ keyframeSec: Double,
-    _ losslessPassthrough: Bool
+    _ losslessPassthrough: Bool,
+    _ mute: Bool,
+    _ infoPtr: UnsafePointer<CChar>?
 ) -> UnsafeMutablePointer<CChar> {
     guard let videoPathPtr = videoPathPtr, let outputDirPtr = outputDirPtr else {
         return jsonError("internal", "Null argument")
@@ -878,6 +890,7 @@ public func lp_convert_video_to_live_photo(
         return jsonError(error, fallback: "read_failed")
     }
 
+    let info = StoredInfo.decode(infoPtr)
     let assetId = UUID().uuidString
     let stem = videoURL.deletingPathExtension().lastPathComponent
     let imageURL = outDirURL.appendingPathComponent("\(stem).heic")
@@ -898,6 +911,7 @@ public func lp_convert_video_to_live_photo(
             asset: asset,
             at: CMTimeAdd(cover.start, CMTimeMultiplyByRatio(cover.duration, multiplier: 1, divisor: 2)),
             assetIdentifier: assetId,
+            info: info,
             outputURL: imageURL
         )
 
@@ -911,6 +925,8 @@ public func lp_convert_video_to_live_photo(
             cover: cover,
             assetIdentifier: assetId,
             usePassthrough: losslessPassthrough,
+            mute: mute,
+            info: info,
             outputURL: movieURL
         )
 

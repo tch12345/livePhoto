@@ -122,6 +122,84 @@ public func lp_motion_differences(
     }
 }
 
+private struct ScannedFrame: Encodable {
+    let time: Double
+    let mean: Double
+    let peak: Double
+    let sharp: Double
+}
+
+/// Looks at the video in small gray pictures of `width` by `height`, at most `fps` a second. Movement is compared
+/// in blocks of 3 by 3 pixels; `sharp` is how much a pixel differs from its neighbours on average.
+@_cdecl("lp_scan_frames")
+public func lp_scan_frames(
+    _ pathPtr: UnsafePointer<CChar>?,
+    _ seconds: Double,
+    _ fps: Double,
+    _ width: Int,
+    _ height: Int
+) -> UnsafeMutablePointer<CChar> {
+    guard let pathPtr else { return jsonError("internal", "Null argument") }
+    let asset = AVURLAsset(url: URL(fileURLWithPath: String(cString: pathPtr)))
+    do {
+        let loaded = try loadAssetMetadata(asset)
+        let reader = try AVAssetReader(asset: asset)
+        reader.timeRange = CMTimeRange(start: .zero, duration: CMTime(seconds: seconds, preferredTimescale: 600))
+        let output = AVAssetReaderTrackOutput(track: loaded.videoTrack, outputSettings: [
+            kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_420YpCbCr8BiPlanarFullRange),
+            kCVPixelBufferWidthKey as String: width,
+            kCVPixelBufferHeightKey as String: height + height % 2,
+        ])
+        output.alwaysCopiesSampleData = false
+        guard reader.canAdd(output) else {
+            throw BridgeFailure(code: "read_failed", detail: "Could not read the video track")
+        }
+        reader.add(output)
+        guard reader.startReading() else {
+            throw reader.error ?? BridgeFailure(code: "read_failed", detail: "Could not start reading the video")
+        }
+        var previous: [Float]?
+        var frames: [ScannedFrame] = []
+        while let sample = output.copyNextSampleBuffer() {
+            autoreleasepool {
+                let time = CMSampleBufferGetPresentationTimeStamp(sample).seconds
+                if let last = frames.last, time - last.time < 0.9 / fps { return }
+                guard let buffer = CMSampleBufferGetImageBuffer(sample) else { return }
+                CVPixelBufferLockBaseAddress(buffer, .readOnly)
+                defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+                guard let base = CVPixelBufferGetBaseAddressOfPlane(buffer, 0) else { return }
+                let row = CVPixelBufferGetBytesPerRowOfPlane(buffer, 0)
+                let pixels = base.assumingMemoryBound(to: UInt8.self)
+                var detail = 0
+                for y in 1..<height - 1 {
+                    for x in 1..<width - 1 {
+                        let at = pixels + y * row + x
+                        detail += abs(4 * Int(at[0]) - Int(at[-1]) - Int(at[1]) - Int(at[-row]) - Int(at[row]))
+                    }
+                }
+                var blocks = [Float](repeating: 0, count: (width / 3) * (height / 3))
+                for y in 0..<(height / 3) * 3 {
+                    for x in 0..<(width / 3) * 3 { blocks[y / 3 * (width / 3) + x / 3] += Float(pixels[y * row + x]) / 9 }
+                }
+                let moved = previous.map { zip($0, blocks).map { Double(abs($0 - $1)) } } ?? [0]
+                frames.append(ScannedFrame(
+                    time: max(0, time),
+                    mean: moved.reduce(0, +) / Double(moved.count),
+                    peak: moved.max() ?? 0,
+                    sharp: Double(detail) / Double((width - 2) * (height - 2))
+                ))
+                previous = blocks
+            }
+        }
+        guard reader.status == .completed, !frames.isEmpty else {
+            throw BridgeFailure(code: "read_failed", detail: reader.error?.localizedDescription ?? "The video could not be read")
+        }
+        return jsonSuccess(frames)
+    } catch {
+        return jsonError(error, fallback: "read_failed")
+    }
+}
+
 /// Copies picture and sound into a plain MP4 without encoding the picture again. Android galleries show a
 /// Motion Photo as a still when its video is a QuickTime file, so there is no fallback to the .mov.
 @_cdecl("lp_write_mp4")

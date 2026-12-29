@@ -1,0 +1,24 @@
+{
+  "about": "Finding a good moment in a long video. Every app is tested against this file; the rules are in crates/livephoto-core/src/highlight.rs. A video is a list of parts at 30 fps. Each frame of a part has the same movement (mean, peak) and detail (sharp); 'cut' is the change at the first frame of a part, 'crisp' the time of one frame with more detail.",
+  "fps": 30,
+  "cases": [
+    { "name": "a calm part after a still one", "parts": [
+        { "seconds": 5, "mean": 0.05, "peak": 0.5, "sharp": 5 },
+        { "seconds": 5, "mean": 1.5, "peak": 20, "sharp": 5 } ],
+      "crisp": 8.0, "start": 6.0, "keyframe": 8.0 },
+    { "name": "no clip across a hard cut", "parts": [
+        { "seconds": 2, "mean": 1.5, "peak": 20, "sharp": 9 },
+        { "seconds": 4, "mean": 1.5, "peak": 20, "sharp": 9, "cut": 60 } ],
+      "crisp": null, "start": 2.0, "keyframe": 3.5 },
+    { "name": "calm before shaky", "parts": [
+        { "seconds": 4, "mean": 12, "peak": 90, "sharp": 9 },
+        { "seconds": 4, "mean": 2, "peak": 30, "sharp": 9 } ],
+      "crisp": null, "start": 4.0, "keyframe": 5.5 },
+    { "name": "all the same: the beginning", "parts": [
+        { "seconds": 8, "mean": 1.5, "peak": 20, "sharp": 9 } ],
+      "crisp": null, "start": 0.0, "keyframe": 1.5 },
+    { "name": "too short to choose", "parts": [
+        { "seconds": 2.6, "mean": 1.5, "peak": 20, "sharp": 9 } ],
+      "crisp": null, "start": null, "keyframe": null }
+  ]
+}

@@ -1,6 +1,8 @@
 use std::fs;
 use std::path::Path;
 
+use livephoto_core::StoredInfo;
+
 use crate::BridgeError;
 
 /// Clock of the metadata tracks themselves. Track and edit durations use the movie's own clock instead.
@@ -22,6 +24,7 @@ pub fn inject_lock_screen_metadata(
     duration_sec: f64,
     frame_times: &[f64],
     keyframe_offset_sec: f64,
+    info: &StoredInfo,
 ) -> Result<(), BridgeError> {
     let bytes = fs::read(movie_path).map_err(|e| BridgeError::native("storage_failed", e))?;
     let updated = inject_into_mov_bytes(
@@ -31,6 +34,7 @@ pub fn inject_lock_screen_metadata(
         duration_sec,
         frame_times,
         keyframe_offset_sec,
+        info,
     )?;
     fs::write(movie_path, updated).map_err(|e| BridgeError::native("storage_failed", e))?;
     Ok(())
@@ -43,6 +47,7 @@ pub fn inject_into_mov_bytes(
     duration_sec: f64,
     frame_times: &[f64],
     keyframe_offset_sec: f64,
+    info: &StoredInfo,
 ) -> Result<Vec<u8>, BridgeError> {
     let top_atoms = parse_atoms(mov)?;
     let moov_atom = top_atoms
@@ -155,7 +160,7 @@ pub fn inject_into_mov_bytes(
     }
 
     // 1. Top-level `moov/meta` containing `com.apple.quicktime.content.identifier`
-    new_moov_body.extend_from_slice(&build_content_identifier_meta(asset_id));
+    new_moov_body.extend_from_slice(&build_movie_meta(asset_id, info));
 
     // 2. Track A: `still-image-time` + `live-photo-still-image-transform`
     new_moov_body.extend_from_slice(&build_still_image_track(
@@ -247,50 +252,44 @@ fn full_box(kind: &[u8; 4], version: u8, flags: u32, payload: &[u8]) -> Vec<u8> 
     box32(kind, &body)
 }
 
-fn build_content_identifier_meta(asset_id: &str) -> Vec<u8> {
+/// The top-level `meta`: the shared ID, the date (of the video when it is known, otherwise now), and the
+/// place and camera when the video names them.
+fn build_movie_meta(asset_id: &str, info: &StoredInfo) -> Vec<u8> {
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(1_735_689_600);
     let (year, month, day, hour, min, sec) = crate::exif_apple::unix_secs_to_utc(secs);
-    let creation_iso = format!("{year:04}-{month:02}-{day:02}T{hour:02}:{min:02}:{sec:02}+0000");
+    let now = format!("{year:04}-{month:02}-{day:02}T{hour:02}:{min:02}:{sec:02}+0000");
+
+    let items: Vec<(&str, &str)> = [
+        ("com.apple.quicktime.content.identifier", Some(asset_id)),
+        ("com.apple.quicktime.creationdate", Some(info.movie_date.as_deref().unwrap_or(&now))),
+        ("com.apple.quicktime.location.ISO6709", info.location.as_deref()),
+        ("com.apple.quicktime.make", info.make.as_deref()),
+        ("com.apple.quicktime.model", info.model.as_deref()),
+    ]
+    .into_iter()
+    .filter_map(|(key, value)| Some((key, value?)))
+    .collect();
 
     // hdlr (mdta)
     let mut hdlr_body = vec![0u8; 20];
     hdlr_body[4..8].copy_from_slice(b"mdta");
     let hdlr = full_box(b"hdlr", 0, 0, &hdlr_body);
 
-    // keys:
-    //   1 -> mdta / com.apple.quicktime.content.identifier
-    //   2 -> mdta / com.apple.quicktime.creationdate
-    let key1 = box32(b"mdta", b"com.apple.quicktime.content.identifier");
-    let key2 = box32(b"mdta", b"com.apple.quicktime.creationdate");
-    let mut keys_body = Vec::with_capacity(4 + key1.len() + key2.len());
-    keys_body.extend_from_slice(&2u32.to_be_bytes());
-    keys_body.extend_from_slice(&key1);
-    keys_body.extend_from_slice(&key2);
-    let keys = full_box(b"keys", 0, 0, &keys_body);
-
-    let make_utf8_item = |index: u32, text: &str| {
-        let mut data_body = Vec::with_capacity(8 + text.len());
-        data_body.extend_from_slice(&1u32.to_be_bytes()); // UTF-8
+    let mut keys_body = (items.len() as u32).to_be_bytes().to_vec();
+    let mut ilst_body = Vec::new();
+    for (index, (key, value)) in items.iter().enumerate() {
+        keys_body.extend_from_slice(&box32(b"mdta", key.as_bytes()));
+        let mut data_body = 1u32.to_be_bytes().to_vec(); // UTF-8
         data_body.extend_from_slice(&0u32.to_be_bytes()); // locale
-        data_body.extend_from_slice(text.as_bytes());
-        let data_atom = box32(b"data", &data_body);
-        box32(&index.to_be_bytes(), &data_atom)
-    };
-    let item1 = make_utf8_item(1, asset_id);
-    let item2 = make_utf8_item(2, &creation_iso);
-    let mut ilst_body = Vec::with_capacity(item1.len() + item2.len());
-    ilst_body.extend_from_slice(&item1);
-    ilst_body.extend_from_slice(&item2);
+        data_body.extend_from_slice(value.as_bytes());
+        ilst_body.extend_from_slice(&box32(&(index as u32 + 1).to_be_bytes(), &box32(b"data", &data_body)));
+    }
+    let keys = full_box(b"keys", 0, 0, &keys_body);
     let ilst = box32(b"ilst", &ilst_body);
-
-    let mut meta_body = Vec::with_capacity(hdlr.len() + keys.len() + ilst.len());
-    meta_body.extend_from_slice(&hdlr);
-    meta_body.extend_from_slice(&keys);
-    meta_body.extend_from_slice(&ilst);
-    box32(b"meta", &meta_body)
+    box32(b"meta", &[hdlr, keys, ilst].concat())
 }
 
 /// Sets QuickTime `mvhd` creation_time and modification_time to the current Mac epoch (1904-01-01)
@@ -752,7 +751,7 @@ mod tests {
 
         let times: Vec<f64> = (0..75).map(|i| f64::from(i) / 30.0).collect();
         let asset_id = "7ED8E3F1-C435-45F8-AB78-79EDB2206F9E";
-        let bytes = inject_into_mov_bytes(&mov, asset_id, (1080, 1920), 2.5, &times, 1.7).unwrap();
+        let bytes = inject_into_mov_bytes(&mov, asset_id, (1080, 1920), 2.5, &times, 1.7, &StoredInfo::default()).unwrap();
 
         let count = |needle: &[u8]| bytes.windows(needle.len()).filter(|w| *w == needle).count();
         assert!(count(asset_id.as_bytes()) > 0, "asset_id missing");
@@ -813,7 +812,7 @@ mod tests {
         let mov = [box32(b"ftyp", b"qt  \x00\x00\x02\x00qt  "), box32(b"mdat", &[0u8; 32]), moov].concat();
 
         let times: Vec<f64> = (0..75).map(|i| f64::from(i) * 1001.0 / 30_000.0).collect();
-        let bytes = inject_into_mov_bytes(&mov, "ID", (1080, 1920), 2.5025, &times, 1.5).unwrap();
+        let bytes = inject_into_mov_bytes(&mov, "ID", (1080, 1920), 2.5025, &times, 1.5, &StoredInfo::default()).unwrap();
         // Every frame lasts exactly 1001 of 30000 a second. At 600 a second it would be 20.02.
         let entry = [1u32.to_be_bytes(), 1001u32.to_be_bytes()].concat();
         assert!(bytes.windows(8 * 74).any(|w| w == entry.repeat(74)), "the entries drift from the frames");
@@ -840,7 +839,7 @@ mod tests {
 
         let times: Vec<f64> = (0..60).map(|i| f64::from(i) / 30.0).collect();
         let asset_id = "11111111-2222-3333-4444-555555555555";
-        let bytes = inject_into_mov_bytes(&mov, asset_id, (1080, 1920), 2.0, &times, 0.0).unwrap();
+        let bytes = inject_into_mov_bytes(&mov, asset_id, (1080, 1920), 2.0, &times, 0.0, &StoredInfo::default()).unwrap();
 
         assert!(!bytes.windows(b"DUPLICATE".len()).any(|w| w == b"DUPLICATE"));
         assert_eq!(
@@ -890,6 +889,7 @@ mod tests {
                 3.0,
                 &times,
                 times[frame_idx],
+                &StoredInfo::default(),
             )
             .unwrap();
             assert!(!bytes.windows(b"Lavf".len()).any(|w| w == b"Lavf"), "Lavf udta should be stripped");

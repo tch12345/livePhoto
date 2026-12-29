@@ -136,6 +136,12 @@
   flex-shrink: 0;
 }
 
+.turn-btn {
+  display: inline-flex;
+  align-items: center;
+  padding-inline: 8px;
+}
+
 .dock-bg-row {
   margin: 0;
   flex-shrink: 0;
@@ -402,4 +408,20 @@
 
 #btn-collage-clear {
   margin-top: 6px;
+}
+
+/* Forward, reverse, there and back */
+.playback-row .segmented-control {
+  flex: 1;
+  min-width: 0;
+}
+
+.playback-row .seg-btn {
+  flex: 1;
+  padding-inline: 6px;
+  white-space: nowrap;
+}
+
+.playback-row.is-disabled {
+  opacity: 0.45;
 }

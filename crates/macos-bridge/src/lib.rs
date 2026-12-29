@@ -3,8 +3,10 @@
 use std::ffi::{c_char, CStr, CString};
 
 use livephoto_core::{
+    high_res_cover_size,
     analyze_motion, ClipEdit, ConversionResult, DeviceVideoItem, EditedClip, FrameChange, ImportOutcome,
-    MotionAnalysis, PermissionStatus, PulledVideo, VideoMetadata,
+    MotionAnalysis, PermissionStatus, PulledVideo, ScannedFrame, SourceInfo, VideoMetadata, WriteOptions,
+    GIF_FPS, GIF_SIDE, SCAN_FPS, SCAN_SECONDS, SCAN_SIZE,
 };
 use serde::Deserialize;
 use thiserror::Error;
@@ -49,6 +51,26 @@ extern "C" {
         duration_sec: f64,
         keyframe_sec: f64,
         lossless_passthrough: bool,
+        mute: bool,
+        info_json: *const c_char,
+    ) -> *mut c_char;
+    fn lp_source_info(path: *const c_char) -> *mut c_char;
+    fn lp_export_gif(video: *const c_char, output: *const c_char, fps: f64, longest_side: f64) -> *mut c_char;
+    fn lp_export_frames(video: *const c_char, folder: *const c_char) -> *mut c_char;
+    fn lp_write_cover_from_picture(
+        picture: *const c_char,
+        width: u32,
+        height: u32,
+        asset_id: *const c_char,
+        info: *const c_char,
+        output: *const c_char,
+    ) -> *mut c_char;
+    fn lp_scan_frames(path: *const c_char, seconds: f64, fps: f64, width: isize, height: isize) -> *mut c_char;
+    fn lp_copied_exactly(
+        source: *const c_char,
+        output: *const c_char,
+        start_sec: f64,
+        duration_sec: f64,
     ) -> *mut c_char;
     fn lp_image_thumbnail_data_url(path: *const c_char, max_size: u32) -> *mut c_char;
     fn lp_render_wallpaper_edit(
@@ -63,6 +85,9 @@ extern "C" {
         blurred_background: bool,
         settle: f64,
         motion_curve: *const c_char,
+        playback: *const c_char,
+        quarter_turns: u32,
+        mirrored: bool,
         canvas_width: u32,
         canvas_height: u32,
         collage_paths_json: *const c_char,
@@ -79,10 +104,13 @@ extern "C" {
         offset_x: f64,
         offset_y: f64,
         blurred_background: bool,
+        quarter_turns: u32,
+        mirrored: bool,
         canvas_width: u32,
         canvas_height: u32,
         output_image_path: *const c_char,
         pvt_path: *const c_char,
+        info_json: *const c_char,
     ) -> *mut c_char;
     fn lp_frame_times(path: *const c_char) -> *mut c_char;
     fn lp_motion_differences(path: *const c_char, start_sec: f64, duration_sec: f64) -> *mut c_char;
@@ -164,6 +192,31 @@ pub fn probe_video(path: &str) -> Result<VideoMetadata, BridgeError> {
     unsafe { consume_c_json(|| lp_probe_video(c_path.as_ptr())) }
 }
 
+/// The date, place and camera the video names. Missing ones stay empty.
+pub fn read_source_info(path: &str) -> Result<SourceInfo, BridgeError> {
+    let c_path = CString::new(path).map_err(|_| BridgeError::InvalidString)?;
+    // SAFETY: c_path is valid for the duration of the FFI call.
+    unsafe { consume_c_json(|| lp_source_info(c_path.as_ptr())) }
+}
+
+fn info_json(info: &SourceInfo) -> Result<CString, BridgeError> {
+    CString::new(serde_json::to_string(&info.stored())?).map_err(|_| BridgeError::InvalidString)
+}
+
+/// Whether the pictures stored in `output` are byte for byte those of the clip in `source`.
+pub fn copied_exactly(source: &str, output: &str, start_sec: f64, duration_sec: f64) -> Result<bool, BridgeError> {
+    #[derive(Deserialize)]
+    struct CopyCheck {
+        identical: bool,
+    }
+    let c_source = CString::new(source).map_err(|_| BridgeError::InvalidString)?;
+    let c_output = CString::new(output).map_err(|_| BridgeError::InvalidString)?;
+    // SAFETY: both C strings remain alive during the synchronous Swift call.
+    let check: CopyCheck =
+        unsafe { consume_c_json(|| lp_copied_exactly(c_source.as_ptr(), c_output.as_ptr(), start_sec, duration_sec))? };
+    Ok(check.identical)
+}
+
 pub fn extract_frame_preview(
     path: &str,
     time_sec: f64,
@@ -222,6 +275,65 @@ fn measure_motion(
     Ok((analysis, repeated.into_iter().filter_map(|frame| motion.times.get(frame).copied()).collect()))
 }
 
+/// Looks quickly through the beginning of a video, for `livephoto_core::best_moment`.
+pub fn scan_frames(video_path: &str) -> Result<Vec<ScannedFrame>, BridgeError> {
+    let c_path = CString::new(video_path).map_err(|_| BridgeError::InvalidString)?;
+    let (width, height) = SCAN_SIZE;
+    // SAFETY: c_path is valid for the duration of the FFI call.
+    unsafe {
+        consume_c_json(|| lp_scan_frames(c_path.as_ptr(), SCAN_SECONDS, SCAN_FPS, width as isize, height as isize))
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct WrittenFiles {
+    count: u32,
+}
+
+/// Picture formats that can become a cover, and the format a cover is written in.
+pub const PICTURE_TYPES: &[&str] = &["heic", "heif", "jpg", "jpeg", "png", "tif", "tiff"];
+pub const COVER_TYPE: &str = "heic";
+
+/// Writes a repeating GIF and returns how many pictures it has.
+pub fn export_gif(video_path: &str, output_path: &str) -> Result<u32, BridgeError> {
+    let c_video = CString::new(video_path).map_err(|_| BridgeError::InvalidString)?;
+    let c_out = CString::new(output_path).map_err(|_| BridgeError::InvalidString)?;
+    // SAFETY: both C strings remain alive during the synchronous Swift call.
+    let written: WrittenFiles =
+        unsafe { consume_c_json(|| lp_export_gif(c_video.as_ptr(), c_out.as_ptr(), GIF_FPS, f64::from(GIF_SIDE)))? };
+    Ok(written.count)
+}
+
+/// Writes every frame as a JPEG into `folder` and returns how many there are.
+pub fn export_frames(video_path: &str, folder: &str) -> Result<u32, BridgeError> {
+    let c_video = CString::new(video_path).map_err(|_| BridgeError::InvalidString)?;
+    let c_folder = CString::new(folder).map_err(|_| BridgeError::InvalidString)?;
+    // SAFETY: both C strings remain alive during the synchronous Swift call.
+    let written: WrittenFiles = unsafe { consume_c_json(|| lp_export_frames(c_video.as_ptr(), c_folder.as_ptr()))? };
+    Ok(written.count)
+}
+
+/// Makes a cover for the movie with `asset_id` from any picture, cut to the shape of the movie.
+pub fn write_cover_from_picture(
+    picture_path: &str,
+    (width, height): (u32, u32),
+    asset_id: &str,
+    info: &SourceInfo,
+    output_path: &str,
+) -> Result<(), BridgeError> {
+    let c_picture = CString::new(picture_path).map_err(|_| BridgeError::InvalidString)?;
+    let c_id = CString::new(asset_id).map_err(|_| BridgeError::InvalidString)?;
+    let c_info = CString::new(serde_json::to_string(&info.stored())?).map_err(|_| BridgeError::InvalidString)?;
+    let c_out = CString::new(output_path).map_err(|_| BridgeError::InvalidString)?;
+    // SAFETY: all C strings remain alive during the synchronous Swift call.
+    let _: WrittenFiles = unsafe {
+        consume_c_json(|| lp_write_cover_from_picture(
+            c_picture.as_ptr(), width, height, c_id.as_ptr(), c_info.as_ptr(), c_out.as_ptr(),
+        ))?
+    };
+    Ok(())
+}
+
 /// Copies a movie into a plain MP4 for Android, without encoding the picture again.
 pub fn write_mp4(input_path: &str, output_path: &str) -> Result<(), BridgeError> {
     let c_in = CString::new(input_path).map_err(|_| BridgeError::InvalidString)?;
@@ -244,11 +356,13 @@ pub fn convert_video_to_live_photo(
     start_sec: f64,
     duration_sec: f64,
     keyframe_sec: f64,
-    lossless_passthrough: bool,
+    options: impl Into<WriteOptions>,
 ) -> Result<ConversionResult, BridgeError> {
+    let options = options.into();
+    let c_info = info_json(&options.info)?;
     let c_video = CString::new(video_path).map_err(|_| BridgeError::InvalidString)?;
     let c_out = CString::new(output_dir).map_err(|_| BridgeError::InvalidString)?;
-    // SAFETY: both C strings remain alive during the synchronous Swift call.
+    // SAFETY: all C strings remain alive during the synchronous Swift call.
     unsafe {
         consume_c_json(|| lp_convert_video_to_live_photo(
             c_video.as_ptr(),
@@ -256,7 +370,9 @@ pub fn convert_video_to_live_photo(
             start_sec,
             duration_sec,
             keyframe_sec,
-            lossless_passthrough,
+            options.passthrough,
+            options.mute,
+            c_info.as_ptr(),
         ))
     }
 }
@@ -282,6 +398,8 @@ pub fn render_wallpaper_edit(
         .map_err(|_| BridgeError::InvalidString)?;
     let c_curve = CString::new(serde_json::to_string(&edit.motion_curve)?.trim_matches('"'))
         .map_err(|_| BridgeError::InvalidString)?;
+    let c_playback = CString::new(serde_json::to_string(&edit.playback)?.trim_matches('"'))
+        .map_err(|_| BridgeError::InvalidString)?;
     let c_panels = CString::new(serde_json::to_string(&edit.collage_panels)?)
         .map_err(|_| BridgeError::InvalidString)?;
     let c_repeated = CString::new(serde_json::to_string(repeated_frames)?).map_err(|_| BridgeError::InvalidString)?;
@@ -299,6 +417,9 @@ pub fn render_wallpaper_edit(
             edit.blurred_background,
             edit.settle,
             c_curve.as_ptr(),
+            c_playback.as_ptr(),
+            u32::from(edit.quarter_turns),
+            edit.mirrored,
             width,
             height,
             c_collage.as_ptr(),
@@ -316,18 +437,16 @@ pub fn write_high_res_cover(
     edit: Option<&ClipEdit>,
     output_image_path: &str,
     pvt_path: &str,
+    info: &SourceInfo,
 ) -> Result<(), BridgeError> {
+    let c_info = info_json(info)?;
     let source = probe_video(source_video_path)?;
     let c_video = CString::new(source_video_path).map_err(|_| BridgeError::InvalidString)?;
     let c_asset = CString::new(asset_id).map_err(|_| BridgeError::InvalidString)?;
     let c_image = CString::new(output_image_path).map_err(|_| BridgeError::InvalidString)?;
     let c_pvt = CString::new(pvt_path).map_err(|_| BridgeError::InvalidString)?;
     let (has_edit, sanitized, (cw, ch)) = match edit {
-        Some(e) => (
-            true,
-            e.sanitized(),
-            livephoto_core::high_res_cover_canvas(source.width, source.height),
-        ),
+        Some(e) => (true, e.sanitized(), high_res_cover_size(e, source.width, source.height)),
         None => (false, ClipEdit::UNCHANGED, (source.width, source.height)),
     };
     // SAFETY: all C strings remain alive during the synchronous Swift call.
@@ -341,10 +460,13 @@ pub fn write_high_res_cover(
             sanitized.offset_x,
             sanitized.offset_y,
             sanitized.blurred_background,
+            u32::from(sanitized.quarter_turns),
+            sanitized.mirrored,
             cw,
             ch,
             c_image.as_ptr(),
             c_pvt.as_ptr(),
+            c_info.as_ptr(),
         ))?
     };
     Ok(())

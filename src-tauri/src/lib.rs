@@ -1,5 +1,6 @@
 mod commands;
 mod error;
+mod live_tools;
 mod platform;
 mod state;
 mod transfer;
@@ -14,11 +15,19 @@ pub fn run() {
         .manage(app_state)
         .invoke_handler(tauri::generate_handler![
             commands::pick_video_file,
+            commands::pick_video_files,
+            commands::pick_video_folder,
+            commands::list_videos,
             commands::pick_live_photo_file,
             commands::pick_android_motion_photo,
+            live_tools::export_from_live_photo,
+            live_tools::pick_cover_picture,
+            live_tools::replace_live_photo_cover,
             commands::probe_video,
             commands::evaluate_wallpaper,
             commands::analyze_clip_motion,
+            commands::find_best_moment,
+            commands::preview_playback,
             commands::audit_live_photo,
             commands::extract_frame_preview,
             commands::convert_video,
@@ -54,6 +63,7 @@ pub fn run() {
             commands::get_settings,
             commands::pick_export_dir,
             commands::reset_export_dir,
+            commands::set_folder_name,
             commands::get_cache_summary,
             commands::clear_cache,
         ])

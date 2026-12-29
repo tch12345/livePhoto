@@ -295,7 +295,7 @@ test('help tips have text, and everything outside them stays short', () => {
 test('no text is left over that nothing shows', () => {
   const { catalogs } = load();
   // Put together from a code at run time.
-  const dynamic = /^(problem|outcome|check|readiness|view|flag|verdict|iosGate|audit\.status)\./;
+  const dynamic = /^(problem|outcome|check|readiness|view|flag|verdict|iosGate|audit\.status|tools\.done)\./;
   for (const key of Object.keys(catalogs.en)) {
     assert.ok(dynamic.test(key) || uiText.includes(`'${key}'`) || uiText.includes(`"${key}"`), `${key} is not used`);
   }

@@ -8,7 +8,8 @@ use std::sync::Mutex;
 
 use livephoto_core::{
     ClipEdit, CollageLayout, ConversionResult, DeviceVideoItem, EditedClip, ImportOutcome,
-    analyze_motion, FrameChange, MotionAnalysis, MotionCurve, PanelFraming, PermissionStatus, PulledVideo, VideoMetadata,
+    analyze_motion, FrameChange, MotionAnalysis, MotionCurve, PanelFraming, Playback, PermissionStatus, PulledVideo,
+    ScannedFrame, SourceInfo, VideoMetadata, WriteOptions, GIF_FPS, GIF_SIDE, SCAN_FPS, SCAN_SECONDS, SCAN_SIZE,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -122,6 +123,51 @@ pub fn probe_video(path: &str) -> Result<VideoMetadata, BridgeError> {
         .map_err(|e| BridgeError::native("read_failed", e))?;
 
     parse_ffprobe_report(&report, path, &file_name, file_size_bytes)
+}
+
+/// The date, place and camera the video names. Missing ones stay empty.
+pub fn read_source_info(path: &str) -> Result<SourceInfo, BridgeError> {
+    let stdout = run_command_checked(
+        "ffprobe",
+        &["-v", "quiet", "-print_format", "json", "-show_format", path],
+        "read_failed",
+    )?;
+    let report: Value = serde_json::from_slice(&stdout).map_err(|e| BridgeError::native("read_failed", e))?;
+    Ok(source_info_of(&report))
+}
+
+fn source_info_of(report: &Value) -> SourceInfo {
+    let tag = |names: &[&str]| {
+        names.iter().find_map(|name| Some(report["format"]["tags"].get(name)?.as_str()?.to_string()))
+    };
+    SourceInfo {
+        created: tag(&["com.apple.quicktime.creationdate", "creation_time"]),
+        location: tag(&["com.apple.quicktime.location.ISO6709", "location"]),
+        make: tag(&["com.apple.quicktime.make", "com.android.manufacturer", "make"]),
+        model: tag(&["com.apple.quicktime.model", "com.android.model", "model"]),
+    }
+}
+
+/// Whether the pictures stored in `output` are byte for byte those of the clip in `source`.
+pub fn copied_exactly(source: &str, output: &str, start_sec: f64, duration_sec: f64) -> Result<bool, BridgeError> {
+    let hashes = |path: &str, range: &[&str]| {
+        let mut args = vec!["-v", "error"];
+        args.extend(range);
+        args.extend(["-i", path, "-map", "0:v:0", "-c", "copy", "-f", "framehash", "-hash", "sha256", "-"]);
+        run_command_checked("ffmpeg", &args, "read_failed").map(|out| picture_hashes(&String::from_utf8_lossy(&out)))
+    };
+    let (start, length) = (format!("{:.3}", start_sec.max(0.0)), format!("{:.3}", duration_sec + 1.0));
+    let source = hashes(source, &["-ss", &start, "-t", &length])?;
+    let output = hashes(output, &[])?;
+    Ok(!output.is_empty() && source.windows(output.len()).any(|run| run == output))
+}
+
+/// The last column of FFmpeg's `framehash` list.
+fn picture_hashes(list: &str) -> Vec<String> {
+    list.lines()
+        .filter(|line| !line.starts_with('#'))
+        .filter_map(|line| Some(line.rsplit(',').next()?.trim().to_string()))
+        .collect()
 }
 
 fn parse_ffprobe_report(
@@ -393,6 +439,60 @@ fn measure_motion(
     Ok((analysis, repeated, times))
 }
 
+/// Looks quickly through the beginning of a video, for `livephoto_core::best_moment`.
+/// An even rate gives each frame its time, so nothing else has to be read.
+pub fn scan_frames(video_path: &str) -> Result<Vec<ScannedFrame>, BridgeError> {
+    let (width, height) = SCAN_SIZE;
+    let filter = format!("fps={SCAN_FPS},scale={width}:{height}:flags=area,format=gray");
+    let seconds = SCAN_SECONDS.to_string();
+    let raw = run_command_checked(
+        "ffmpeg",
+        &["-v", "error", "-t", &seconds, "-i", video_path, "-an", "-vf", &filter, "-f", "rawvideo", "-"],
+        "read_failed",
+    )?;
+    let frames = scanned_frames(&raw, width, height);
+    if frames.is_empty() {
+        return Err(BridgeError::native("read_failed", "No frame could be read"));
+    }
+    Ok(frames)
+}
+
+/// The same measures as `lp_scan_frames` in ClipAnalysis.swift.
+fn scanned_frames(raw: &[u8], width: usize, height: usize) -> Vec<ScannedFrame> {
+    let mut previous: Option<Vec<f64>> = None;
+    raw.chunks_exact(width * height)
+        .enumerate()
+        .map(|(index, pixels)| {
+            let at = |x: usize, y: usize| i32::from(pixels[y * width + x]);
+            let mut detail = 0i64;
+            for y in 1..height - 1 {
+                for x in 1..width - 1 {
+                    let around = at(x - 1, y) + at(x + 1, y) + at(x, y - 1) + at(x, y + 1);
+                    detail += i64::from((4 * at(x, y) - around).abs());
+                }
+            }
+            let (columns, rows) = (width / 3, height / 3);
+            let mut blocks = vec![0.0; columns * rows];
+            for y in 0..rows * 3 {
+                for x in 0..columns * 3 {
+                    blocks[y / 3 * columns + x / 3] += f64::from(at(x, y)) / 9.0;
+                }
+            }
+            let moved: Vec<f64> = previous
+                .as_ref()
+                .map(|before| before.iter().zip(&blocks).map(|(a, b): (&f64, &f64)| (a - b).abs()).collect())
+                .unwrap_or_else(|| vec![0.0]);
+            previous = Some(blocks);
+            ScannedFrame {
+                time: index as f64 / SCAN_FPS,
+                mean: moved.iter().sum::<f64>() / moved.len() as f64,
+                peak: moved.iter().copied().fold(0.0, f64::max),
+                sharp: detail as f64 / ((width - 2) * (height - 2)) as f64,
+            }
+        })
+        .collect()
+}
+
 /// Compares each 80x45 grayscale frame with the one before it.
 fn frame_changes(raw_gray: &[u8], frame_bytes: usize) -> Vec<FrameChange> {
     let frames: Vec<&[u8]> = raw_gray.chunks_exact(frame_bytes.max(1)).collect();
@@ -422,14 +522,32 @@ pub fn image_thumbnail(path: &str, max_size: u32) -> Result<String, BridgeError>
     Ok(format!("data:image/jpeg;base64,{}", base64_encode(&bytes)))
 }
 
+/// Writes the clip as a movie, copying the pictures when `copy` is set and encoding them once otherwise.
+fn write_clip(video: &str, start: &str, length: &str, copy: bool, mute: bool, output: &str) -> Result<(), BridgeError> {
+    let mut args = vec!["-y", "-v", "error", "-ss", start, "-i", video, "-t", length];
+    if copy {
+        args.extend(["-c", "copy"]);
+    } else {
+        args.extend(["-c:v", "libx265", "-crf", "16", "-g", "30", "-tag:v", "hvc1", "-c:a", "aac", "-b:a", "192k"]);
+    }
+    if mute {
+        args.push("-an");
+    }
+    // What the video says about itself is written by quicktime_meta.rs, and only what the user wants to keep.
+    args.extend(["-map_metadata", "-1", "-movflags", "+use_metadata_tags", output]);
+    run_command_checked("ffmpeg", &args, "write_failed").map(drop)
+}
+
 pub fn convert_video_to_live_photo(
     video_path: &str,
     output_dir: &str,
     start_sec: f64,
     duration_sec: f64,
     keyframe_sec: f64,
-    lossless_passthrough: bool,
+    options: impl Into<WriteOptions>,
 ) -> Result<ConversionResult, BridgeError> {
+    let options = options.into();
+    let info = options.info.stored();
     let meta = probe_video(video_path)?;
     let out_dir = Path::new(output_dir);
     fs::create_dir_all(out_dir).map_err(|e| BridgeError::native("storage_failed", e))?;
@@ -445,70 +563,11 @@ pub fn convert_video_to_live_photo(
     let pvt_path = out_dir.join(format!("{stem}.pvt"));
 
     // 1. Write paired QuickTime .mov (lossless passthrough when H.264/HEVC)
-    let use_passthrough = lossless_passthrough && meta.is_passthrough_compatible;
     let start_str = format!("{:.3}", start_sec.max(0.0));
     let dur_str = format!("{:.3}", duration_sec.clamp(0.5, meta.duration_sec.max(0.5)));
     let movie_str = movie_path.to_str().unwrap_or_default();
-
-    let mut mode = if use_passthrough {
-        run_command_checked(
-            "ffmpeg",
-            &[
-                "-y",
-                "-v",
-                "error",
-                "-ss",
-                &start_str,
-                "-i",
-                video_path,
-                "-t",
-                &dur_str,
-                "-c",
-                "copy",
-                "-map_metadata",
-                "0",
-                "-movflags",
-                "+use_metadata_tags",
-                movie_str,
-            ],
-            "write_failed",
-        )?;
-        "passthrough"
-    } else {
-        run_command_checked(
-            "ffmpeg",
-            &[
-                "-y",
-                "-v",
-                "error",
-                "-ss",
-                &start_str,
-                "-i",
-                video_path,
-                "-t",
-                &dur_str,
-                "-c:v",
-                "libx265",
-                "-crf",
-                "16",
-                "-g",
-                "30",
-                "-tag:v",
-                "hvc1",
-                "-c:a",
-                "aac",
-                "-b:a",
-                "192k",
-                "-map_metadata",
-                "-1",
-                "-movflags",
-                "+use_metadata_tags",
-                movie_str,
-            ],
-            "write_failed",
-        )?;
-        "hevc"
-    };
+    let mut copied = options.passthrough && meta.is_passthrough_compatible;
+    write_clip(video_path, &start_str, &dur_str, copied, options.mute, movie_str)?;
 
     // 2. Reopen the movie and measure what was really written.
     let mut times = frame_times(movie_str)?;
@@ -517,43 +576,9 @@ pub fn convert_video_to_live_photo(
     // zero keyframes inside the visible window). iOS Lock Screen Live Wallpapers reject movies
     // whose visible window lacks a clean starting keyframe, so re-encode cleanly when mid-GOP
     // passthrough is impossible.
-    if mode == "passthrough"
-        && start_sec > 0.05
-        && times.all_packets > times.shown.len() as u32 + 4
-    {
-        run_command_checked(
-            "ffmpeg",
-            &[
-                "-y",
-                "-v",
-                "error",
-                "-ss",
-                &start_str,
-                "-i",
-                video_path,
-                "-t",
-                &dur_str,
-                "-c:v",
-                "libx265",
-                "-crf",
-                "16",
-                "-g",
-                "30",
-                "-tag:v",
-                "hvc1",
-                "-c:a",
-                "aac",
-                "-b:a",
-                "192k",
-                "-map_metadata",
-                "-1",
-                "-movflags",
-                "+use_metadata_tags",
-                movie_str,
-            ],
-            "write_failed",
-        )?;
-        mode = "hevc";
+    if copied && start_sec > 0.05 && times.all_packets > times.shown.len() as u32 + 4 {
+        write_clip(video_path, &start_str, &dur_str, false, options.mute, movie_str)?;
+        copied = false;
         times = frame_times(movie_str)?;
     }
     let out_meta = probe_video(movie_str)?;
@@ -593,7 +618,7 @@ pub fn convert_video_to_live_photo(
         ],
         "frame_failed",
     )?;
-    exif_apple::inject_apple_content_identifier(&image_path, &asset_id)?;
+    exif_apple::inject_apple_content_identifier(&image_path, &asset_id, &info)?;
 
     // 4. Add the Lock Screen metadata tracks (see quicktime_meta.rs)
     quicktime_meta::inject_lock_screen_metadata(
@@ -603,6 +628,7 @@ pub fn convert_video_to_live_photo(
         duration,
         &times.shown,
         keyframe_offset,
+        &info,
     )?;
 
     // 5. Write .pvt bundle
@@ -613,7 +639,7 @@ pub fn convert_video_to_live_photo(
         image_path: image_path.to_string_lossy().into_owned(),
         video_path: movie_path.to_string_lossy().into_owned(),
         pvt_path: pvt_path.to_string_lossy().into_owned(),
-        mode: mode.to_string(),
+        mode: if copied { "passthrough" } else { "hevc" }.to_string(),
         duration_sec: duration,
         keyframe_offset_sec: keyframe_offset,
         width: out_meta.width,
@@ -621,6 +647,7 @@ pub fn convert_video_to_live_photo(
         fps: 1.0 / times.frame_length(),
         frame_count,
         dropped_frames,
+        copied_exactly: None,
     })
 }
 
@@ -649,6 +676,7 @@ fn edit_filter(
     } else {
         "drawbox=color=black:t=fill"
     };
+    let direction = playback_filter(edit.playback, source_fps, duration);
     let timing = if edit.changes_speed() {
         format!(",{},{}", settle_filter(duration, cover, edit.settle, edit.motion_curve), blended(60))
     } else if let Some(target_fps) = livephoto_core::lock_screen_fps(source_fps + if repair.is_some() { 0.5 } else { 0.0 }) {
@@ -664,9 +692,48 @@ fn edit_filter(
         "[0:v]{}format=yuv420p,split=2[bg][fg];\
          [bg]scale={cw}:{ch}:force_original_aspect_ratio=increase,crop={cw}:{ch},{background}[b];\
          [fg]scale={front_w}:{front_h}[f];\
-         [b][f]overlay={x}:{y},setsar=1{timing}[out]",
+         [b][f]overlay={x}:{y},setsar=1{direction}{timing}[out]",
         repair.map(|repair| format!("{},", repair.filter)).unwrap_or_default(),
     )
+}
+
+/// Turns the main video clockwise, then mirrors it, like `Turn` in WallpaperEdit.swift.
+fn turn_filter(edit: &ClipEdit) -> &'static str {
+    match (edit.quarter_turns % 4, edit.mirrored) {
+        (0, false) => "",
+        (0, true) => "hflip,",
+        (1, false) => "transpose=clock,",
+        (1, true) => "transpose=clock,hflip,",
+        (2, false) => "hflip,vflip,",
+        (2, true) => "vflip,",
+        (_, false) => "transpose=cclock,",
+        (_, true) => "transpose=cclock,hflip,",
+    }
+}
+
+/// Turns the clip round, or plays its first half forward and back: `Playback::plan` for evenly spaced frames.
+/// The input is not cut at `duration` yet, so it is cut here. `reverse` keeps the scaled frames in memory.
+fn playback_filter(playback: Playback, fps: f64, duration: f64) -> String {
+    let even = format!("fps={fps:.6}:start_time=0,trim=end_frame");
+    let restamp = format!("setpts=N/{fps:.6}/TB");
+    match playback {
+        Playback::Forward => String::new(),
+        Playback::Reverse => format!(",{even}={},reverse,{restamp}", even_times(fps, duration).len()),
+        Playback::Boomerang => {
+            let turn = ((duration / 2.0 + 0.001) * fps).floor() as usize;
+            format!(
+                ",{even}={},split=2[go][turn];[turn]reverse,trim=start_frame=1,{restamp}[back];\
+                 [go][back]concat=n=2:v=1,{restamp}",
+                turn + 1
+            )
+        }
+    }
+}
+
+/// When the evenly spaced frames of a clip are shown.
+fn even_times(fps: f64, duration: f64) -> Vec<f64> {
+    let count = (((duration - 0.001) * fps).ceil() as usize).max(1);
+    (0..count).map(|frame| frame as f64 / fps).collect()
 }
 
 /// Raises the frame rate by mixing neighbouring frames. A moment close to a real frame shows that frame.
@@ -864,7 +931,8 @@ pub fn render_wallpaper_edit(
         }
         let mut filter = collage_filter((width, height), panel_count, source.fps, length, cover, &sanitized, &repairs);
         for (index, video) in std::iter::once(video_path).chain(sanitized.collage_videos.iter().map(String::as_str)).enumerate() {
-            filter = filter.replace(&format!("[{index}:v]"), &format!("[{index}:v]{}", to_sdr(video)));
+            filter = filter
+                .replace(&format!("[{index}:v]"), &format!("[{index}:v]{}{}", to_sdr(video), if index == 0 { turn_filter(&sanitized) } else { "" }));
         }
         let mut args: Vec<String> = vec![
             "-y".into(),
@@ -914,7 +982,7 @@ pub fn render_wallpaper_edit(
         run_command_checked("ffmpeg", &arg_refs, "write_failed")?;
     } else {
         let filter = edit_filter(
-            (source.width, source.height),
+            sanitized.turned_size(source.width, source.height),
             (width, height),
             source_fps,
             length,
@@ -922,7 +990,7 @@ pub fn render_wallpaper_edit(
             &sanitized,
             repair.as_ref(),
         )
-        .replace("[0:v]", &format!("[0:v]{}", to_sdr(video_path)));
+        .replace("[0:v]", &format!("[0:v]{}{}", to_sdr(video_path), turn_filter(&sanitized)));
 
         run_command_checked(
             "ffmpeg",
@@ -940,8 +1008,9 @@ pub fn render_wallpaper_edit(
                 &filter,
                 "-map",
                 "[out]",
-                "-map",
-                "0:a?",
+                // Sound does not fit a picture that runs backwards.
+                if sanitized.playback == Playback::Forward { "-map" } else { "-an" },
+                if sanitized.playback == Playback::Forward { "0:a?" } else { "-sn" },
                 "-c:v",
                 "libx265",
                 "-crf",
@@ -964,11 +1033,14 @@ pub fn render_wallpaper_edit(
 
     let times = frame_times(output_path)?;
     ensure_complete(&times, length)?;
+    let plan = sanitized.playback.plan(&even_times(source_fps, length), length);
+    let shown = plan.iter().rev().find(|(_, time)| *time <= cover + 0.001).map_or(0, |(frame, _)| *frame);
     // Settling writes 60 frames a second, so the cover can land up to half a frame later.
     Ok(EditedClip {
         video_path: output_path.to_string(),
         duration_sec: times.duration(),
         keyframe_sec: times.shown[times.at(cover + times.frame_length() / 2.0)],
+        source_keyframe_sec: if sanitized.playback == Playback::Forward { cover } else { shown as f64 / source_fps },
     })
 }
 
@@ -982,16 +1054,17 @@ pub fn write_high_res_cover(
     edit: Option<&ClipEdit>,
     output_image_path: &str,
     pvt_path: &str,
+    info: &SourceInfo,
 ) -> Result<(), BridgeError> {
     let source = probe_video(source_video_path)?;
     let seek = format!("{:.4}", time_sec.max(0.0));
     let out_img = Path::new(output_image_path);
 
     if let Some(clip_edit) = edit {
-        let canvas = livephoto_core::high_res_cover_canvas(source.width, source.height);
-        let static_edit = ClipEdit { settle: 0.0, ..clip_edit.sanitized() };
-        let filter = edit_filter((source.width, source.height), canvas, 30.0, 1.0, 0.5, &static_edit, None)
-            .replace("[0:v]", &format!("[0:v]{}", to_sdr(source_video_path)));
+        let canvas = livephoto_core::high_res_cover_size(clip_edit, source.width, source.height);
+        let static_edit = ClipEdit { settle: 0.0, playback: Playback::Forward, ..clip_edit.sanitized() };
+        let filter = edit_filter(static_edit.turned_size(source.width, source.height), canvas, 30.0, 1.0, 0.5, &static_edit, None)
+            .replace("[0:v]", &format!("[0:v]{}{}", to_sdr(source_video_path), turn_filter(&static_edit)));
         run_command_checked(
             "ffmpeg",
             &[
@@ -1037,7 +1110,7 @@ pub fn write_high_res_cover(
         )?;
     }
 
-    exif_apple::inject_apple_content_identifier(out_img, asset_id)?;
+    exif_apple::inject_apple_content_identifier(out_img, asset_id, &info.stored())?;
     if let Some(name) = out_img.file_name() {
         let pvt_img = Path::new(pvt_path).join(name);
         if Path::new(pvt_path).is_dir() {
@@ -1045,6 +1118,60 @@ pub fn write_high_res_cover(
         }
     }
     Ok(())
+}
+
+/// Picture formats that can become a cover, and the format a cover is written in.
+pub const PICTURE_TYPES: &[&str] = &["jpg", "jpeg", "png"];
+pub const COVER_TYPE: &str = "jpg";
+
+/// Writes a repeating GIF and returns how many pictures it has.
+pub fn export_gif(video_path: &str, output_path: &str) -> Result<u32, BridgeError> {
+    let filter = format!(
+        "[0:v]{}fps={GIF_FPS},scale='min(iw,if(gt(iw,ih),{GIF_SIDE},-2))':'min(ih,if(gt(iw,ih),-2,{GIF_SIDE}))':flags=lanczos,\
+         split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=sierra2_4a[out]",
+        to_sdr(video_path)
+    );
+    run_command_checked(
+        "ffmpeg",
+        &["-y", "-v", "error", "-i", video_path, "-filter_complex", &filter, "-map", "[out]", "-loop", "0", output_path],
+        "write_failed",
+    )?;
+    Ok(frame_times(output_path)?.shown.len() as u32)
+}
+
+/// Writes every frame as a JPEG into `folder` and returns how many there are.
+pub fn export_frames(video_path: &str, folder: &str) -> Result<u32, BridgeError> {
+    let folder = Path::new(folder);
+    let pattern = folder.join("frame_%03d.jpg").to_string_lossy().into_owned();
+    let filter = format!("{}null", to_sdr(video_path));
+    run_command_checked(
+        "ffmpeg",
+        &["-y", "-v", "error", "-i", video_path, "-an", "-vf", &filter, "-fps_mode", "passthrough", "-q:v", "2", &pattern],
+        "write_failed",
+    )?;
+    let written = fs::read_dir(folder).map_err(|e| BridgeError::native("storage_failed", e))?.count() as u32;
+    let wanted = frame_times(video_path)?.shown.len() as u32;
+    if written < wanted {
+        return Err(BridgeError::native("read_failed", format!("{written} of {wanted} frames")));
+    }
+    Ok(written)
+}
+
+/// Makes a cover for the movie with `asset_id` from any picture, cut to the shape of the movie.
+pub fn write_cover_from_picture(
+    picture_path: &str,
+    (width, height): (u32, u32),
+    asset_id: &str,
+    info: &SourceInfo,
+    output_path: &str,
+) -> Result<(), BridgeError> {
+    let crop = format!("crop='min(iw,trunc(ih*{width}/{height}))':'min(ih,trunc(iw*{height}/{width}))'");
+    run_command_checked(
+        "ffmpeg",
+        &["-y", "-v", "error", "-i", picture_path, "-vf", &crop, "-frames:v", "1", "-q:v", "1", output_path],
+        "picture_unreadable",
+    )?;
+    exif_apple::inject_apple_content_identifier(Path::new(output_path), asset_id, &info.stored())
 }
 
 /// When each frame of a movie is shown, in order.
@@ -1333,6 +1460,27 @@ mod tests {
 
     fn edit(zoom: f64, blurred_background: bool, settle: f64) -> ClipEdit {
         ClipEdit { zoom, offset_x: 0.1, offset_y: -0.1, blurred_background, settle, ..ClipEdit::UNCHANGED }
+    }
+
+    /// The numbers in the filter must show the same frames as `Playback::plan`.
+    #[test]
+    fn playback_filter_follows_the_shared_plan() {
+        assert_eq!(playback_filter(Playback::Forward, 30.0, 2.5), "");
+        for (fps, duration) in [(30.0, 2.5), (29.97, 2.4), (60.0, 1.5), (24.0, 3.0)] {
+            let times = even_times(fps, duration);
+            let shown = |playback: Playback| -> Vec<usize> {
+                playback.plan(&times, duration).into_iter().filter(|(_, time)| *time < duration - 0.001).map(|(frame, _)| frame).collect()
+            };
+            let number = |filter: &str| -> usize {
+                filter.split("trim=end_frame=").nth(1).unwrap().split(',').next().unwrap().parse().unwrap()
+            };
+            let count = number(&playback_filter(Playback::Reverse, fps, duration));
+            assert_eq!((0..count).rev().collect::<Vec<_>>(), shown(Playback::Reverse), "{fps} {duration}");
+            let turn = number(&playback_filter(Playback::Boomerang, fps, duration));
+            let there_and_back: Vec<usize> = (0..turn).chain((0..turn - 1).rev()).collect();
+            let wanted = shown(Playback::Boomerang);
+            assert_eq!(there_and_back[..wanted.len()], wanted, "{fps} {duration}");
+        }
     }
 
     #[test]
@@ -1684,7 +1832,7 @@ mod tests {
         check("movie", &movie);
         let made = convert_video_to_live_photo(&movie, &path("out"), 0.0, clip.duration_sec, clip.keyframe_sec, true).unwrap();
         check("cover", &made.image_path);
-        write_high_res_cover(&source, 1.5, &made.asset_id, None, &made.image_path, &made.pvt_path).unwrap();
+        write_high_res_cover(&source, 1.5, &made.asset_id, None, &made.image_path, &made.pvt_path, &Default::default()).unwrap();
         check("large cover", &made.image_path);
         assert!(extract_frame_preview(&source, 1.0, 360).unwrap().data_url.len() > 1000);
 
@@ -1712,6 +1860,80 @@ mod tests {
         });
         fs::create_dir_all(&dir).unwrap();
         let out = |name: &str| dir.join(name).to_string_lossy().into_owned();
+
+        // The options of a conversion, read back from the finished file.
+        let info = SourceInfo { location: Some("-33.8568+151.2153/".into()), make: Some("Maker".into()), ..Default::default() };
+        let silent = convert_video_to_live_photo(
+            &video, &out("silent"), 0.0, 2.5, 1.9, WriteOptions { passthrough: true, mute: true, info },
+        ).unwrap();
+        assert!(!probe_video(&silent.video_path).unwrap().has_audio);
+        let read = read_source_info(&silent.video_path).unwrap();
+        assert!(read.location.unwrap().starts_with("-33.8568+151.2153") && read.make.as_deref() == Some("Maker"));
+        assert!(copied_exactly(&video, &silent.video_path, 0.0, 2.5).unwrap());
+        assert!(!copied_exactly(&video, &silent.video_path, 1.0, 1.0).unwrap());
+
+        // Which source frame is on screen, asked by comparing small gray pictures.
+        let look = |movie: &str, time: f64| {
+            let seek = format!("{time:.4}");
+            run_command_checked("ffmpeg", &["-v", "error", "-ss", &seek, "-i", movie, "-frames:v", "1", "-vf",
+                "scale=72:128,format=gray", "-f", "rawvideo", "-"], "read_failed").unwrap()
+        };
+        let source_frames: Vec<Vec<u8>> = (0..60).map(|frame| look(&video, 0.5 + f64::from(frame) / 30.0 - 0.01)).collect();
+        for playback in [Playback::Reverse, Playback::Boomerang] {
+            let movie = out(&format!("{playback:?}.mov"));
+            let turned = ClipEdit { playback, ..ClipEdit::UNCHANGED };
+            let clip = render_wallpaper_edit(&video, &movie, 0.5, 2.0, 2.0, &turned, (720, 1280), &[]).unwrap();
+            assert!((clip.duration_sec - 2.0).abs() < 0.05 && (clip.keyframe_sec - 1.5).abs() < 0.04, "{clip:?}");
+            assert!(!probe_video(&movie).unwrap().has_audio);
+            for frame in [1usize, 10, 29, 31, 45, 58] {
+                let shown = look(&movie, frame as f64 / 30.0 - 0.01);
+                let apart = |other: &Vec<u8>| shown.iter().zip(other).map(|(a, b)| u64::from(a.abs_diff(*b))).sum::<u64>();
+                let nearest = (0..60).min_by_key(|&index| apart(&source_frames[index])).unwrap();
+                let wanted = if playback == Playback::Reverse { 59 - frame } else { frame.min(60 - frame) };
+                assert!(nearest.abs_diff(wanted) <= 1, "{playback:?} {frame}: shows {nearest}, not {wanted}");
+            }
+        }
+
+        // A turned picture looks like the right one of all eight ways to turn it.
+        let turned_by_hand = |pixels: &[u8], turns: u8, mirrored: bool| {
+            let (width, height) = if turns % 2 == 1 { (128usize, 72usize) } else { (72, 128) };
+            let from = |x: usize, y: usize| match turns {
+                0 => y * 72 + x,
+                1 => (127 - x) * 72 + y,
+                2 => (127 - y) * 72 + (71 - x),
+                _ => x * 72 + (71 - y),
+            };
+            let at = |x: usize, y: usize| pixels[from(if mirrored { width - 1 - x } else { x }, y)];
+            (0..height).flat_map(|y| (0..width).map(move |x| (x, y))).map(|(x, y)| at(x, y)).collect::<Vec<u8>>()
+        };
+        let upright = look(&video, 1.0);
+        for (turns, mirrored) in [(1, false), (2, false), (3, false), (0, true), (1, true)] {
+            let movie = out(&format!("turned{turns}{mirrored}.mov"));
+            let edit = ClipEdit { quarter_turns: turns, mirrored, ..ClipEdit::UNCHANGED };
+            let size = edit.turned_size(720, 1280);
+            render_wallpaper_edit(&video, &movie, 1.0, 1.0, 1.5, &edit, size, &[]).unwrap();
+            let shape = if turns % 2 == 1 { "scale=128:72,format=gray" } else { "scale=72:128,format=gray" };
+            let shown = run_command_checked("ffmpeg", &["-v", "error", "-i", &movie, "-frames:v", "1", "-vf", shape,
+                "-f", "rawvideo", "-"], "read_failed").unwrap();
+            let apart = |way: &(u8, bool)| {
+                let other = turned_by_hand(&upright, way.0, way.1);
+                shown.iter().zip(&other).map(|(a, b)| u64::from(a.abs_diff(*b))).sum::<u64>()
+            };
+            let ways: Vec<(u8, bool)> = (0..4).flat_map(|turn| [(turn, false), (turn, true)]).filter(|way| way.0 % 2 == turns % 2).collect();
+            assert_eq!(*ways.iter().min_by_key(|way| apart(way)).unwrap(), (turns, mirrored), "turned the wrong way");
+        }
+
+        let pictures = out("frames");
+        fs::create_dir_all(&pictures).unwrap();
+        assert!((74..=78).contains(&export_frames(&silent.video_path, &pictures).unwrap()));
+        assert!((36..=39).contains(&export_gif(&silent.video_path, &out("small.gif")).unwrap()));
+        let cover = out("cover.jpg");
+        let picture = Path::new(&pictures).join("frame_010.jpg").to_string_lossy().into_owned();
+        write_cover_from_picture(&picture, (1000, 1000), &silent.asset_id, &SourceInfo::default(), &cover).unwrap();
+        let still = livephoto_core::live_audit::inspect_still_asset_id(&fs::read(&cover).unwrap());
+        assert_eq!(still.asset_id.as_deref(), Some(silent.asset_id.as_str()));
+        assert_eq!(probe_video(&cover).map(|cover| (cover.width, cover.height)).unwrap(), (1080, 1080));
+        assert!(!scan_frames(&video).unwrap().is_empty());
 
         for passthrough in [true, false] {
             let result =

@@ -1,6 +1,24 @@
 {
-  "about": "Exact results of the Fit, Collage and Motion adjustments. Every app is tested against this file. Rectangles are x, y, width, height in pixels, y counted downwards. Samples are [time in the clip, moment of the source].",
+  "about": "Exact results of the Fit, Collage and Motion adjustments. Every app is tested against this file. Rectangles are x, y, width, height in pixels, y counted downwards. Samples are [time in the clip, moment of the source]. A playback plan lists [number of the frame, when it is shown]; frames at or after the length are not written.",
   "canvas": [884, 1920],
+  "turn": [
+    { "quarter_turns": 0, "mirrored": false, "size": [1920, 1080], "top_left": [0.25, 0.25], "top_right": [0.75, 0.25] },
+    { "quarter_turns": 0, "mirrored": true, "size": [1920, 1080], "top_left": [0.75, 0.25], "top_right": [0.25, 0.25] },
+    { "quarter_turns": 1, "mirrored": false, "size": [1080, 1920], "top_left": [0.75, 0.25], "top_right": [0.75, 0.75] },
+    { "quarter_turns": 1, "mirrored": true, "size": [1080, 1920], "top_left": [0.25, 0.25], "top_right": [0.25, 0.75] },
+    { "quarter_turns": 2, "mirrored": false, "size": [1920, 1080], "top_left": [0.75, 0.75], "top_right": [0.25, 0.75] },
+    { "quarter_turns": 2, "mirrored": true, "size": [1920, 1080], "top_left": [0.25, 0.75], "top_right": [0.75, 0.75] },
+    { "quarter_turns": 3, "mirrored": false, "size": [1080, 1920], "top_left": [0.25, 0.75], "top_right": [0.25, 0.25] },
+    { "quarter_turns": 3, "mirrored": true, "size": [1080, 1920], "top_left": [0.75, 0.75], "top_right": [0.75, 0.25] }
+  ],
+  "playback": [
+    { "playback": "forward", "length": 0.5, "times": [0, 0.1, 0.2, 0.3, 0.4], "plan": [[0, 0], [1, 0.1], [2, 0.2], [3, 0.3], [4, 0.4]] },
+    { "playback": "reverse", "length": 0.5, "times": [0, 0.1, 0.2, 0.3, 0.4], "plan": [[4, 0], [3, 0.1], [2, 0.2], [1, 0.3], [0, 0.4]] },
+    { "playback": "reverse", "length": 1, "times": [0, 0.2, 0.7], "plan": [[2, 0], [1, 0.3], [0, 0.8]] },
+    { "playback": "boomerang", "length": 0.5, "times": [0, 0.1, 0.2, 0.3, 0.4], "plan": [[0, 0], [1, 0.1], [2, 0.2], [1, 0.3], [0, 0.4]] },
+    { "playback": "boomerang", "length": 0.6, "times": [0, 0.1, 0.2, 0.3, 0.4, 0.5], "plan": [[0, 0], [1, 0.1], [2, 0.2], [3, 0.3], [2, 0.4], [1, 0.5], [0, 0.6]] },
+    { "playback": "boomerang", "length": 0.1, "times": [0], "plan": [[0, 0]] }
+  ],
   "curves": [
     {
       "curve": "ease_out",

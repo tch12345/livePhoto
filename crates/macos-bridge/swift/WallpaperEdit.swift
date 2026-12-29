@@ -25,6 +25,8 @@ struct WallpaperEdit {
     /// Strength of the motion curve. 0 keeps the original speed.
     let settle: Double
     var motionCurve = MotionCurve.easeOut
+    var playback = Playback.forward
+    var turn = Turn()
     let canvas: CGSize
     /// One or two more videos, shown with the main one. The framing above does not apply to a collage.
     var collage: [URL] = []
@@ -40,6 +42,38 @@ private struct EditPayload: Codable {
     let video_path: String
     let duration_sec: Double
     let keyframe_sec: Double
+    let source_keyframe_sec: Double
+}
+
+/// Turns a picture clockwise by quarter turns, then mirrors it left to right. `ClipEdit` in crates/livephoto-core.
+struct Turn {
+    var quarters = 0
+    var mirrored = false
+
+    func apply(_ picture: CIImage) -> CIImage {
+        let turned = picture.oriented([.up, .right, .down, .left][quarters % 4])
+        return mirrored ? turned.oriented(.upMirrored) : turned
+    }
+}
+
+/// In which direction the clip plays. `Playback` in crates/livephoto-core, tested there.
+enum Playback: String {
+    case forward, reverse, boomerang
+
+    /// Which frame of `times` is shown when.
+    func plan(_ times: [Double], length: Double) -> [(index: Int, time: Double)] {
+        switch self {
+        case .forward: return times.enumerated().map { ($0.offset, $0.element) }
+        case .reverse:
+            return times.indices.reversed().map { index in
+                (index, max(0, length - (index + 1 < times.count ? times[index + 1] : length)))
+            }
+        case .boomerang:
+            guard let turn = times.lastIndex(where: { $0 <= length / 2 + 0.001 }) else { return [] }
+            return (0...turn).map { ($0, times[$0]) }
+                + (0..<turn).reversed().map { ($0, 2 * times[turn] - times[$0]) }
+        }
+    }
 }
 
 /// How the speed changes on the way into the cover frame. `MotionCurve` in crates/livephoto-core.
@@ -196,6 +230,56 @@ private struct FrameSchedule {
     }
 }
 
+/// Decodes the frames of a clip that does not play forward. A video can only be read forwards, so it reads a few
+/// frames at a time and keeps no more than those in memory.
+private final class PlannedFrames {
+    private static let atOnce = 8
+    private let asset: AVURLAsset
+    private let track: AVAssetTrack
+    private let settings: [String: Any]
+    private let start: CMTime
+    /// The moment in the source clip and the moment at which it is shown, in the order of showing.
+    private let plan: [(source: Double, shown: Double)]
+    private var next = 0
+    private var ready: [(time: Double, buffer: CVPixelBuffer)] = []
+
+    init(asset: AVURLAsset, track: AVAssetTrack, settings: [String: Any], start: CMTime, plan: [(source: Double, shown: Double)]) {
+        (self.asset, self.track, self.settings, self.start, self.plan) = (asset, track, settings, start, plan)
+    }
+
+    /// nil after the last frame.
+    func read() throws -> (shown: Double, buffer: CVPixelBuffer)? {
+        guard next < plan.count else { return nil }
+        let wanted = plan[next]
+        if !ready.contains(where: { abs($0.time - wanted.source) < 0.001 }) {
+            try load(plan[next..<min(next + Self.atOnce, plan.count)].map(\.source))
+        }
+        guard let found = ready.first(where: { abs($0.time - wanted.source) < 0.001 }) else {
+            throw BridgeFailure(code: "read_failed", detail: "The source could not be read completely")
+        }
+        next += 1
+        return (wanted.shown, found.buffer)
+    }
+
+    private func load(_ moments: [Double]) throws {
+        ready = []
+        let reader = try AVAssetReader(asset: asset)
+        let time = { (seconds: Double) in CMTimeAdd(self.start, CMTime(seconds: seconds, preferredTimescale: 60000)) }
+        reader.timeRange = CMTimeRange(start: CMTimeMaximum(.zero, time(moments.min()! - 0.002)), end: time(moments.max()! + 0.002))
+        let output = AVAssetReaderTrackOutput(track: track, outputSettings: settings)
+        guard reader.canAdd(output) else { throw BridgeFailure(code: "read_failed", detail: "Could not read the video track") }
+        reader.add(output)
+        reader.startReading()
+        while let sample = output.copyNextSampleBuffer() {
+            guard let buffer = CMSampleBufferGetImageBuffer(sample) else { continue }
+            ready.append((max(0, CMTimeSubtract(CMSampleBufferGetPresentationTimeStamp(sample), start).seconds), buffer))
+        }
+        guard reader.status == .completed else {
+            throw BridgeFailure(code: "read_failed", detail: reader.error?.localizedDescription ?? "The source could not be read completely")
+        }
+    }
+}
+
 /// Decodes one video in order and hands out the picture on screen at a moment. Moments must not go back.
 private final class FrameSource {
     private let reader: AVAssetReader
@@ -203,15 +287,23 @@ private final class FrameSource {
     private let start: CMTime
     private let isHDR: Bool
     private let orientation: CGImagePropertyOrientation
+    private let turn: Turn
     private var current: SourceFrame?
     private var upcoming: SourceFrame?
     private(set) var lastRead: Double = 0
     private let schedule: FrameSchedule?
+    private var planned: PlannedFrames?
+    private var planFailure: Error?
 
     /// With a `schedule`, repeated frames are skipped and the others get their new times.
-    init(asset: AVURLAsset, loaded: LoadedAssetMetadata, range: CMTimeRange, schedule: FrameSchedule? = nil) throws {
+    /// With a `plan`, the frames are shown in its order instead.
+    init(
+        asset: AVURLAsset, loaded: LoadedAssetMetadata, range: CMTimeRange,
+        schedule: FrameSchedule? = nil, plan: [(source: Double, shown: Double)]? = nil, turn: Turn = Turn()
+    ) throws {
         start = range.start
         self.schedule = schedule
+        self.turn = turn
         isHDR = loaded.videoFormatDescriptions.first.map {
             let transfer = CMFormatDescriptionGetExtension($0, extensionKey: kCMFormatDescriptionExtension_TransferFunction) as? String
             return transfer == (kCVImageBufferTransferFunction_ITU_R_2100_HLG as String)
@@ -226,16 +318,18 @@ private final class FrameSource {
         reader = try AVAssetReader(asset: asset)
         reader.timeRange = range
         let pixelFormat = isHDR ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange : kCVPixelFormatType_32BGRA
-        output = AVAssetReaderTrackOutput(
-            track: loaded.videoTrack,
-            outputSettings: [kCVPixelBufferPixelFormatTypeKey as String: Int(pixelFormat)]
-        )
-        guard reader.canAdd(output) else { throw failure }
-        reader.add(output)
-        guard reader.startReading() else { throw failure }
+        let settings = [kCVPixelBufferPixelFormatTypeKey as String: Int(pixelFormat)]
+        output = AVAssetReaderTrackOutput(track: loaded.videoTrack, outputSettings: settings)
+        if let plan {
+            planned = PlannedFrames(asset: asset, track: loaded.videoTrack, settings: settings, start: range.start, plan: plan)
+        } else {
+            guard reader.canAdd(output) else { throw failure }
+            reader.add(output)
+            guard reader.startReading() else { throw failure }
+        }
         current = read()
         upcoming = read()
-        guard current != nil else { throw failure }
+        guard current != nil else { throw planFailure ?? failure }
     }
 
     private var failure: BridgeFailure {
@@ -243,6 +337,15 @@ private final class FrameSource {
     }
 
     private func read() -> SourceFrame? {
+        if let planned {
+            do {
+                guard let (shown, buffer) = try planned.read() else { return nil }
+                return SourceFrame(time: shown, image: picture(in: buffer))
+            } catch {
+                planFailure = error
+                return nil
+            }
+        }
         while let sample = output.copyNextSampleBuffer() {
             guard let buffer = CMSampleBufferGetImageBuffer(sample) else { continue }
             let time = max(0, CMTimeSubtract(CMSampleBufferGetPresentationTimeStamp(sample), start).seconds)
@@ -252,10 +355,15 @@ private final class FrameSource {
                 guard let newTime = schedule.newTime(of: time) else { continue }
                 shown = newTime
             }
-            let image = CIImage(cvPixelBuffer: buffer, options: isHDR ? [.toneMapHDRtoSDR: true] : [.colorSpace: colorSpace(of: buffer)])
-            return SourceFrame(time: shown, image: image.oriented(orientation))
+            return SourceFrame(time: shown, image: picture(in: buffer))
         }
         return nil
+    }
+
+    private func picture(in buffer: CVPixelBuffer) -> CIImage {
+        let picture = CIImage(cvPixelBuffer: buffer, options: isHDR ? [.toneMapHDRtoSDR: true] : [.colorSpace: colorSpace(of: buffer)])
+            .oriented(orientation)
+        return turn.apply(picture)
     }
 
     /// The picture at `time`, placed by `composer`. `blended` mixes two neighbouring frames, for slow parts.
@@ -264,6 +372,7 @@ private final class FrameSource {
             current = next
             upcoming = read()
         }
+        if let planFailure { throw planFailure }
         guard reader.status != .failed, let current else { throw failure }
         let image = composer.compose(current.image)
         guard blended, let next = upcoming, next.time > current.time else { return image }
@@ -279,6 +388,8 @@ private final class FrameSource {
     /// Reads to the end. nil means "finished" or "failed" while reading; only the status tells them apart.
     func finish() throws {
         while upcoming != nil { upcoming = read() }
+        if let planFailure { throw planFailure }
+        guard planned == nil else { return }
         guard reader.status == .completed else { throw failure }
     }
 
@@ -371,9 +482,18 @@ private func renderEditedMovie(
 
     // The cover must be one real frame, never a blend of two.
     let wantedCover = max(0, min(keyframeSec - start, length))
-    let cover = kept.last { $0 <= wantedCover + 0.001 } ?? firstFrame
+    var cover = kept.last { $0 <= wantedCover + 0.001 } ?? firstFrame
+    var sourceCover = cover
     let schedule = kept.count < frames.count ? FrameSchedule(kept: kept, cover: cover, length: length) : nil
-    let shownTimes = schedule?.times ?? frames
+    var shownTimes = schedule?.times ?? frames
+    var plan: [(source: Double, shown: Double)]?
+    if edit.playback != .forward {
+        let order = edit.playback.plan(shownTimes, length: length).filter { $0.time < length - 0.001 }
+        shownTimes = order.map(\.time)
+        plan = order.map { (kept[$0.index], $0.time) }
+        guard let shown = plan?.last(where: { $0.shown <= wantedCover + 0.001 }) ?? plan?.first else { throw readFailure(nil) }
+        (sourceCover, cover) = shown
+    }
 
     // Without settling or frame-rate adjustment every source frame is used once, at its own time.
     // Settling uses 60 fps; clips outside 24–60 fps are normalized to 30 or 60 fps for the Lock Screen.
@@ -389,7 +509,7 @@ private func renderEditedMovie(
     let blending = encodeFps > sourceFps + 0.5 || settling || meets
     let curve = SettleCurve(duration: length, cover: cover, strength: edit.settle, curve: edit.motionCurve)
     var outputTimes = shownTimes
-    var coverIndex = kept.firstIndex(of: cover) ?? 0
+    var coverIndex = (plan == nil ? kept : shownTimes).firstIndex(of: cover) ?? 0
     if let rate = targetFps {
         let before = Int((cover * rate).rounded())
         let after = max(1, Int(((length - cover) * rate).rounded(.down)))
@@ -426,7 +546,8 @@ private func renderEditedMovie(
     writer.add(videoInput)
 
     var audio: (reader: AVAssetReader, output: AVAssetReaderTrackOutput, input: AVAssetWriterInput)?
-    if let track = loaded.audioTrack {
+    // Sound does not fit a picture that runs backwards.
+    if edit.playback == .forward, let track = loaded.audioTrack {
         let audioReader = try AVAssetReader(asset: asset)
         audioReader.timeRange = range
         let output = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
@@ -445,7 +566,7 @@ private func renderEditedMovie(
     }
     writer.startSession(atSourceTime: range.start)
 
-    let source = try FrameSource(asset: asset, loaded: loaded, range: range, schedule: schedule)
+    let source = try FrameSource(asset: asset, loaded: loaded, range: range, schedule: schedule, plan: plan, turn: edit.turn)
     let extras = try edit.collage.enumerated().map { index, url in
         let repeated = repeatedFrames.indices.contains(index + 1) ? repeatedFrames[index + 1] : []
         return try LoopingSource(url: url, clipLength: length, repeated: repeated)
@@ -524,7 +645,10 @@ private func renderEditedMovie(
         }
         try source.finish()
         // The frame list was read separately and is complete, so the last picture must be in it.
-        guard let lastFrame = frames.last, source.lastRead > lastFrame - 0.1 else { throw readFailure(nil) }
+        // With a plan every frame was looked for by its time.
+        if plan == nil {
+            guard let lastFrame = frames.last, source.lastRead > lastFrame - 0.1 else { throw readFailure(nil) }
+        }
     } catch {
         source.cancel()
         extras.forEach { $0.cancel() }
@@ -540,7 +664,7 @@ private func renderEditedMovie(
     guard writer.status == .completed else {
         throw writer.error ?? BridgeFailure(code: "write_failed", detail: "Could not finish the movie")
     }
-    return EditPayload(video_path: outputURL.path, duration_sec: length, keyframe_sec: outputTimes[coverIndex])
+    return EditPayload(video_path: outputURL.path, duration_sec: length, keyframe_sec: outputTimes[coverIndex], source_keyframe_sec: sourceCover)
 }
 
 @_cdecl("lp_render_wallpaper_edit")
@@ -556,6 +680,9 @@ public func lp_render_wallpaper_edit(
     _ blurredBackground: Bool,
     _ settle: Double,
     _ motionCurve: UnsafePointer<CChar>?,
+    _ playback: UnsafePointer<CChar>?,
+    _ quarterTurns: UInt32,
+    _ mirrored: Bool,
     _ canvasWidth: UInt32,
     _ canvasHeight: UInt32,
     _ collagePathsJSON: UnsafePointer<CChar>?,
@@ -565,6 +692,7 @@ public func lp_render_wallpaper_edit(
 ) -> UnsafeMutablePointer<CChar> {
     guard let videoPathPtr, let outputPathPtr,
           let motionCurve, let curve = MotionCurve(rawValue: String(cString: motionCurve)),
+          let playback, let direction = Playback(rawValue: String(cString: playback)),
           let collagePathsJSON, let collagePanelsJSON, let repeatedFramesJSON,
           let collage = try? JSONDecoder().decode([String].self, from: Data(String(cString: collagePathsJSON).utf8)),
           let collagePanels = try? JSONDecoder().decode([PanelFraming].self, from: Data(String(cString: collagePanelsJSON).utf8)),
@@ -589,6 +717,8 @@ public func lp_render_wallpaper_edit(
                 blurredBackground: blurredBackground,
                 settle: settle,
                 motionCurve: curve,
+                playback: direction,
+                turn: Turn(quarters: Int(quarterTurns), mirrored: mirrored),
                 canvas: CGSize(width: Int(canvasWidth), height: Int(canvasHeight)),
                 collage: collage.map { URL(fileURLWithPath: $0) },
                 collageColumns: collageColumns,
@@ -607,6 +737,7 @@ private func writeHighResCoverHeic(
     timeSec: Double,
     assetIdentifier: String,
     edit: WallpaperEdit?,
+    info: StoredInfo,
     outputURL: URL,
     pvtURL: URL
 ) throws {
@@ -619,7 +750,7 @@ private func writeHighResCoverHeic(
         generator.requestedTimeToleranceAfter = .zero
         let srcCG = try generator.copyCGImage(at: insideFrame, actualTime: nil)
         let composer = FrameComposer(edit: edit)
-        let composed = composer.compose(CIImage(cgImage: srcCG))
+        let composed = composer.compose(edit.turn.apply(CIImage(cgImage: srcCG)))
         let context = CIContext(options: [.cacheIntermediates: false])
         guard let finalCG = context.createCGImage(composed, from: CGRect(origin: .zero, size: edit.canvas)) else {
             throw BridgeFailure(code: "frame_failed", detail: "Could not render high-resolution cover frame")
@@ -628,7 +759,7 @@ private func writeHighResCoverHeic(
         guard let dest = CGImageDestinationCreateWithURL(outputURL as CFURL, targetType, 1, nil) else {
             throw BridgeFailure(code: "write_failed", detail: "Could not create the HEIC file")
         }
-        CGImageDestinationAddImage(dest, finalCG, coverProperties(assetIdentifier: assetIdentifier))
+        CGImageDestinationAddImage(dest, finalCG, coverProperties(assetIdentifier: assetIdentifier, info: info))
         guard CGImageDestinationFinalize(dest) else {
             throw BridgeFailure(code: "write_failed", detail: "Could not write the HEIC file")
         }
@@ -637,6 +768,7 @@ private func writeHighResCoverHeic(
             asset: asset,
             at: insideFrame,
             assetIdentifier: assetIdentifier,
+            info: info,
             outputURL: outputURL
         )
     }
@@ -662,10 +794,13 @@ public func lp_write_high_res_cover(
     _ offsetX: Double,
     _ offsetY: Double,
     _ blurredBackground: Bool,
+    _ quarterTurns: UInt32,
+    _ mirrored: Bool,
     _ canvasWidth: UInt32,
     _ canvasHeight: UInt32,
     _ outputImagePathPtr: UnsafePointer<CChar>?,
-    _ pvtPathPtr: UnsafePointer<CChar>?
+    _ pvtPathPtr: UnsafePointer<CChar>?,
+    _ infoPtr: UnsafePointer<CChar>?
 ) -> UnsafeMutablePointer<CChar> {
     guard let videoPathPtr, let assetIdPtr, let outputImagePathPtr, let pvtPathPtr else {
         return jsonError("internal", "Null argument")
@@ -677,6 +812,7 @@ public func lp_write_high_res_cover(
         offsetY: offsetY,
         blurredBackground: blurredBackground,
         settle: 0,
+        turn: Turn(quarters: Int(quarterTurns), mirrored: mirrored),
         canvas: CGSize(width: Int(canvasWidth), height: Int(canvasHeight))
     ) : nil
     do {
@@ -685,6 +821,7 @@ public func lp_write_high_res_cover(
             timeSec: timeSec,
             assetIdentifier: String(cString: assetIdPtr),
             edit: edit,
+            info: .decode(infoPtr),
             outputURL: URL(fileURLWithPath: String(cString: outputImagePathPtr)),
             pvtURL: URL(fileURLWithPath: String(cString: pvtPathPtr))
         )

@@ -1,23 +1,29 @@
 use std::fs;
 use std::path::Path;
 
+use livephoto_core::StoredInfo;
+
 use crate::BridgeError;
 
 /// Injects an EXIF APP1 segment containing an Apple iOS MakerNote with tag `0x0011` (17 = ContentIdentifier)
 /// directly into a JPEG file without requiring any external `exiftool` binary.
-pub fn inject_apple_content_identifier(jpeg_path: &Path, asset_id: &str) -> Result<(), BridgeError> {
+pub fn inject_apple_content_identifier(
+    jpeg_path: &Path,
+    asset_id: &str,
+    info: &StoredInfo,
+) -> Result<(), BridgeError> {
     let bytes = fs::read(jpeg_path).map_err(|e| BridgeError::native("storage_failed", e))?;
-    let updated = inject_into_jpeg_bytes(&bytes, asset_id)?;
+    let updated = inject_into_jpeg_bytes(&bytes, asset_id, info)?;
     fs::write(jpeg_path, updated).map_err(|e| BridgeError::native("storage_failed", e))?;
     Ok(())
 }
 
-pub fn inject_into_jpeg_bytes(jpeg: &[u8], asset_id: &str) -> Result<Vec<u8>, BridgeError> {
+pub fn inject_into_jpeg_bytes(jpeg: &[u8], asset_id: &str, info: &StoredInfo) -> Result<Vec<u8>, BridgeError> {
     if jpeg.len() < 2 || jpeg[0] != 0xFF || jpeg[1] != 0xD8 {
         return Err(BridgeError::native("write_failed", "Not a valid JPEG image"));
     }
 
-    let app1 = build_exif_app1_segment(asset_id);
+    let app1 = build_exif_app1_segment(asset_id, info);
 
     // Strip any existing Exif APP1 segment immediately after SOI so we don't duplicate Exif headers.
     let mut pos = 2;
@@ -80,82 +86,113 @@ pub(crate) fn unix_secs_to_utc(secs: u64) -> (i64, u32, u32, u32, u32, u32) {
     (year, m as u32, d as u32, hour, min, sec)
 }
 
-/// Builds a Big-Endian TIFF EXIF APP1 segment containing:
-/// - IFD0: Orientation (0x0112), Software (0x0131), DateTime (0x0132), ExifIFDPointer (0x8769)
-/// - ExifIFD: ExifVersion (0x9000 = "0232"), DateTimeOriginal (0x9003), DateTimeDigitized (0x9004),
-///   OffsetTime (0x9010), OffsetTimeOriginal (0x9011), OffsetTimeDigitized (0x9012),
-///   MakerNote (0x927C = Apple iOS tag 17)
-fn build_exif_app1_segment(asset_id: &str) -> Vec<u8> {
-    let (dt_str, tz_str) = current_utc_exif_timestamp();
-    let software_bytes = b"LivePhoto Studio\0";
-    let mut dt_bytes = dt_str.into_bytes();
-    dt_bytes.push(0); // 20 bytes including NUL
-    let mut tz_bytes = tz_str.as_bytes().to_vec();
-    tz_bytes.push(0); // 7 bytes including NUL
-    let maker_note = build_apple_maker_note(asset_id);
+/// One EXIF entry: its tag, its type number, how many values it has, and their bytes.
+type Entry = (u16, u16, u32, Vec<u8>);
 
-    let align2 = |n: u32| (n + 1) & !1;
+fn text(tag: u16, value: &str) -> Entry {
+    let mut bytes = value.as_bytes().to_vec();
+    bytes.push(0);
+    (tag, 2, bytes.len() as u32, bytes)
+}
 
-    // TIFF header (8 bytes)
-    // IFD0: 2 + 4*12 + 4 = 54 bytes (at offset 8..62)
-    // ExifIFD: 2 + 7*12 + 4 = 90 bytes (at offset 62..152)
-    // Data pool starts at offset 152 (word-aligned for strict TIFF/ImageIO readers)
-    let ifd0_offset: u32 = 8;
-    let exif_ifd_offset: u32 = 62;
-    let data_start: u32 = 152;
+fn long(tag: u16, value: u32) -> Entry {
+    (tag, 4, 1, value.to_be_bytes().to_vec())
+}
 
-    let software_off = data_start;
-    let dt_off = align2(software_off + software_bytes.len() as u32);
-    let tz_off = align2(dt_off + dt_bytes.len() as u32);
-    let maker_note_off = align2(tz_off + tz_bytes.len() as u32);
+fn rationals(tag: u16, values: &[(u32, u32)]) -> Entry {
+    let bytes = values.iter().flat_map(|(top, bottom)| [top.to_be_bytes(), bottom.to_be_bytes()].concat()).collect();
+    (tag, 5, values.len() as u32, bytes)
+}
 
-    let mut tiff = Vec::with_capacity(maker_note_off as usize + maker_note.len());
-    // TIFF Header ("MM", 42, ifd0_offset)
-    tiff.extend_from_slice(b"MM");
-    tiff.extend_from_slice(&42u16.to_be_bytes());
-    tiff.extend_from_slice(&ifd0_offset.to_be_bytes());
+/// A big-endian directory that starts at `offset`, followed by the values that do not fit into its entries.
+/// `entries` must be in the order of their tags.
+fn directory(offset: u32, entries: &[Entry]) -> Vec<u8> {
+    let data_start = offset + 2 + entries.len() as u32 * 12 + 4;
+    let mut table = (entries.len() as u16).to_be_bytes().to_vec();
+    let mut data: Vec<u8> = Vec::new();
+    for (tag, kind, count, bytes) in entries {
+        table.extend_from_slice(&tag.to_be_bytes());
+        table.extend_from_slice(&kind.to_be_bytes());
+        table.extend_from_slice(&count.to_be_bytes());
+        if bytes.len() <= 4 {
+            let mut inline = bytes.clone();
+            inline.resize(4, 0);
+            table.extend_from_slice(&inline);
+        } else {
+            table.extend_from_slice(&(data_start + data.len() as u32).to_be_bytes());
+            data.extend_from_slice(bytes);
+            data.resize(data.len().next_multiple_of(2), 0);
+        }
+    }
+    table.extend_from_slice(&0u32.to_be_bytes()); // no next directory
+    table.extend_from_slice(&data);
+    table
+}
 
-    let push_entry = |buf: &mut Vec<u8>, tag: u16, kind: u16, count: u32, val_or_off: u32| {
-        buf.extend_from_slice(&tag.to_be_bytes());
-        buf.extend_from_slice(&kind.to_be_bytes());
-        buf.extend_from_slice(&count.to_be_bytes());
-        buf.extend_from_slice(&val_or_off.to_be_bytes());
+fn gps_entries(info: &StoredInfo) -> Option<Vec<Entry>> {
+    let (latitude, longitude) = (info.latitude?, info.longitude?);
+    let degrees = |value: f64| {
+        let units = (value.abs() * 36_000_000.0).round() as u64; // 1/10000 of a second
+        let part = |value: u64| value as u32;
+        [(part(units / 36_000_000), 1), (part(units / 600_000 % 60), 1), (part(units % 600_000), 10_000)]
     };
+    let mut entries = vec![
+        (0x0000, 1, 4, vec![2, 3, 0, 0]),
+        text(0x0001, if latitude < 0.0 { "S" } else { "N" }),
+        rationals(0x0002, &degrees(latitude)),
+        text(0x0003, if longitude < 0.0 { "W" } else { "E" }),
+        rationals(0x0004, &degrees(longitude)),
+    ];
+    if let Some(altitude) = info.altitude {
+        entries.push((0x0005, 1, 1, vec![u8::from(altitude < 0.0)]));
+        entries.push(rationals(0x0006, &[((altitude.abs() * 100.0).round() as u32, 100)]));
+    }
+    Some(entries)
+}
 
-    // IFD0 (4 entries in ascending tag order: 0x0112, 0x0131, 0x0132, 0x8769)
-    tiff.extend_from_slice(&4u16.to_be_bytes());
-    // 0x0112 Orientation (SHORT = 3, count = 1, value = 1 left-aligned in 4-byte BE field = 0x0001_0000)
-    push_entry(&mut tiff, 0x0112, 3, 1, 0x0001_0000);
-    // 0x0131 Software (ASCII = 2)
-    push_entry(&mut tiff, 0x0131, 2, software_bytes.len() as u32, software_off);
-    // 0x0132 DateTime (ASCII = 2)
-    push_entry(&mut tiff, 0x0132, 2, dt_bytes.len() as u32, dt_off);
-    // 0x8769 ExifIFDPointer (LONG = 4)
-    push_entry(&mut tiff, 0x8769, 4, 1, exif_ifd_offset);
-    tiff.extend_from_slice(&0u32.to_be_bytes()); // next IFD = 0
+/// Builds a big-endian EXIF segment: the date (of the video when it is known, otherwise now), the place and
+/// camera when the video names them, and the Apple MakerNote with the ID shared with the movie.
+fn build_exif_app1_segment(asset_id: &str, info: &StoredInfo) -> Vec<u8> {
+    let (now, utc) = current_utc_exif_timestamp();
+    let (date, offset) = match &info.exif_date {
+        Some(date) => (date.clone(), info.exif_offset.as_deref().unwrap_or(utc)),
+        None => (now, utc),
+    };
+    let maker_note = build_apple_maker_note(asset_id);
+    let exif = [
+        (0x9000, 7, 4, b"0232".to_vec()),
+        text(0x9003, &date),
+        text(0x9004, &date),
+        text(0x9010, offset),
+        text(0x9011, offset),
+        text(0x9012, offset),
+        (0x927C, 7, maker_note.len() as u32, maker_note),
+    ];
+    let gps = gps_entries(info);
 
-    // ExifIFD (7 entries in ascending tag order: 0x9000, 0x9003, 0x9004, 0x9010, 0x9011, 0x9012, 0x927C)
-    tiff.extend_from_slice(&7u16.to_be_bytes());
-    // 0x9000 ExifVersion (UNDEFINED = 7, count = 4, inline "0232")
-    push_entry(&mut tiff, 0x9000, 7, 4, u32::from_be_bytes(*b"0232"));
-    push_entry(&mut tiff, 0x9003, 2, dt_bytes.len() as u32, dt_off); // DateTimeOriginal
-    push_entry(&mut tiff, 0x9004, 2, dt_bytes.len() as u32, dt_off); // DateTimeDigitized
-    push_entry(&mut tiff, 0x9010, 2, tz_bytes.len() as u32, tz_off); // OffsetTime
-    push_entry(&mut tiff, 0x9011, 2, tz_bytes.len() as u32, tz_off); // OffsetTimeOriginal
-    push_entry(&mut tiff, 0x9012, 2, tz_bytes.len() as u32, tz_off); // OffsetTimeDigitized
-    push_entry(&mut tiff, 0x927C, 7, maker_note.len() as u32, maker_note_off); // MakerNote
-    tiff.extend_from_slice(&0u32.to_be_bytes()); // next IFD = 0
+    let main = |exif_at: u32, gps_at: u32| {
+        let mut entries = Vec::new();
+        entries.extend(info.make.as_deref().map(|make| text(0x010F, make)));
+        entries.extend(info.model.as_deref().map(|model| text(0x0110, model)));
+        entries.push((0x0112, 3, 1, vec![0, 1])); // upright
+        entries.push(text(0x0131, "LivePhoto Studio"));
+        entries.push(text(0x0132, &date));
+        entries.push(long(0x8769, exif_at));
+        entries.extend(gps.as_ref().map(|_| long(0x8825, gps_at)));
+        directory(8, &entries)
+    };
+    let exif_at = 8 + main(0, 0).len() as u32; // the length does not depend on the offsets
+    let exif = directory(exif_at, &exif);
+    let gps_at = exif_at + exif.len() as u32;
 
-    debug_assert_eq!(tiff.len(), data_start as usize);
-    tiff.extend_from_slice(software_bytes);
-    tiff.resize(dt_off as usize, 0);
-    tiff.extend_from_slice(&dt_bytes);
-    tiff.resize(tz_off as usize, 0);
-    tiff.extend_from_slice(&tz_bytes);
-    tiff.resize(maker_note_off as usize, 0);
-    tiff.extend_from_slice(&maker_note);
+    let mut tiff = b"MM\x00\x2A\x00\x00\x00\x08".to_vec();
+    tiff.extend_from_slice(&main(exif_at, gps_at));
+    tiff.extend_from_slice(&exif);
+    if let Some(entries) = &gps {
+        tiff.extend_from_slice(&directory(gps_at, entries));
+    }
 
-    // Wrap in JPEG APP1 segment: 0xFF 0xE1, u16 length (includes the 2 length bytes), "Exif\0\0", tiff
+    // 0xFF 0xE1, the length (which counts its own 2 bytes), "Exif\0\0", then the directories
     let payload_len = 2 + 6 + tiff.len();
     let mut app1 = Vec::with_capacity(2 + payload_len);
     app1.push(0xFF);
@@ -201,7 +238,7 @@ mod tests {
         // Minimal valid JPEG SOI + EOI
         let minimal_jpeg = [0xFF, 0xD8, 0xFF, 0xD9];
         let asset_id = "7ED8E3F1-C435-45F8-AB78-79EDB2206F9E";
-        let out = inject_into_jpeg_bytes(&minimal_jpeg, asset_id).unwrap();
+        let out = inject_into_jpeg_bytes(&minimal_jpeg, asset_id, &StoredInfo::default()).unwrap();
 
         assert_eq!(&out[0..2], &[0xFF, 0xD8]);
         assert_eq!(&out[2..4], &[0xFF, 0xE1]);
@@ -214,6 +251,31 @@ mod tests {
         assert!(out.windows(2).any(|w| w == 0x9003u16.to_be_bytes()));
         assert!(out.windows(2).any(|w| w == 0x9011u16.to_be_bytes()));
         assert_eq!(&out[out.len() - 2..], &[0xFF, 0xD9]);
+    }
+
+    /// Set `LP_KEEP_EXIF` to a real JPEG to write a file that `sips` or Photos can open.
+    #[test]
+    fn writes_the_date_place_and_camera_of_the_video() {
+        const ID: &str = "7ED8E3F1-C435-45F8-AB78-79EDB2206F9E";
+        let info = livephoto_core::SourceInfo {
+            created: Some("2024-05-01T18:30:00+0800".into()),
+            location: Some("-33.8568+151.2153+004.500/".into()),
+            make: Some("Google".into()),
+            model: Some("Pixel 9".into()),
+        }
+        .stored();
+        let out = inject_into_jpeg_bytes(&[0xFF, 0xD8, 0xFF, 0xD9], ID, &info).unwrap();
+        let found = livephoto_core::inspect_still_asset_id(&out);
+        assert_eq!(found.asset_id.as_deref(), Some(ID));
+        assert_eq!(found.exif_date.as_deref(), Some("2024:05:01 18:30:00"));
+        for part in ["+08:00", "Google", "Pixel 9"] {
+            assert!(out.windows(part.len()).any(|w| w == part.as_bytes()), "{part}");
+        }
+        let degrees: Vec<u8> = [33u32, 1, 51, 1, 244_800, 10_000].iter().flat_map(|v| v.to_be_bytes()).collect();
+        assert!(out.windows(degrees.len()).any(|w| w == degrees), "33 degrees 51 minutes 24.48 seconds");
+        if let Ok(photo) = std::env::var("LP_KEEP_EXIF") {
+            inject_apple_content_identifier(Path::new(&photo), ID, &info).unwrap();
+        }
     }
 
     #[test]

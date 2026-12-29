@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use livephoto_core::{evaluate_wallpaper_readiness, CheckStatus, ClipEdit, CollageLayout, MotionCurve, PanelFraming};
+use livephoto_core::{evaluate_wallpaper_readiness, CheckStatus, ClipEdit, CollageLayout, MotionCurve, PanelFraming, Playback};
 use macos_bridge::{
     convert_video_to_live_photo, extract_frame_preview, image_thumbnail, probe_video, render_wallpaper_edit,
 };
@@ -422,6 +422,47 @@ fn blackbox_motion_curves_show_the_right_moments() {
             &made.video_path, dir.join(name).to_str().unwrap(), 0.0, made.duration_sec, cover, true).unwrap();
         assert!((photo.fps - 60.0).abs() < 0.5 && (149..=151).contains(&photo.frame_count), "{name}: {}", photo.frame_count);
         assert_lock_screen_metadata(&photo.video_path, ClipEdit::CANVAS, photo.frame_count as usize);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Reversed and there-and-back movies must show the frames in the shared order, also with a speed curve on top.
+#[test]
+fn blackbox_playback_shows_the_frames_in_the_new_order() {
+    let Ok(video) = std::env::var("LP_BLACKBOX_VIDEO") else {
+        eprintln!("Skipping blackbox_playback (LP_BLACKBOX_VIDEO not set)");
+        return;
+    };
+    let dir = std::env::temp_dir().join(format!("lp-order-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let render = |name: &str, playback: Playback, settle: f64| {
+        let edit = ClipEdit { playback, settle, ..ClipEdit::UNCHANGED };
+        let movie = dir.join(name);
+        render_wallpaper_edit(&video, movie.to_str().unwrap(), 0.5, 2.0, 2.0, &edit, (360, 640), &[]).unwrap()
+    };
+    let forward = render("forward.mov", Playback::Forward, 0.0);
+    let look = |movie: &str, frame: usize| brightness_at(movie, frame as f64 / 30.0 + 0.01, &dir);
+    let clock: Vec<f64> = (0..60).map(|frame| look(&forward.video_path, frame)).collect();
+    let nearest = |bright: f64| {
+        (0..60usize).min_by(|&a, &b| (clock[a] - bright).abs().total_cmp(&(clock[b] - bright).abs())).unwrap()
+    };
+    for playback in [Playback::Reverse, Playback::Boomerang] {
+        let made = render(&format!("{playback:?}.mov"), playback, 0.0);
+        let expected = |frame: usize| if playback == Playback::Reverse { 59 - frame } else { frame.min(60 - frame) };
+        for frame in (0..60).step_by(4).chain([29, 30, 31, 59]) {
+            let shown = nearest(look(&made.video_path, frame));
+            assert!(shown.abs_diff(expected(frame)) <= 1, "{playback:?} {frame}: shows {shown}, not {}", expected(frame));
+        }
+        // The cover is asked for at 1.5 s, frame 45.
+        assert!((made.keyframe_sec - 1.5).abs() < 0.001, "{playback:?}: {made:?}");
+        assert!((made.source_keyframe_sec - expected(45) as f64 / 30.0).abs() < 0.002, "{playback:?}: {made:?}");
+
+        let curved = render(&format!("{playback:?}-curve.mov"), playback, 0.8);
+        for time in [0.4, 0.9, 1.5, 1.8] {
+            let wanted = expected((MotionCurve::EaseOut.source_time(0.8, 2.0, 1.5, time) * 30.0).round() as usize);
+            let shown = nearest(brightness_at(&curved.video_path, time + 0.004, &dir));
+            assert!(shown.abs_diff(wanted) <= 2, "{playback:?} at {time}: shows {shown}, not {wanted}");
+        }
     }
     let _ = std::fs::remove_dir_all(&dir);
 }

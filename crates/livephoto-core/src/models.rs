@@ -78,7 +78,7 @@ pub struct WallpaperReadiness {
     pub checks: Vec<WallpaperCheckItem>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ConversionRequest {
     pub video_path: String,
     pub start_sec: f64,
@@ -88,6 +88,12 @@ pub struct ConversionRequest {
     pub output_dir: Option<String>,
     #[serde(default)]
     pub edit: Option<ClipEdit>,
+    /// Leave the sound out.
+    #[serde(default)]
+    pub mute: bool,
+    /// Give the Live Photo the date, place and camera of the video instead of today's date.
+    #[serde(default)]
+    pub keep_info: bool,
 }
 
 /// How the videos of a collage are arranged.
@@ -138,6 +144,45 @@ pub enum MotionCurve {
     EaseInOut,
 }
 
+/// A GIF is large for what it shows, so it has fewer and smaller pictures than the movie.
+pub const GIF_FPS: f64 = 15.0;
+pub const GIF_SIDE: u32 = 640;
+
+/// In which direction the clip plays. The clip keeps its length and the time of its cover, without its sound.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Playback {
+    #[default]
+    Forward,
+    Reverse,
+    /// Forward through the first half of the clip, then the same way back.
+    Boomerang,
+}
+
+impl Playback {
+    /// Which frame is shown when: pairs of (index in `times`, time in the new clip). `times` are the moments at
+    /// which the frames of a clip of `length` seconds are shown, in order.
+    pub fn plan(self, times: &[f64], length: f64) -> Vec<(usize, f64)> {
+        let forward = |count: usize| times.iter().copied().enumerate().take(count);
+        match self {
+            Self::Forward => forward(times.len()).collect(),
+            // A frame starts, counted from the end, when it used to make way for the next one.
+            Self::Reverse => (0..times.len())
+                .rev()
+                .map(|index| (index, (length - times.get(index + 1).copied().unwrap_or(length)).max(0.0)))
+                .collect(),
+            // Turns on a real frame, which is shown only once, so the turn does not stutter.
+            Self::Boomerang => {
+                let Some(turn) = times.iter().rposition(|&time| time <= length / 2.0 + 0.001) else {
+                    return Vec::new();
+                };
+                let back = (0..turn).rev().map(|index| (index, 2.0 * times[turn] - times[index]));
+                forward(turn + 1).chain(back).collect()
+            }
+        }
+    }
+}
+
 /// How the user placed the video on the phone screen, and how its motion settles.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ClipEdit {
@@ -150,8 +195,16 @@ pub struct ClipEdit {
     pub blurred_background: bool,
     /// Strength of the motion curve. 0 keeps the original speed.
     pub settle: f64,
+    /// The main video is first turned clockwise this many quarter turns, then `mirrored` left to right.
+    #[serde(default)]
+    pub quarter_turns: u8,
+    #[serde(default)]
+    pub mirrored: bool,
     #[serde(default)]
     pub motion_curve: MotionCurve,
+    /// Only for a single video: the videos of a collage always play forward.
+    #[serde(default)]
+    pub playback: Playback,
     /// Optional 1–2 extra video paths shown with the main video in a 2- or 3-panel iPhone
     /// Lock Screen collage (`884×1920`). Empty means standard single-video framing.
     #[serde(default)]
@@ -171,7 +224,10 @@ impl ClipEdit {
         offset_y: 0.0,
         blurred_background: false,
         settle: 0.0,
+        quarter_turns: 0,
+        mirrored: false,
         motion_curve: MotionCurve::EaseOut,
+        playback: Playback::Forward,
         collage_videos: Vec::new(),
         collage_layout: CollageLayout::Rows,
         collage_panels: Vec::new(),
@@ -187,12 +243,23 @@ impl ClipEdit {
             || edit.offset_x != 0.0
             || edit.offset_y != 0.0
             || edit.changes_speed()
+            || edit.playback != Playback::Forward
+            || edit.is_turned()
             || !edit.collage_videos.is_empty()
     }
 
-    /// Whether the picture is placed on the phone-shaped canvas. A changed speed alone keeps the shape of the video.
+    /// Whether the picture is placed on the phone-shaped canvas. A changed speed or a turned video keeps the shape of the video.
     pub fn is_framed(&self) -> bool {
-        Self { settle: 0.0, ..self.clone() }.is_edited()
+        Self { settle: 0.0, playback: Playback::Forward, quarter_turns: 0, mirrored: false, ..self.clone() }.is_edited()
+    }
+
+    pub fn is_turned(&self) -> bool {
+        !self.quarter_turns.is_multiple_of(4) || self.mirrored
+    }
+
+    /// The size of the main video after it was turned.
+    pub fn turned_size(&self, width: u32, height: u32) -> (u32, u32) {
+        if self.quarter_turns % 2 == 1 { (height, width) } else { (width, height) }
     }
 
     /// Whether the motion curve changes the speed. Such a clip is written at 60 fps.
@@ -204,7 +271,7 @@ impl ClipEdit {
         let within = |value: f64, min: f64, max: f64, fallback: f64| {
             if value.is_finite() { value.clamp(min, max) } else { fallback }
         };
-        let collage_videos = self
+        let collage_videos: Vec<String> = self
             .collage_videos
             .iter()
             .map(|s| s.trim())
@@ -228,7 +295,10 @@ impl ClipEdit {
             offset_y: within(self.offset_y, -4.0, 4.0, 0.0),
             blurred_background: self.blurred_background,
             settle: within(self.settle, 0.0, 0.8, 0.0),
+            quarter_turns: self.quarter_turns % 4,
+            mirrored: self.mirrored,
             motion_curve: self.motion_curve,
+            playback: if collage_videos.is_empty() { self.playback } else { Playback::Forward },
             collage_videos,
             collage_layout: self.collage_layout,
             collage_panels,
@@ -242,6 +312,8 @@ pub struct EditedClip {
     pub video_path: String,
     pub duration_sec: f64,
     pub keyframe_sec: f64,
+    /// The moment of the source clip, counted from its start, that is shown as the cover.
+    pub source_keyframe_sec: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -260,6 +332,10 @@ pub struct ConversionResult {
     pub frame_count: u32,
     /// Frames read from the source that are missing from the finished file.
     pub dropped_frames: u32,
+    /// For a copied video: whether every stored picture is byte for byte the one in the source.
+    /// `None` when it was encoded or could not be compared.
+    #[serde(default)]
+    pub copied_exactly: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -282,6 +358,11 @@ pub struct HistoryRecord {
     pub wallpaper_score: Option<u8>,
     pub imported_to_photos: bool,
     #[serde(default)]
+    pub copied_exactly: Option<bool>,
+    /// The user gave it another cover. Whether the Lock Screen takes that is not known.
+    #[serde(default)]
+    pub new_cover: bool,
+    #[serde(default)]
     pub files_missing: bool,
     /// The video it was made from is gone, so it cannot be edited again.
     #[serde(default)]
@@ -295,11 +376,26 @@ pub struct AppSettings {
     /// `None` means the standard folder in Pictures.
     #[serde(default)]
     pub export_dir: Option<String>,
+    #[serde(default)]
+    pub folder_name: FolderName,
+}
+
+/// How the folder of a new Live Photo is named. A number is added when the name is taken.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FolderName {
+    /// `Kyoto_20261229_101500`
+    #[default]
+    NameFirst,
+    /// `20261229_101500_Kyoto`, so a file list is in the order of time.
+    DateFirst,
+    /// `Kyoto`
+    NameOnly,
 }
 
 impl Default for AppSettings {
     fn default() -> Self {
-        Self { schema_version: 1, export_dir: None }
+        Self { schema_version: 1, export_dir: None, folder_name: FolderName::default() }
     }
 }
 
