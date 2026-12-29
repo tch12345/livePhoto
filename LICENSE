@@ -1,23 +1,25 @@
-LivePhoto Studio License — Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International (CC BY-NC-SA 4.0)
+LivePhoto Studio Non-Commercial Open-Source License
 
 Copyright (c) 2026 Tan Chee Han (tch12345)
 
-This project ("LivePhoto Studio") is licensed under the Creative Commons
-Attribution-NonCommercial-ShareAlike 4.0 International License (CC BY-NC-SA 4.0).
+Permission is granted, free of charge, to any person obtaining a copy of this
+software and associated documentation files (the "Software"), to use, copy,
+modify, and share the Software for personal, educational, and non-commercial
+purposes, subject to the following two conditions:
 
-Summary of Terms:
-1. Attribution (BY): You must give appropriate credit, provide a link to the
-   license, and indicate if changes were made.
-2. NonCommercial (NC): You may NOT use this project, its source code, or its
-   compiled binaries for commercial purposes (including paid apps, SaaS,
-   reselling, or commercial redistribution) without prior written permission
-   from the copyright holder.
-3. ShareAlike (SA): If you remix, transform, or build upon this project, you
-   must distribute your contributions under the same CC BY-NC-SA 4.0 license
-   and keep your derivative source code publicly open.
+1. Non-Commercial Only:
+   You may NOT use the Software, its source code, or its compiled binaries for
+   commercial purposes (including paid apps, SaaS, reselling, or closed-source
+   monetization) without prior written permission from the copyright holder.
 
-Full legal text:
-https://creativecommons.org/licenses/by-nc-sa/4.0/legalcode
+2. Share-Alike (Must Stay Open-Source):
+   If you modify, build upon, or redistribute the Software, you must keep your
+   derivative source code publicly open under these same non-commercial,
+   share-alike terms. Attribution is appreciated but not required.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
 
 Third-Party Components:
 - The Windows installer bundles FFmpeg 9.1 as a separate external executable,

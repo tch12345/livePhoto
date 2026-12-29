@@ -147,8 +147,8 @@ bash packaging/build-android-apk.sh
 ---
 
 ## 许可协议
-- 本项目采用 **CC BY-NC-SA 4.0（署名-非商业性使用-相同方式共享 4.0）** 协议，详见 [`LICENSE`](LICENSE)：
-  - **免费个人/学习使用**，需保留作者署名；
-  - **必须开源（ShareAlike）**：基于本项目的任何修改或二次分发必须同样开源并采用相同协议；
-  - **禁止商用（NonCommercial）**：未经作者书面授权，禁止用于任何商业用途、售卖或闭源盈利。
+- 本项目采用 **非商业开源共享协议（Non-Commercial Share-Alike）**，详见 [`LICENSE`](LICENSE)：
+  - **免费个人/学习使用**（无需署名）；
+  - **必须开源**：基于本项目的任何修改或二次分发必须同样公开源码并沿用相同条款；
+  - **禁止商用**：未经作者书面授权，禁止用于任何商业用途、售卖或闭源盈利。
 - Windows 安装包作为独立可执行文件内置的 FFmpeg 9.1 单独遵循 **GPLv3**，源码与合规说明见 [`docs/archive/windows-ffmpeg-bundling.md`](docs/archive/windows-ffmpeg-bundling.md)。

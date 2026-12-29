@@ -148,8 +148,8 @@ We gratefully acknowledge the following open-source projects, technical articles
 ---
 
 ## License
-- This project is licensed under **CC BY-NC-SA 4.0 (Attribution-NonCommercial-ShareAlike 4.0)** — see [`LICENSE`](LICENSE).
-  - **Free for personal & non-commercial use**;
-  - **ShareAlike**: any modified or derivative work must remain open-source under the same license with attribution;
-  - **NonCommercial**: commercial use, reselling, or closed-source monetization is prohibited without written permission from the author.
+- This project is released under a **Non-Commercial Share-Alike License** — see [`LICENSE`](LICENSE):
+  - **Free for personal & learning use** (no attribution required);
+  - **Must Stay Open-Source**: any modified or redistributed derivative work must remain publicly open-source under the same terms;
+  - **No Commercial Use**: commercial use, reselling, or closed-source monetization is prohibited without written permission from the author.
 - FFmpeg 9.1 bundled inside the Windows installer as a separate executable remains licensed under **GPLv3**; see [`docs/archive/windows-ffmpeg-bundling.md`](docs/archive/windows-ffmpeg-bundling.md) for source and compliance details.

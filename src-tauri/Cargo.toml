@@ -3,7 +3,7 @@ name = "livephoto-studio"
 version.workspace = true
 edition.workspace = true
 authors.workspace = true
-license.workspace = true
+license-file.workspace = true
 default-run = "livephoto-studio"
 description = "Lossless Video-to-Live-Photo & iPhone Lock Screen Live Wallpaper Studio for macOS"
 
