@@ -101,12 +101,37 @@ extern "C" {
     fn lp_open_privacy_settings() -> *mut c_char;
 }
 
+unsafe extern "C" {
+    fn objc_autoreleasePoolPush() -> *mut std::ffi::c_void;
+    fn objc_autoreleasePoolPop(pool: *mut std::ffi::c_void);
+}
+
+/// Releases what Apple's frameworks hand out during a call. A Rust thread has no pool of its own, so without this every
+/// video and picture stays in memory until the thread ends, and after about 30 videos no more can be decoded.
+struct AutoreleasePool(*mut std::ffi::c_void);
+
+impl AutoreleasePool {
+    fn new() -> Self {
+        // SAFETY: the pool is popped once, on the same thread, because the pointer keeps this type from moving to another.
+        Self(unsafe { objc_autoreleasePoolPush() })
+    }
+}
+
+impl Drop for AutoreleasePool {
+    fn drop(&mut self) {
+        // SAFETY: see `new`.
+        unsafe { objc_autoreleasePoolPop(self.0) }
+    }
+}
+
 /// Takes ownership of a C string allocated by Swift, copies it into Rust, and frees it via `lp_free_string`.
 ///
 /// # Safety
-/// `ptr` must either be null or point to a valid, NUL-terminated C string allocated by
+/// The pointer that `call` returns must either be null or point to a valid, NUL-terminated C string allocated by
 /// Swift's `strdup` that can be freed with `lp_free_string` and is not aliased elsewhere.
-unsafe fn consume_c_json<T: for<'de> Deserialize<'de>>(ptr: *mut c_char) -> Result<T, BridgeError> {
+unsafe fn consume_c_json<T: for<'de> Deserialize<'de>>(call: impl FnOnce() -> *mut c_char) -> Result<T, BridgeError> {
+    let _pool = AutoreleasePool::new();
+    let ptr = call();
     if ptr.is_null() {
         return Err(BridgeError::NullResponse);
     }
@@ -136,7 +161,7 @@ unsafe fn consume_c_json<T: for<'de> Deserialize<'de>>(ptr: *mut c_char) -> Resu
 pub fn probe_video(path: &str) -> Result<VideoMetadata, BridgeError> {
     let c_path = CString::new(path).map_err(|_| BridgeError::InvalidString)?;
     // SAFETY: c_path is a valid NUL-terminated string; returned pointer is owned and freed by consume_c_json.
-    unsafe { consume_c_json(lp_probe_video(c_path.as_ptr())) }
+    unsafe { consume_c_json(|| lp_probe_video(c_path.as_ptr())) }
 }
 
 pub fn extract_frame_preview(
@@ -146,7 +171,7 @@ pub fn extract_frame_preview(
 ) -> Result<FramePreview, BridgeError> {
     let c_path = CString::new(path).map_err(|_| BridgeError::InvalidString)?;
     // SAFETY: c_path is valid for the duration of the FFI call.
-    unsafe { consume_c_json(lp_extract_frame_data_url(c_path.as_ptr(), time_sec, max_width)) }
+    unsafe { consume_c_json(|| lp_extract_frame_data_url(c_path.as_ptr(), time_sec, max_width)) }
 }
 
 /// When each frame is shown, in seconds, and how many frames the file stores (hidden ones included).
@@ -158,7 +183,7 @@ pub fn probe_frame_times(movie_path: &str) -> Result<(Vec<f64>, u32), BridgeErro
     }
     let c_path = CString::new(movie_path).map_err(|_| BridgeError::InvalidString)?;
     // SAFETY: c_path is valid for the duration of the FFI call.
-    let found: FrameTimes = unsafe { consume_c_json(lp_frame_times(c_path.as_ptr()))? };
+    let found: FrameTimes = unsafe { consume_c_json(|| lp_frame_times(c_path.as_ptr()))? };
     Ok((found.times, found.packet_count))
 }
 
@@ -190,7 +215,7 @@ fn measure_motion(
     let c_path = CString::new(video_path).map_err(|_| BridgeError::InvalidString)?;
     // SAFETY: c_path is valid for the duration of the FFI call.
     let motion: Motion =
-        unsafe { consume_c_json(lp_motion_differences(c_path.as_ptr(), start_sec, duration_sec))? };
+        unsafe { consume_c_json(|| lp_motion_differences(c_path.as_ptr(), start_sec, duration_sec))? };
     let shown_for = motion.times.last().zip(motion.times.first()).map_or(0.0, |(last, first)| last - first);
     let fps = motion.changes.len() as f64 / shown_for.max(0.001);
     let (analysis, repeated) = analyze_motion(&motion.changes, fps);
@@ -202,7 +227,7 @@ pub fn write_mp4(input_path: &str, output_path: &str) -> Result<(), BridgeError>
     let c_in = CString::new(input_path).map_err(|_| BridgeError::InvalidString)?;
     let c_out = CString::new(output_path).map_err(|_| BridgeError::InvalidString)?;
     // SAFETY: both C strings remain alive during the synchronous Swift call.
-    let _: serde_json::Value = unsafe { consume_c_json(lp_write_mp4(c_in.as_ptr(), c_out.as_ptr()))? };
+    let _: serde_json::Value = unsafe { consume_c_json(|| lp_write_mp4(c_in.as_ptr(), c_out.as_ptr()))? };
     Ok(())
 }
 
@@ -210,7 +235,7 @@ pub fn write_mp4(input_path: &str, output_path: &str) -> Result<(), BridgeError>
 pub fn image_thumbnail(path: &str, max_size: u32) -> Result<String, BridgeError> {
     let c_path = CString::new(path).map_err(|_| BridgeError::InvalidString)?;
     // SAFETY: c_path is valid for the duration of the FFI call.
-    unsafe { consume_c_json(lp_image_thumbnail_data_url(c_path.as_ptr(), max_size)) }
+    unsafe { consume_c_json(|| lp_image_thumbnail_data_url(c_path.as_ptr(), max_size)) }
 }
 
 pub fn convert_video_to_live_photo(
@@ -225,7 +250,7 @@ pub fn convert_video_to_live_photo(
     let c_out = CString::new(output_dir).map_err(|_| BridgeError::InvalidString)?;
     // SAFETY: both C strings remain alive during the synchronous Swift call.
     unsafe {
-        consume_c_json(lp_convert_video_to_live_photo(
+        consume_c_json(|| lp_convert_video_to_live_photo(
             c_video.as_ptr(),
             c_out.as_ptr(),
             start_sec,
@@ -262,7 +287,7 @@ pub fn render_wallpaper_edit(
     let c_repeated = CString::new(serde_json::to_string(repeated_frames)?).map_err(|_| BridgeError::InvalidString)?;
     // SAFETY: all C strings remain alive during the synchronous Swift call.
     unsafe {
-        consume_c_json(lp_render_wallpaper_edit(
+        consume_c_json(|| lp_render_wallpaper_edit(
             c_video.as_ptr(),
             c_out.as_ptr(),
             start_sec,
@@ -307,7 +332,7 @@ pub fn write_high_res_cover(
     };
     // SAFETY: all C strings remain alive during the synchronous Swift call.
     let _: serde_json::Value = unsafe {
-        consume_c_json(lp_write_high_res_cover(
+        consume_c_json(|| lp_write_high_res_cover(
             c_video.as_ptr(),
             time_sec,
             c_asset.as_ptr(),
@@ -332,7 +357,7 @@ pub fn import_to_macos_photos(
     let c_img = CString::new(image_path).map_err(|_| BridgeError::InvalidString)?;
     let c_vid = CString::new(video_path).map_err(|_| BridgeError::InvalidString)?;
     // SAFETY: both C strings remain alive during the synchronous Swift call.
-    unsafe { consume_c_json(lp_import_to_macos_photos(c_img.as_ptr(), c_vid.as_ptr())) }
+    unsafe { consume_c_json(|| lp_import_to_macos_photos(c_img.as_ptr(), c_vid.as_ptr())) }
 }
 
 pub fn airdrop_live_photo(
@@ -345,7 +370,7 @@ pub fn airdrop_live_photo(
     let c_pvt = CString::new(pvt_path).map_err(|_| BridgeError::InvalidString)?;
     // SAFETY: all C strings remain alive during the synchronous Swift call.
     unsafe {
-        consume_c_json(lp_airdrop_live_photo(
+        consume_c_json(|| lp_airdrop_live_photo(
             c_img.as_ptr(),
             c_vid.as_ptr(),
             c_pvt.as_ptr(),
@@ -356,34 +381,34 @@ pub fn airdrop_live_photo(
 pub fn reveal_in_finder(path: &str) -> Result<ImportOutcome, BridgeError> {
     let c_path = CString::new(path).map_err(|_| BridgeError::InvalidString)?;
     // SAFETY: c_path remains alive during the call.
-    unsafe { consume_c_json(lp_reveal_in_finder(c_path.as_ptr())) }
+    unsafe { consume_c_json(|| lp_reveal_in_finder(c_path.as_ptr())) }
 }
 
 pub fn list_iphone_videos() -> Result<Vec<DeviceVideoItem>, BridgeError> {
     // SAFETY: lp_list_iphone_videos returns an owned strdup JSON string freed by consume_c_json.
-    unsafe { consume_c_json(lp_list_iphone_videos()) }
+    unsafe { consume_c_json(|| lp_list_iphone_videos()) }
 }
 
 pub fn pull_iphone_video(item_name: &str, dest_dir: &str) -> Result<PulledVideo, BridgeError> {
     let c_name = CString::new(item_name).map_err(|_| BridgeError::InvalidString)?;
     let c_dir = CString::new(dest_dir).map_err(|_| BridgeError::InvalidString)?;
     // SAFETY: both C strings remain alive during the synchronous Swift call.
-    unsafe { consume_c_json(lp_pull_iphone_video(c_name.as_ptr(), c_dir.as_ptr())) }
+    unsafe { consume_c_json(|| lp_pull_iphone_video(c_name.as_ptr(), c_dir.as_ptr())) }
 }
 
 pub fn check_permissions() -> Result<PermissionStatus, BridgeError> {
     // SAFETY: lp_check_permissions returns an owned strdup JSON string freed by consume_c_json.
-    unsafe { consume_c_json(lp_check_permissions()) }
+    unsafe { consume_c_json(|| lp_check_permissions()) }
 }
 
 pub fn request_photos_permission() -> Result<PermissionStatus, BridgeError> {
     // SAFETY: lp_request_photos_permission returns an owned strdup JSON string freed by consume_c_json.
-    unsafe { consume_c_json(lp_request_photos_permission()) }
+    unsafe { consume_c_json(|| lp_request_photos_permission()) }
 }
 
 pub fn open_privacy_settings() -> Result<ImportOutcome, BridgeError> {
     // SAFETY: lp_open_privacy_settings returns an owned strdup JSON string freed by consume_c_json.
-    unsafe { consume_c_json(lp_open_privacy_settings()) }
+    unsafe { consume_c_json(|| lp_open_privacy_settings()) }
 }
 
 #[cfg(test)]
@@ -401,7 +426,7 @@ mod tests {
     #[test]
     fn consume_null_response_returns_error() {
         // SAFETY: Passing a null pointer is explicitly permitted by `consume_c_json`.
-        let err = unsafe { consume_c_json::<VideoMetadata>(std::ptr::null_mut()) }.unwrap_err();
+        let err = unsafe { consume_c_json::<VideoMetadata>(std::ptr::null_mut) }.unwrap_err();
         assert!(matches!(err, BridgeError::NullResponse));
     }
 
