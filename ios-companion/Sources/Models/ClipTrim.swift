@@ -19,6 +19,18 @@ struct LockScreenClip: Equatable {
     }
 }
 
+/// The clip a newly opened video starts with.
+struct StartingClip: Equatable {
+    let start = 0.0
+    let length: Double
+    let cover: Double
+
+    init(total: Double) {
+        length = min(2.5, total)
+        cover = length * 0.75
+    }
+}
+
 /// The arithmetic of the trimmer, kept apart from the view so `ios-companion/Tests` can check it.
 struct ClipTrim {
     enum Part: Equatable { case start, end, window }

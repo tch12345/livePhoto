@@ -111,6 +111,10 @@
 "studio.mode.title" = "保留原始视频";
 "studio.mode.reencodeHint" = "将编码一次以适配锁屏";
 "studio.mode.passthroughHint" = "原样复制，画质无损";
+"studio.mute.title" = "去除声音";
+"studio.mute.help" = "生成的实况照片没有声音，画面不变。";
+"studio.keepInfo.title" = "保留日期和地点";
+"studio.keepInfo.help" = "打开：实况照片沿用视频的日期、地点和相机，“照片”会按拍摄日期排序。关闭：使用今天的日期，且不含地点。发送到安卓的照片始终使用今天的日期。";
 "studio.smooth.smallHint" = "视频较小：锁屏上可能无法播放动态";
 "studio.smooth.retryHint" = "如果提示“动态效果不可用”，请在“动态”中选择“先快后慢”。";
 "studio.create.button" = "生成实况照片";
@@ -309,3 +313,56 @@
 "check.still.late.detail" = "记录的时间略晚于该帧";
 "check.still.between.title" = "主画面位于两帧之间";
 "check.still.between.detail" = "iPhone 相机拍摄的照片通常如此";
+
+/* Best moment and several videos */
+"studio.moment.find" = "寻找最佳片段";
+"studio.moment.searching" = "正在查找…";
+"studio.moment.help" = "在前一分钟内寻找动作流畅、主画面清晰的片段";
+"studio.moment.found" = "片段已从 %.1f 秒开始";
+"studio.moment.none" = "视频太短，没有可选片段";
+"batch.title" = "多个视频";
+"batch.chooseVideos" = "多个视频…";
+"batch.intro" = "每个视频一张实况照片";
+"batch.help" = "每个视频按推荐片段生成一张实况照片。想自己选择时刻或取景，请在工作室中打开。";
+"batch.summary" = "已完成 %d/%d";
+"batch.waiting" = "等待中";
+"batch.working" = "正在转换…";
+"batch.done" = "可用于锁屏";
+"batch.convertOne" = "转换 1 个视频";
+"batch.convertAll" = "转换 %d 个视频";
+"batch.stop" = "停止";
+"batch.stopping" = "完成当前视频后停止…";
+"batch.retry" = "重试";
+"batch.remove" = "移除";
+"batch.clear" = "清空列表";
+"batch.add" = "添加视频…";
+"batch.addToPhotos" = "全部添加到“照片”";
+"batch.addedOne" = "已将 1 张实况照片添加到“照片”";
+"batch.addedToPhotos" = "已将 %d 张实况照片添加到“照片”";
+
+/* Direction, and tools for a finished Live Photo */
+"playback.title" = "播放方向";
+"playback.forward" = "正放";
+"playback.reverse" = "倒放";
+"playback.boomerang" = "来回";
+"playback.hint" = "倒放会从后往前播放片段。来回会先播放前半段，再倒回来。两者都会编码一次，并且没有声音。拼图始终正放。";
+"recent.addToPhotos" = "添加到“照片”";
+"recent.moreA11y" = "%@的更多操作";
+"recent.working" = "正在处理…";
+"tools.files" = "存储照片和视频";
+"tools.gif" = "存储 GIF";
+"tools.frames" = "存储所有画面";
+"tools.cover" = "更换封面…";
+"tools.coverTitle" = "更换封面";
+"tools.coverPicker" = "选择封面图片";
+"tools.coverNote" = "如果封面与视频差别较大，锁屏可能不会播放动态。";
+"tools.coverSave" = "另存为新的实况照片";
+"tools.done.cover" = "已另存为新的实况照片";
+"error.pictureUnreadable" = "无法打开这张图片。";
+
+/* New cover, Undo and Redo */
+"recent.newCover" = "新封面，未检查是否适合锁屏";
+"edit.undo" = "撤销";
+"edit.redo" = "重做";
+"adjust.turn" = "旋转 90°";
+"adjust.mirror" = "左右翻转";

@@ -50,6 +50,30 @@ extension View {
     }
 }
 
+/// A switch with its explanation behind "?".
+struct SwitchRow: View {
+    let title: String
+    let helpKey: String
+    @Binding var isOn: Bool
+
+    init(_ title: String, helpKey: String, isOn: Binding<Bool>) {
+        self.title = title
+        self.helpKey = helpKey
+        _isOn = isOn
+    }
+
+    var body: some View {
+        HStack(spacing: 0) {
+            Text(title)
+                .font(.subheadline.weight(.medium))
+            HelpTip(helpKey)
+            Spacer(minLength: 4)
+            Toggle(title, isOn: $isOn)
+                .labelsHidden()
+        }
+    }
+}
+
 /// A check that did not pass, with what to do about it.
 struct CheckProblemRow: View {
     let item: WallpaperCheckItem

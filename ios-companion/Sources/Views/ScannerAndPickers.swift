@@ -104,45 +104,84 @@ struct StudioVideoPicker: UIViewControllerRepresentable {
                 onCancel()
                 return
             }
-            let suggestedTitle = itemProvider.suggestedName
-            let typeId = UTType.movie.identifier
-            guard itemProvider.hasItemConformingToTypeIdentifier(typeId) else {
-                onPicked(.failure(CompanionError.invalidMedia(L10n.tr("error.unsupportedPickedVideo"))))
+            PickedFile.copy(itemProvider) { [onPicked] result in
+                DispatchQueue.main.async { onPicked(result) }
+            }
+        }
+    }
+}
+
+/// Copies a picked file into a private temporary one. The caller deletes it.
+enum PickedFile {
+    /// `problem` is the text for a file that cannot be read.
+    static func copy(
+        _ provider: NSItemProvider, as type: UTType = .movie, problem: String = "error.unreadablePickedVideo",
+        completion: @escaping (Result<(url: URL, title: String?), Error>) -> Void
+    ) {
+        let suggestedTitle = provider.suggestedName
+        let typeId = type.identifier
+        guard provider.hasItemConformingToTypeIdentifier(typeId) else {
+            completion(.failure(CompanionError.invalidMedia(L10n.tr(type == .movie ? "error.unsupportedPickedVideo" : problem))))
+            return
+        }
+        provider.loadFileRepresentation(forTypeIdentifier: typeId) { sourceURL, error in
+            guard let sourceURL else {
+                completion(.failure(error ?? CompanionError.invalidMedia(L10n.tr(problem))))
                 return
             }
-
-            itemProvider.loadFileRepresentation(forTypeIdentifier: typeId) { [onPicked] sourceURL, error in
-                if let error {
-                    DispatchQueue.main.async {
-                        onPicked(.failure(error))
-                    }
-                    return
-                }
-                guard let sourceURL else {
-                    DispatchQueue.main.async {
-                        onPicked(.failure(CompanionError.invalidMedia(L10n.tr("error.unreadablePickedVideo"))))
-                    }
-                    return
-                }
-                let ext = sourceURL.pathExtension.isEmpty ? "mov" : sourceURL.pathExtension
-                let destURL = FileManager.default.temporaryDirectory
-                    .appendingPathComponent("lp-picked-\(UUID().uuidString).\(ext)")
-                do {
-                    if FileManager.default.fileExists(atPath: destURL.path) {
-                        try FileManager.default.removeItem(at: destURL)
-                    }
-                    try FileManager.default.copyItem(at: sourceURL, to: destURL)
-                    let fallbackName = (sourceURL.lastPathComponent as NSString).deletingPathExtension
-                    let title = (suggestedTitle?.isEmpty == false) ? suggestedTitle : fallbackName
-                    DispatchQueue.main.async {
-                        onPicked(.success((destURL, title)))
-                    }
-                } catch {
-                    DispatchQueue.main.async {
-                        onPicked(.failure(error))
-                    }
-                }
+            let ext = sourceURL.pathExtension.isEmpty ? "mov" : sourceURL.pathExtension
+            let destURL = FileManager.default.temporaryDirectory
+                .appendingPathComponent("lp-picked-\(UUID().uuidString).\(ext)")
+            do {
+                try FileManager.default.copyItem(at: sourceURL, to: destURL)
+                let fallbackName = (sourceURL.lastPathComponent as NSString).deletingPathExtension
+                completion(.success((destURL, suggestedTitle?.isEmpty == false ? suggestedTitle : fallbackName)))
+            } catch {
+                try? FileManager.default.removeItem(at: destURL)
+                completion(.failure(error))
             }
+        }
+    }
+}
+
+// MARK: - Several Videos (Photos Library)
+
+/// Picks videos for `BatchQueue`. Nothing is copied yet: every video is fetched when it is its turn.
+struct BatchVideoPicker: UIViewControllerRepresentable {
+    let limit: Int
+    /// Empty when the picker was cancelled.
+    let onPicked: ([BatchQueue.Source]) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(onPicked: onPicked) }
+
+    func makeUIViewController(context: Context) -> PHPickerViewController {
+        // With the library the results carry an identifier. It needs no permission.
+        var config = PHPickerConfiguration(photoLibrary: .shared())
+        config.selectionLimit = max(1, limit)
+        config.selection = .ordered
+        config.filter = .videos
+        config.preferredAssetRepresentationMode = .current
+        let picker = PHPickerViewController(configuration: config)
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateUIViewController(_ uiViewController: PHPickerViewController, context: Context) {}
+
+    final class Coordinator: NSObject, PHPickerViewControllerDelegate {
+        private let onPicked: ([BatchQueue.Source]) -> Void
+
+        init(onPicked: @escaping ([BatchQueue.Source]) -> Void) { self.onPicked = onPicked }
+
+        func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
+            onPicked(results.map { result in
+                nonisolated(unsafe) let provider = result.itemProvider
+                return BatchQueue.Source(id: result.assetIdentifier, name: provider.suggestedName ?? "LivePhoto") {
+                    try await withCheckedThrowingContinuation { continuation in
+                        PickedFile.copy(provider) { continuation.resume(with: $0.map(\.url)) }
+                    }
+                }
+            })
         }
     }
 }

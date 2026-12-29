@@ -31,6 +31,7 @@ struct StudioVideoMetadata: Equatable, Sendable {
     let isHDR: Bool
     let rotationDegrees: Int
     let hasAudio: Bool
+    var source = SourceInfo()
 
     var displayTitle: String {
         let stem = (fileName as NSString).deletingPathExtension

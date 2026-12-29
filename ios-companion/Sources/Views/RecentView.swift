@@ -1,3 +1,4 @@
+import AVFoundation
 import SwiftUI
 import UIKit
 
@@ -10,6 +11,16 @@ struct RecentView: View {
 
     @State private var confirmClearAll = false
     @State private var isCheckingLivePhoto = false
+    @State private var isWorking = false
+    @State private var note: String?
+    @State private var isProblem = false
+    @State private var shared: SharedFiles?
+    @State private var changingCover: RecentItem?
+
+    private struct SharedFiles: Identifiable {
+        let id = UUID()
+        let urls: [URL]
+    }
 
     var body: some View {
         Group {
@@ -45,7 +56,19 @@ struct RecentView: View {
         }
         .background(Color(uiColor: .systemGroupedBackground))
         .navigationTitle(L10n.tr("nav.recentTitle"))
+        .safeAreaInset(edge: .bottom, spacing: 0) { statusBar }
         .sheet(isPresented: $isCheckingLivePhoto) { LivePhotoCheckView() }
+        // The files are only for sharing, so they go when the sheet is gone.
+        .sheet(item: $shared, onDismiss: LivePhotoTools.clearShared) { files in
+            ShareSheet(files: files.urls) { shared = nil }.ignoresSafeArea()
+        }
+        .sheet(item: $changingCover) { item in
+            if let movieURL = recentStore.videoURL(for: item) {
+                ChangeCoverView(item: item, movieURL: movieURL, recentStore: recentStore) {
+                    (note, isProblem) = (L10n.tr("tools.done.cover"), false)
+                }
+            }
+        }
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
                 Button { isCheckingLivePhoto = true } label: { Image(systemName: "checkmark.seal") }
@@ -153,29 +176,103 @@ struct RecentView: View {
                 if !item.wallpaperReady {
                     HStack(spacing: 4) {
                         Image(systemName: "exclamationmark.triangle.fill")
-                        Text(L10n.tr("recent.photosOnly"))
+                        Text(L10n.tr(item.hasNewCover == true ? "recent.newCover" : "recent.photosOnly"))
                     }
                     .font(.caption)
                     .foregroundStyle(Color.orange)
                 }
             }
+            .lineLimit(2)
+            .minimumScaleFactor(0.8)
+            .layoutPriority(1)
 
-            Spacer(minLength: 4)
+            Spacer(minLength: 0)
 
             if let photoURL = recentStore.photoURL(for: item),
                let videoURL = recentStore.videoURL(for: item) {
-                Button {
-                    onSendToAndroid(photoURL, videoURL, item.title)
-                } label: {
-                    Image(systemName: "qrcode")
-                        .font(.subheadline.weight(.semibold))
-                        .frame(width: 44, height: 44)
+                HStack(spacing: 0) {
+                    Button {
+                        onSendToAndroid(photoURL, videoURL, item.title)
+                    } label: {
+                        Image(systemName: "qrcode")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(width: 44, height: 44)
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel(L10n.tr("recent.sendAndroidA11y", item.title))
+
+                    Menu {
+                        menuItems(item, photoURL: photoURL, movieURL: videoURL)
+                    } label: {
+                        Image(systemName: "ellipsis")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .disabled(isWorking)
+                    .accessibilityLabel(L10n.tr("recent.moreA11y", item.title))
                 }
-                .buttonStyle(.borderless)
-                .accessibilityLabel(L10n.tr("recent.sendAndroidA11y", item.title))
+                .padding(.trailing, -12)
             }
         }
         .padding(.vertical, 4)
+    }
+
+    // MARK: - Tools
+
+    @ViewBuilder
+    private func menuItems(_ item: RecentItem, photoURL: URL, movieURL: URL) -> some View {
+        Button {
+            work {
+                let info = try await SourceInfo.read(from: AVURLAsset(url: movieURL), usesClock: false)
+                try await PhotosSaver.add(photoURL: photoURL, videoURL: movieURL, info: info)
+                note = L10n.tr("batch.addedOne")
+            }
+        } label: { Label(L10n.tr("recent.addToPhotos"), systemImage: "photo.badge.plus") }
+        Divider()
+        Button {
+            share { try LivePhotoTools.files(photoURL: photoURL, movieURL: movieURL, title: item.title) }
+        } label: { Label(L10n.tr("tools.files"), systemImage: "doc.on.doc") }
+        Button {
+            share { [try await LivePhotoTools.gif(of: movieURL, title: item.title)] }
+        } label: { Label(L10n.tr("tools.gif"), systemImage: "square.stack.3d.forward.dottedline") }
+        Button {
+            share { try await LivePhotoTools.frames(of: movieURL) }
+        } label: { Label(L10n.tr("tools.frames"), systemImage: "film") }
+        Divider()
+        Button { changingCover = item } label: { Label(L10n.tr("tools.cover"), systemImage: "photo") }
+    }
+
+    private func share(_ make: @escaping @Sendable () async throws -> [URL]) {
+        work { shared = SharedFiles(urls: try await Task.detached(priority: .userInitiated) { try await make() }.value) }
+    }
+
+    /// One at a time.
+    private func work(_ action: @escaping () async throws -> Void) {
+        guard !isWorking else { return }
+        (isWorking, note, isProblem) = (true, nil, false)
+        Task {
+            do { try await action() } catch { (note, isProblem) = (error.localizedDescription, true) }
+            isWorking = false
+        }
+    }
+
+    @ViewBuilder
+    private var statusBar: some View {
+        if isWorking || note != nil {
+            HStack(spacing: 10) {
+                if isWorking {
+                    ProgressView()
+                    Text(L10n.tr("recent.working"))
+                } else if let note {
+                    Text(note).foregroundStyle(isProblem ? Color.red : Color.primary)
+                }
+            }
+            .font(.subheadline)
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .padding(.horizontal, 16)
+            .background(.bar)
+        }
     }
 
     @ViewBuilder

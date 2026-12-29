@@ -2,11 +2,13 @@ import SwiftUI
 import UIKit
 
 /// Trims the clip: two handles, the bar between them, and 0.1 s buttons for the last bit.
-/// The strip is a close-up around the clip; the thin bar below it is the whole video.
+/// The strip is a close-up around the clip; the bar with pictures below it is the whole video.
 struct ClipTrimmer: View {
     let trim: ClipTrim
     let span: ClipTrim.Span
     let coverSec: Double
+    /// Pictures of the whole video, empty until the first one is read.
+    let filmstrip: [UIImage]
     let isIdeal: Bool
     let onChange: (ClipTrim.Span, ClipTrim.Part) -> Void
     /// True while a finger holds the trimmer, so the page can stop scrolling.
@@ -166,8 +168,16 @@ struct ClipTrimmer: View {
             let clipWidth = max(12, width * CGFloat(span.length / trim.total))
             let clipX = inset + (width - clipWidth) * CGFloat(span.start / max(0.01, trim.total - span.length))
             ZStack(alignment: .leading) {
-                Capsule().fill(Color.primary.opacity(0.12)).frame(height: 6).padding(.horizontal, inset)
-                Capsule().fill(Color.accentColor).frame(width: clipWidth, height: isScrubbing ? 14 : 10).offset(x: clipX)
+                FilmstripBar(pictures: filmstrip)
+                    .frame(width: width, height: 32)
+                    .offset(x: inset)
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(Color.accentColor.opacity(isScrubbing ? 0.34 : 0.2))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Color.accentColor, lineWidth: 3)
+                    }
+                    .frame(width: clipWidth, height: isScrubbing ? 40 : 36)
+                    .offset(x: clipX)
             }
             .frame(maxHeight: .infinity)
             .contentShape(Rectangle())
@@ -228,6 +238,25 @@ struct ClipTrimmer: View {
         guard next != span else { return }
         ticks.frameChanged()
         onChange(next, part)
+    }
+}
+
+/// Pictures of the whole video side by side. Its size never depends on them, so nothing moves when they arrive.
+private struct FilmstripBar: View {
+    let pictures: [UIImage]
+
+    var body: some View {
+        HStack(spacing: 0) {
+            ForEach(pictures.indices, id: \.self) { index in
+                Color.clear
+                    .overlay { Image(uiImage: pictures[index]).resizable().aspectRatio(contentMode: .fill) }
+                    .clipped()
+            }
+        }
+        .opacity(0.8)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color.primary.opacity(0.12))
+        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
     }
 }
 

@@ -9,6 +9,11 @@ enum SmoothMotion {
     /// A shaky 360×480 clip failed at its own size even when slowed, and passed at 720×960.
     static let smallestLongSide = 960
 
+    /// Small videos start with a motion curve, because the Lock Screen refuses most of them without one.
+    static func startingStrength(width: Int, height: Int) -> Double {
+        enlargedSize(width: width, height: height) == nil ? 0 : strength
+    }
+
     /// The enlarged size for a video that is too small, or nil when it is large enough.
     static func enlargedSize(width: Int, height: Int) -> PixelSize? {
         let longSide = max(width, height)

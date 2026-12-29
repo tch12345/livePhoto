@@ -19,16 +19,19 @@ struct StudioFramingView: View {
             sizeSlider
             if viewModel.edit.isCollage {
                 buttons {
-                    actionButton("collage.resetPanel") { viewModel.setFraming(Framing()) }
-                        .disabled(viewModel.framing == Framing())
+                    actionButton("collage.resetPanel") { viewModel.resetPanel() }
+                        .disabled(!viewModel.canResetPanel)
                     if viewModel.activePanel > 0 {
                         actionButton("collage.remove") { viewModel.removeCollageVideo(viewModel.activePanel) }
+                    } else {
+                        turnButtons
                     }
                 }
             } else {
                 buttons {
                     actionButton("adjust.fill") { viewModel.setFraming(Framing()) }
                     actionButton("adjust.fit") { viewModel.setFraming(Framing(zoom: viewModel.fitZoom)) }
+                    turnButtons
                 }
                 HStack {
                     Text(L10n.tr("adjust.background")).font(.subheadline)
@@ -141,6 +144,22 @@ struct StudioFramingView: View {
         HStack(spacing: 8) { content() }
     }
 
+    /// They turn the main video.
+    @ViewBuilder
+    private var turnButtons: some View {
+        iconButton("adjust.turn", "rotate.right", viewModel.turnRight)
+        iconButton("adjust.mirror", "arrow.left.and.right.righttriangle.left.righttriangle.right", viewModel.flip)
+    }
+
+    private func iconButton(_ key: String, _ symbol: String, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol).font(.subheadline.weight(.medium)).frame(minWidth: 24, minHeight: 32)
+        }
+        .buttonStyle(.bordered)
+        .frame(minWidth: 44, minHeight: 44)
+        .accessibilityLabel(L10n.tr(key))
+    }
+
     private func actionButton(_ key: String, _ action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(L10n.tr(key))
@@ -198,7 +217,39 @@ struct StudioMotionView: View {
                     .frame(minWidth: 46, alignment: .trailing)
             }
             .frame(minHeight: 44)
+
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 0) {
+                    directionLabel
+                    Spacer(minLength: 4)
+                    directionPicker.fixedSize()
+                }
+                .frame(minHeight: 44)
+                VStack(alignment: .leading, spacing: 0) {
+                    directionLabel
+                    directionPicker
+                }
+            }
         }
+    }
+
+    private var directionLabel: some View {
+        HStack(spacing: 0) {
+            Text(L10n.tr("playback.title")).font(.subheadline).lineLimit(1)
+            HelpTip("playback.hint")
+        }
+    }
+
+    /// A collage always plays forward.
+    private var directionPicker: some View {
+        Picker(L10n.tr("playback.title"), selection: Binding(get: { viewModel.edit.direction }, set: viewModel.setPlayback)) {
+            Text(L10n.tr("playback.forward")).tag(Playback.forward)
+            Text(L10n.tr("playback.reverse")).tag(Playback.reverse)
+            Text(L10n.tr("playback.boomerang")).tag(Playback.boomerang)
+        }
+        .pickerStyle(.segmented)
+        .disabled(viewModel.edit.isCollage)
+        .opacity(viewModel.edit.isCollage ? 0.45 : 1)
     }
 
     /// Time runs to the right, the shown moment of the video upwards. The gold line is the main frame.

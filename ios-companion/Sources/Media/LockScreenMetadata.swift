@@ -136,10 +136,15 @@ enum LockScreenMetadata {
 
     /// Creates a top-level QuickTime `content.identifier` metadata item.
     static func makeContentIdentifierItem(assetId: String) -> AVMetadataItem {
+        makeMovieItem("com.apple.quicktime.content.identifier", assetId)
+    }
+
+    /// Creates a top-level QuickTime text item.
+    static func makeMovieItem(_ key: String, _ value: String) -> AVMetadataItem {
         let item = AVMutableMetadataItem()
         item.keySpace = .quickTimeMetadata
-        item.key = "com.apple.quicktime.content.identifier" as NSString
-        item.value = assetId as NSString
+        item.key = key as NSString
+        item.value = value as NSString
         item.dataType = kCMMetadataBaseDataType_UTF8 as String
         return item
     }

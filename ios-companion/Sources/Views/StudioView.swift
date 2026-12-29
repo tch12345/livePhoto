@@ -30,6 +30,12 @@ struct StudioView: View {
         .navigationBarTitleDisplayMode(horizontalSizeClass == .regular ? .inline : .large)
         .toolbar {
             if viewModel.metadata != nil {
+                ToolbarItemGroup(placement: .navigationBarLeading) {
+                    stepButton("edit.undo", "arrow.uturn.backward", shortcut: .command, viewModel.undo)
+                        .disabled(!viewModel.canUndo || viewModel.isCreating)
+                    stepButton("edit.redo", "arrow.uturn.forward", shortcut: [.command, .shift], viewModel.redo)
+                        .disabled(!viewModel.canRedo || viewModel.isCreating)
+                }
                 ToolbarItemGroup(placement: .navigationBarTrailing) {
                     Button(role: .destructive) {
                         viewModel.resetWorkspace()
@@ -49,6 +55,12 @@ struct StudioView: View {
                         } label: {
                             Label(L10n.tr("studio.menu.files"), systemImage: "folder")
                         }
+                        Button {
+                            viewModel.openBatch()
+                        } label: {
+                            Label(L10n.tr("batch.chooseVideos"), systemImage: "square.stack")
+                        }
+                        .disabled(viewModel.isCreating)
                     } label: {
                         Label(L10n.tr("studio.menu.switch"), systemImage: "video.badge.plus")
                     }
@@ -88,13 +100,28 @@ struct StudioView: View {
                 }
             )
         }
+        .sheet(isPresented: $viewModel.isShowingBatch) {
+            BatchView(batch: viewModel.batch, recentStore: recentStore)
+        }
         .onChange(of: viewModel.previewMode) { _ in viewModel.player.stop() }
-        .onDisappear { viewModel.player.stop() }
+        .onDisappear { viewModel.stopPlayback() }
         .fullScreenCover(isPresented: $isShowingFullscreen) {
             if let meta = viewModel.metadata {
                 fullscreenInspectSheet(meta: meta)
             }
         }
+    }
+
+    private func stepButton(
+        _ key: String, _ symbol: String, shortcut: EventModifiers, _ action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .keyboardShortcut("z", modifiers: shortcut)
+        .accessibilityLabel(L10n.tr(key))
     }
 
     // MARK: - Empty Landing State
@@ -151,6 +178,10 @@ struct StudioView: View {
                                 .frame(minHeight: 48)
                         }
                         .buttonStyle(.bordered)
+
+                        Button(L10n.tr("batch.chooseVideos")) { viewModel.openBatch() }
+                            .font(.subheadline)
+                            .frame(minHeight: 44)
                     }
                     .frame(maxWidth: 420)
                 }
@@ -317,7 +348,7 @@ struct StudioView: View {
                             viewModel: viewModel,
                             player: viewModel.player,
                             isAdjustable: viewModel.tool == .framing && !viewModel.losslessPassthrough,
-                            onHold: { isHoldingTimeline = $0 }
+                            onHold: hold
                         )
                     } else {
                         VStack(spacing: 8) {
@@ -333,7 +364,7 @@ struct StudioView: View {
                         lockScreenClockOverlay
                     }
 
-                    if viewModel.isUpdatingPreview {
+                    if viewModel.isUpdatingPreview || viewModel.isPreparingPlayback {
                         VStack {
                             HStack {
                                 Spacer()
@@ -349,7 +380,7 @@ struct StudioView: View {
                     }
                 }
                 .aspectRatio(
-                    viewModel.previewMode == .lockScreen ? (ClipEdit.canvas.width / ClipEdit.canvas.height) : min(max(meta.aspectRatio, 0.56), 1.85),
+                    viewModel.previewMode == .lockScreen ? (ClipEdit.canvas.width / ClipEdit.canvas.height) : min(max(shownRatio, 0.56), 1.85),
                     contentMode: .fit
                 )
                 .frame(maxHeight: maxStageHeight)
@@ -490,7 +521,7 @@ struct StudioView: View {
                     }
                 }
                 .aspectRatio(
-                    viewModel.previewMode == .lockScreen ? (ClipEdit.canvas.width / ClipEdit.canvas.height) : min(max(meta.aspectRatio, 0.56), 1.85),
+                    viewModel.previewMode == .lockScreen ? (ClipEdit.canvas.width / ClipEdit.canvas.height) : min(max(shownRatio, 0.56), 1.85),
                     contentMode: .fit
                 )
                 .clipShape(RoundedRectangle(cornerRadius: viewModel.previewMode == .lockScreen ? 36 : 16, style: .continuous))
@@ -502,7 +533,7 @@ struct StudioView: View {
 
                 Spacer(minLength: 4)
 
-                Text("\(meta.width)×\(meta.height) · \(L10n.tr("studio.meta.fps", meta.fps)) · \(formatTime(viewModel.durationSec)) · \(formatTime(viewModel.keyframeSec))")
+                Text("\(viewModel.shownSize.width)×\(viewModel.shownSize.height) · \(L10n.tr("studio.meta.fps", meta.fps)) · \(formatTime(viewModel.durationSec)) · \(formatTime(viewModel.keyframeSec))")
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(Color.white.opacity(0.75))
                     .padding(.bottom, 14)
@@ -511,9 +542,11 @@ struct StudioView: View {
         .preferredColorScheme(.dark)
     }
 
+    private var shownRatio: CGFloat { CGFloat(viewModel.shownSize.width) / CGFloat(max(1, viewModel.shownSize.height)) }
+
     private func videoLine(_ meta: StudioVideoMetadata) -> String {
         var parts = [
-            "\(meta.width)×\(meta.height)",
+            "\(viewModel.shownSize.width)×\(viewModel.shownSize.height)",
             L10n.tr("studio.meta.fps", meta.fps),
             meta.codec.uppercased(),
             formatTime(meta.durationSec)
@@ -545,14 +578,19 @@ struct StudioView: View {
             case .timeline:
                 timelineTools(meta: meta)
             case .framing:
-                adjustments { StudioFramingView(viewModel: viewModel, onHold: { isHoldingTimeline = $0 }) }
+                adjustments { StudioFramingView(viewModel: viewModel, onHold: hold) }
             case .motion:
                 adjustments {
-                    StudioMotionView(viewModel: viewModel, player: viewModel.player, onHold: { isHoldingTimeline = $0 })
+                    StudioMotionView(viewModel: viewModel, player: viewModel.player, onHold: hold)
                 }
             }
         }
         .quietCard()
+    }
+
+    private func hold(_ isHeld: Bool) {
+        isHoldingTimeline = isHeld
+        viewModel.setHolding(isHeld)
     }
 
     /// "Keep original video" copies the video as it is, so nothing here applies to it.
@@ -581,10 +619,13 @@ struct StudioView: View {
                 ),
                 span: ClipTrim.Span(start: viewModel.startSec, end: viewModel.startSec + viewModel.durationSec),
                 coverSec: viewModel.keyframeSec,
+                filmstrip: viewModel.filmstrip,
                 isIdeal: viewModel.isDurationIdeal,
                 onChange: { viewModel.updateRange($0, moving: $1) },
                 onHold: holdTimeline
             )
+
+            if viewModel.canFindMoment { momentRow }
 
             // 2. Cover Frame slider
             VStack(alignment: .leading, spacing: 4) {
@@ -627,8 +668,30 @@ struct StudioView: View {
         }
     }
 
+    /// Always as high as its button, so the note can come and go without moving the page.
+    private var momentRow: some View {
+        HStack(spacing: 0) {
+            Button {
+                viewModel.findBestMoment()
+            } label: {
+                Text(L10n.tr(viewModel.isFindingMoment ? "studio.moment.searching" : "studio.moment.find"))
+                    .font(.subheadline)
+                    .fixedSize()
+                    .frame(minHeight: 44)
+            }
+            .disabled(viewModel.isFindingMoment || viewModel.isCreating)
+            HelpTip("studio.moment.help")
+            Text(viewModel.momentNote ?? "")
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(.secondary)
+                .lineLimit(2)
+                .frame(maxWidth: .infinity, alignment: .trailing)
+        }
+        .frame(height: 44)
+    }
+
     private func holdTimeline(_ isHeld: Bool) {
-        isHoldingTimeline = isHeld
+        hold(isHeld)
         viewModel.setScrubbing(isHeld)
     }
 
@@ -656,14 +719,16 @@ private struct PreviewButtons: View {
     @ObservedObject var viewModel: StudioViewModel
     @ObservedObject var player: StudioPlayer
 
+    private var isPlaying: Bool { player.isPlaying || viewModel.isPreparingPlayback }
+
     var body: some View {
         HStack(spacing: 0) {
             Button { viewModel.togglePlayback() } label: {
-                Image(systemName: player.isPlaying ? "stop.fill" : "play.fill")
+                Image(systemName: isPlaying ? "stop.fill" : "play.fill")
                     .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
             }
-            .accessibilityLabel(L10n.tr(player.isPlaying ? "preview.stop" : "preview.play"))
+            .accessibilityLabel(L10n.tr(isPlaying ? "preview.stop" : "preview.play"))
             Button { viewModel.toggleLoop() } label: {
                 Image(systemName: "repeat")
                     .foregroundStyle(player.loops ? Color.accentColor : Color.secondary)

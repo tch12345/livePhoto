@@ -22,12 +22,24 @@ Built natively for both **iPhone** (`TabView`) and **iPad** (`NavigationSplitVie
    - Keyframe alignment inside `[start, start + duration]`
    - Portrait vs. Landscape framing guidance
    - One-tap **Auto-Adjust for Lock Screen (一键自动适配锁屏)** with transparent before → after change list
+   - **Find Best Moment** (videos over 3.5 s): looks through the first minute (`spec/best-moment.json`)
+   - **Remove sound** (only for a video with sound) and **Keep date and place** (only when the video names a valid one)
 6. Tap **Create & Save Live Photo (生成并存入相册)**:
    - Writes full-resolution HEIC/JPEG cover still with Apple `MakerApple["17"] = assetId`
    - Losslessly passes through H.264/HEVC streams untouched when compatible, or performs a single-pass Rec. 709 high-bitrate HEVC encode when Lock Screen size/FPS adaptation is needed
    - Injects **all 3 Apple Lock Screen metadata entries** (`com.apple.quicktime.content.identifier`, `still-image-time` + `live-photo-still-image-transform`, and per-frame `live-photo-info`)
    - Reopens and verifies the finalized `.mov` (metadata presence + real frame count) before saving natively into Photos via `PHAssetCreationRequest`
    - Caches the finished pair in `Application Support/LivePhotoStudio/RecentMedia/` so you can immediately tap **发给安卓 (QR) / Send to Android** without re-exporting from Photos!
+
+---
+
+**Rotate and flip** (under Framing) turn the main video; it is encoded once and keeps its sound.
+
+**Undo and Redo** cover trimming, the main frame, framing, collage, motion and "Keep original video" (⌘Z and ⇧⌘Z on a keyboard).
+
+**Direction** (under Motion): forward, reverse or bounce. The last two are encoded once and have no sound.
+
+**Several videos…** converts a whole selection one after another with the choices a newly opened video starts with. Each video is copied only when it is its turn, and the results are added to Photos together at the end.
 
 ---
 
@@ -45,7 +57,7 @@ Works completely offline over the **same Wi-Fi** or **Personal Hotspot** (`bridg
 
 ## 4. Recent Library (最近)
 
-Atomically persists recent Studio creations and Android/PC imports in `Application Support/LivePhotoStudio/recent.json` (preserving damaged files as `recent.damaged-*.json` instead of overwriting them), with one-tap Android QR re-sharing and swipe-to-delete.
+Atomically persists recent Studio creations and Android/PC imports in `Application Support/LivePhotoStudio/recent.json` (preserving damaged files as `recent.damaged-*.json` instead of overwriting them), with one-tap Android QR re-sharing and swipe-to-delete. The menu of an entry adds it to Photos again, shares it as a GIF, as single pictures or as photo and video, and makes a copy with another cover.
 
 ---
 
@@ -62,6 +74,9 @@ ios-companion/
     │   └── LivePhotoReceiverApp.swift     # @main entry point, ViewModels/Store wiring & deep-link (.onOpenURL)
     ├── Models/
     │   ├── BridgeModels.swift             # Transfer models, manifest, active session & CompanionError
+    │   ├── Playback.swift                 # Direction of the clip and the order of its frames
+    │   ├── BestMoment.swift               # Which part of a long video is worth a Live Photo
+    │   ├── SourceInfo.swift               # Date, place and camera of the video: what counts as known
     │   ├── ClipEdit.swift                 # Framing, collage and motion curve maths, shared with the desktop app
     │   └── WallpaperReadiness.swift       # Pure-Foundation Lock Screen readiness rules & AutoAdjustPlan
     ├── Storage/
@@ -70,6 +85,11 @@ ios-companion/
     │   └── MotionPhotoCodec.swift         # Pure-Swift XMP v2+v1 & Samsung SEFT MotionPhoto_Data codec
     ├── Media/
     │   ├── ImageEncoder.swift             # Clean single-stream JPEG, thumbnails & MakerApple["17"]
+    │   ├── SourceInfoFiles.swift          # Reads them and writes EXIF, GPS and QuickTime items
+    │   ├── MomentScanner.swift            # Reads the first minute in small gray pictures for BestMoment
+    │   ├── LivePhotoTools.swift           # GIF, single pictures, files to share, another cover
+    │   ├── PhotosSaver.swift              # Adds a finished pair to Photos with its date and place
+    │   ├── Filmstrip.swift                # Small pictures of the whole video for the trimmer
     │   ├── LockScreenMetadata.swift       # QuickTime content ID, still-image-time & per-frame live-photo-info
     │   ├── VideoStudioEngine.swift        # On-device probe, preview, passthrough/HEVC Lock Screen creator & verifier
     │   ├── LivePhotoAssembler.swift       # Android Motion Photo -> iOS Live Photo remuxer & PhotoKit save
@@ -81,6 +101,7 @@ ios-companion/
     │   ├── LocalHTTPServer.swift          # Network.framework NWListener server & connection lifecycle
     │   └── PCBridgeClient.swift           # PC <-> iPhone/iPad manifest download & unmodified pair upload
     ├── ViewModels/
+    │   ├── BatchQueue.swift               # Several videos, one after the other
     │   ├── StudioPlayer.swift             # Preview playback: wake-up, curve speed, loop
     │   ├── StudioViewModel.swift          # @MainActor ObservableObject Studio workspace state machine
     │   └── BridgeViewModel.swift          # @MainActor ObservableObject 4-mode Transfer + local-pair handoff
@@ -90,6 +111,8 @@ ios-companion/
         ├── StudioAdjustViews.swift        # Framing and Motion tabs
         ├── StudioView.swift               # Two-column (regular) / vertical (compact) Studio stage & trimmer
         ├── StudioInspectorView.swift      # Result, Lock Screen checks (passed ones folded), Create bar with the verdict
+        ├── RecentToolViews.swift          # Share sheet and the page for another cover
+        ├── BatchView.swift                # The list of several videos
         ├── QuietViews.swift               # "?" help button and the shared card style
         ├── RecentView.swift               # Recent creations & imports with quick Android QR handoff
         ├── ContentView.swift              # TransferView hosting all 4 cross-platform transfer modes

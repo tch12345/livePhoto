@@ -111,6 +111,10 @@
 "studio.mode.title" = "Keep original video";
 "studio.mode.reencodeHint" = "Encoded once to fit the Lock Screen";
 "studio.mode.passthroughHint" = "Copied as it is, with no quality loss";
+"studio.mute.title" = "Remove sound";
+"studio.mute.help" = "The Live Photo is made without its sound. The picture is not changed.";
+"studio.keepInfo.title" = "Keep date and place";
+"studio.keepInfo.help" = "On: the Live Photo gets the date, place and camera of the video, so Photos sorts it by the day it was filmed. Off: it gets today’s date and no place. A photo sent to Android always gets today’s date.";
 "studio.smooth.smallHint" = "Small video: motion may not work on the Lock Screen";
 "studio.smooth.retryHint" = "If it says “Motion Not Available”, choose Fast Start under Motion.";
 "studio.create.button" = "Create Live Photo";
@@ -309,3 +313,56 @@
 "check.still.late.detail" = "Its time starts just after the frame";
 "check.still.between.title" = "Main frame lies between two frames";
 "check.still.between.detail" = "Normal for photos taken with the iPhone camera";
+
+/* Best moment and several videos */
+"studio.moment.find" = "Find Best Moment";
+"studio.moment.searching" = "Looking…";
+"studio.moment.help" = "Looks through the first minute for smooth motion and a sharp main frame";
+"studio.moment.found" = "Clip set to start at %.1fs";
+"studio.moment.none" = "This video is too short to choose from";
+"batch.title" = "Several Videos";
+"batch.chooseVideos" = "Several videos…";
+"batch.intro" = "One Live Photo per video";
+"batch.help" = "Each video becomes one Live Photo with its recommended clip. To choose the moment or the framing yourself, open a video in the Studio.";
+"batch.summary" = "%d of %d finished";
+"batch.waiting" = "Waiting";
+"batch.working" = "Converting…";
+"batch.done" = "Ready for Lock Screen";
+"batch.convertOne" = "Convert 1 Video";
+"batch.convertAll" = "Convert %d Videos";
+"batch.stop" = "Stop";
+"batch.stopping" = "Finishing this one…";
+"batch.retry" = "Try Again";
+"batch.remove" = "Remove";
+"batch.clear" = "Clear List";
+"batch.add" = "Add Videos…";
+"batch.addToPhotos" = "Add All to Photos";
+"batch.addedOne" = "1 Live Photo added to Photos";
+"batch.addedToPhotos" = "%d Live Photos added to Photos";
+
+/* Direction, and tools for a finished Live Photo */
+"playback.title" = "Direction";
+"playback.forward" = "Forward";
+"playback.reverse" = "Reverse";
+"playback.boomerang" = "Bounce";
+"playback.hint" = "Reverse plays the clip backwards. Bounce plays its first half and then returns. Both are encoded once and have no sound. A collage always plays forward.";
+"recent.addToPhotos" = "Add to Photos";
+"recent.moreA11y" = "More for %@";
+"recent.working" = "Working…";
+"tools.files" = "Save Photo and Video";
+"tools.gif" = "Save GIF";
+"tools.frames" = "Save All Frames";
+"tools.cover" = "Change Cover…";
+"tools.coverTitle" = "Change Cover";
+"tools.coverPicker" = "Choose a picture for the cover";
+"tools.coverNote" = "The Lock Screen may refuse a cover that looks different from the video.";
+"tools.coverSave" = "Save as New Live Photo";
+"tools.done.cover" = "Saved as a new Live Photo";
+"error.pictureUnreadable" = "This picture could not be opened.";
+
+/* New cover, Undo and Redo */
+"recent.newCover" = "New cover, not checked for the Lock Screen";
+"edit.undo" = "Undo";
+"edit.redo" = "Redo";
+"adjust.turn" = "Rotate 90°";
+"adjust.mirror" = "Flip Left to Right";

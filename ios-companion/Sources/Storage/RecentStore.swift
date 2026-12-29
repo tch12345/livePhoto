@@ -46,6 +46,8 @@ struct RecentItem: Identifiable, Codable, Equatable, Sendable {
     let thumbnailFileName: String?
     let photoFileName: String?
     let videoFileName: String?
+    /// Set for a copy with another cover. The app cannot know whether the Lock Screen accepts such a cover.
+    var hasNewCover: Bool? = nil
 
     var canShareToAndroidDirectly: Bool {
         photoFileName != nil && videoFileName != nil
@@ -127,6 +129,26 @@ final class RecentStore: ObservableObject {
             videoFileName: result.videoURL.lastPathComponent
         )
         insertItem(item)
+    }
+
+    /// Keeps a copy of a Live Photo with another cover as a new entry. Like every photo that is not a frame of its movie,
+    /// it is not called ready: iOS compares the two, and the app cannot.
+    func addCopy(of item: RecentItem, movieURL: URL, withCover pictureURL: URL) async throws {
+        let directory = mediaDirectoryURL
+        let (made, preview) = try await Task.detached(priority: .userInitiated) {
+            let made = try await LivePhotoTools.copy(movieURL: movieURL, withCover: pictureURL, to: directory)
+            return (made, ImageEncoder.makePreviewJPEG(from: made.photoURL, maxPixelSize: 900))
+        }.value
+        let thumbnail = directory.appendingPathComponent("\(made.photoURL.deletingPathExtension().lastPathComponent)-thumb.jpg")
+        let hasThumbnail = (try? preview?.write(to: thumbnail, options: .atomic)) != nil
+        insertItem(RecentItem(
+            id: UUID(), createdAt: Date(), title: item.title, kind: item.kind, width: item.width, height: item.height,
+            durationSec: item.durationSec, fps: item.fps, frameCount: item.frameCount, mode: item.mode,
+            wallpaperReady: false, wallpaperScore: item.wallpaperScore,
+            thumbnailFileName: hasThumbnail ? thumbnail.lastPathComponent : nil,
+            photoFileName: made.photoURL.lastPathComponent, videoFileName: made.videoURL.lastPathComponent,
+            hasNewCover: true
+        ))
     }
 
     func recordImportedTransfer(

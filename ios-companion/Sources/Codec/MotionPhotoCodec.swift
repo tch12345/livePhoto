@@ -39,8 +39,8 @@ struct MotionPhotoCodec: MotionPhotoCoding {
 
     /// Strips any pre-existing XMP APP1 segment while preserving EXIF, injects Google XMP v2 + v1
     /// Motion Photo metadata, and appends Samsung's SEFT trailer (`MotionPhoto_Data` +
-    /// `MotionPhoto_Version="mpv3"` + `SEFH`/`SEFT`) so the output plays natively in BOTH
-    /// Samsung Gallery (One UI) AND Google Photos / Pixel / Xiaomi / OPPO / vivo.
+    /// `MotionPhoto_Version="mpv3"` + `SEFH`/`SEFT`) for Samsung Gallery (One UI) and Google Photos / Pixel.
+    /// `AndroidBrands` adds the marks for Xiaomi, OPPO and vivo.
     static func build(jpegData: Data, mp4Data: Data, keyframeOffsetSec: Double) throws -> Data {
         let jpeg = [UInt8](jpegData)
         guard jpeg.count >= 4, jpeg[0] == 0xFF, jpeg[1] == 0xD8 else {
@@ -75,6 +75,7 @@ struct MotionPhotoCodec: MotionPhotoCoding {
             "xmlns:GCamera=\"http://ns.google.com/photos/1.0/camera/\" " +
             "xmlns:Container=\"http://ns.google.com/photos/1.0/container/\" " +
             "xmlns:Item=\"http://ns.google.com/photos/1.0/container/item/\" " +
+            AndroidBrands.xmp(ptsUs: ptsUs, videoLength: xmpVideoLen) +
             "GCamera:MotionPhoto=\"1\" " +
             "GCamera:MotionPhotoVersion=\"1\" " +
             "GCamera:MotionPhotoPresentationTimestampUs=\"\(ptsUs)\" " +
@@ -103,7 +104,7 @@ struct MotionPhotoCodec: MotionPhotoCoding {
         }
         let segmentLen = UInt16(payloadLen + 2)
 
-        let (cleanedJPEG, insertPos) = stripExistingXMPAndFindInsert(jpeg)
+        let (cleanedJPEG, insertPos) = stripExistingXMPAndFindInsert(AndroidBrands.addExif(to: jpeg))
 
         var out = Data()
         out.reserveCapacity(cleanedJPEG.count + 4 + payloadLen + tag1Len + tag2Len + sefhTotalLen)

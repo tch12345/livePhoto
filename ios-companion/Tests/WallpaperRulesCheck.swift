@@ -31,7 +31,11 @@ private struct Adjustments: Decodable {
         let offset: [Double]
         let stays_inside: Bool
     }
+    struct Direction: Decodable { let playback: String; let length: Double; let times: [Double]; let plan: [[Double]] }
     let canvas: [CGFloat]
+    let playback: [Direction]
+    struct Turn: Decodable { let quarter_turns: Int; let mirrored: Bool; let size: [Int]; let top_left: [Double]; let top_right: [Double] }
+    let turn: [Turn]
     let curves: [Curve]
     let collage: [Collage]
     let framing: [Placed]
@@ -49,6 +53,13 @@ private struct Repairs: Decodable {
     let received: [Received]
     let small: [Small]
     let small_strength: Double
+}
+
+private struct Moments: Decodable {
+    struct Part: Decodable { let seconds, mean, peak, sharp: Double; let cut: Double? }
+    struct Case: Decodable { let name: String; let parts: [Part]; let crisp, start, keyframe: Double? }
+    let fps: Double
+    let cases: [Case]
 }
 
 @main
@@ -198,6 +209,159 @@ private enum WallpaperRulesCheck {
         expect(trim.closeUp(of: ClipTrim.Span(start: 0, end: 2.5)).start, 0, "trimmer, close-up at the start")
         expect(ClipTrim.timeText(59.999), "01:00.00", "trimmer, time")
         expect([4.2, 64.2].map(ClipTrim.shortText), ["4.20s", "01:04.20"], "trimmer, short time")
+
+        // Date and place of the video, the same cases as source_info.rs
+        let tokyo = SourceInfo(created: "2026-05-01T18:30:00+0800", location: "+35.6595+139.7005+040.000/", make: " Apple ", model: "  ")
+        expect(tokyo.moment?.exifDate, "2026:05:01 18:30:00", "source, local time")
+        expect(tokyo.moment?.exifOffset, "+08:00", "source, time zone")
+        expect(tokyo.moment?.movieDate, "2026-05-01T18:30:00+0800", "source, movie date")
+        expect(tokyo.moment?.date, Date(timeIntervalSince1970: 1_777_631_400), "source, moment")
+        expect([tokyo.place?.latitude, tokyo.place?.longitude, tokyo.place?.altitude], [35.6595, 139.7005, 40], "source, place")
+        expect([tokyo.make, tokyo.model], ["Apple", nil], "source, camera")
+        // Android and FFmpeg write these forms.
+        let android = SourceInfo(created: "2026-05-01T10:30:00.000000Z", location: "-33.8568-070.2153/")
+        expect(android.moment?.exifOffset, "+00:00", "source, UTC")
+        expect([android.place?.latitude, android.place?.longitude, android.place?.altitude], [-33.8568, -70.2153, nil], "source, no height")
+        expect(SourceInfo(created: "2026-05-01T18:30:00-03:30").moment?.movieDate, "2026-05-01T18:30:00-0330", "source, colon in the zone")
+        for (date, place) in [
+            ("1904-01-01T00:00:00Z", "+00.0000+000.0000/"), ("1970-01-01T00:00:00Z", "+91.0000+010.0000/"),
+            ("2999-01-01T00:00:00Z", "somewhere"), ("yesterday", "+35.6595/"), ("2026-13-41T00:00:00Z", "+10.0+181.0/"),
+            ("1989-12-31T23:59:59Z", "+1x+2/"), ("2026-05-01T18:30:00", ""),
+            // Degrees and minutes: 0 degrees 30.5 minutes is not 30.5 degrees.
+            ("", "+0030.5000+00059.5000/"),
+        ] {
+            expect(SourceInfo(created: date, location: place), SourceInfo(), "source, unknown: \(date) \(place)")
+        }
+        expect(SourceInfo(make: "Apple").hasDateOrPlace, false, "source, a camera alone")
+
+        // The best moment of a long video
+        let moments = try JSONDecoder().decode(Moments.self, from: Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[4])))
+        expect(moments.cases.isEmpty, false, "best moment, examples")
+        for item in moments.cases {
+            var frames: [ScannedFrame] = []
+            for part in item.parts {
+                for index in 0..<Int((part.seconds * moments.fps).rounded()) {
+                    let cut = index == 0 ? part.cut : nil
+                    frames.append(ScannedFrame(
+                        time: Double(frames.count) / moments.fps, mean: cut ?? part.mean, peak: cut ?? part.peak, sharp: part.sharp
+                    ))
+                }
+            }
+            if let crisp = item.crisp {
+                let index = Int((crisp * moments.fps).rounded()), old = frames[index]
+                frames[index] = ScannedFrame(time: old.time, mean: old.mean, peak: old.peak, sharp: old.sharp * 2)
+            }
+            let found = BestMoment.find(in: frames, videoSec: Double(frames.count) / moments.fps)
+            let rounded = { (value: Double?) in value.map { ($0 * 1000).rounded() } }
+            expect(rounded(found?.start), rounded(item.start), "best moment, \(item.name)")
+            expect(rounded(found?.cover), rounded(item.keyframe), "best moment cover, \(item.name)")
+        }
+        expect(BestMoment.find(in: [], videoSec: 10), nil, "best moment, no frames")
+
+        // What a newly opened video starts with, in the Studio and in the list of several videos
+        expect([StartingClip(total: 9), StartingClip(total: 1)].map { [$0.start, $0.length, $0.cover] }, [[0, 2.5, 1.875], [0, 1, 0.75]], "starting clip")
+        expect([SmoothMotion.startingStrength(width: 360, height: 480), SmoothMotion.startingStrength(width: 1080, height: 1920)], [0.4, 0], "starting strength")
+
+        // Direction
+        for item in try JSONDecoder().decode(Adjustments.self, from: Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[2]))).playback {
+            let plan = Playback(rawValue: item.playback)?.plan(item.times, length: item.length) ?? []
+            let rounded = { (pair: [Double]) in pair.map { ($0 * 1e6).rounded() } }
+            expect(plan.map { rounded([Double($0.index), $0.time]) }, item.plan.map(rounded), "direction, \(item.playback) \(item.length)")
+        }
+        let even = (0..<10).map { Double($0) / 10 }
+        func main(_ playback: Playback, repeated: [Double] = [], _ wanted: Double = 0.7) -> [Double]? {
+            FrameOrder(frames: even, repeated: repeated, length: 1, wantedCover: wanted, playback: playback)
+                .map { [$0.cover, $0.sourceCover].map { ($0 * 1000).rounded() } }
+        }
+        expect(main(.forward), [700, 700], "main frame, forward")
+        expect(main(.reverse), [700, 200], "main frame, reverse")
+        expect(main(.boomerang), [700, 300], "main frame, bounce")
+        // Spaced evenly the frames start at 0, 0.14, 0.28 … 0.7, 0.8, 0.9, so the third one (0.4) runs from 0.58 to 0.72.
+        expect(main(.reverse, repeated: [0.1, 0.2]), [580, 400], "main frame, reverse without repeated frames")
+        expect(FrameOrder(frames: [], repeated: [], length: 1, wantedCover: 0, playback: .reverse) == nil, true, "main frame, no frames")
+        var turned = ClipEdit()
+        turned.playback = .reverse
+        expect([turned.isEdited, turned.isFramed], [true, false], "a direction is an edit, but keeps the shape")
+        turned.panels.append(Framing())
+        expect(turned.direction, .forward, "a collage plays forward")
+
+        // Turned videos. The numbers are the EXIF orientations: where a point (x, y) of the source is drawn.
+        let places: [UInt32: ([Double]) -> [Double]] = [
+            1: { [$0[0], $0[1]] }, 2: { [1 - $0[0], $0[1]] }, 3: { [1 - $0[0], 1 - $0[1]] }, 4: { [$0[0], 1 - $0[1]] },
+            5: { [$0[1], $0[0]] }, 6: { [1 - $0[1], $0[0]] }, 7: { [1 - $0[1], 1 - $0[0]] }, 8: { [$0[1], 1 - $0[0]] },
+        ]
+        for item in try JSONDecoder().decode(Adjustments.self, from: Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[2]))).turn {
+            var edit = ClipEdit()
+            (edit.quarterTurns, edit.mirrored) = (item.quarter_turns, item.mirrored)
+            let name = "turned \(item.quarter_turns), mirrored \(item.mirrored)"
+            let size = edit.turnedSize(width: 1920, height: 1080), place = places[edit.turn.rawValue]!
+            expect([size.width, size.height], item.size, "\(name), size")
+            expect(place([0.25, 0.25]), item.top_left, "\(name), top left")
+            expect(place([0.75, 0.25]), item.top_right, "\(name), top right")
+            expect([edit.isFramed, edit.isEdited], [false, item.quarter_turns != 0 || item.mirrored], "\(name), edit")
+            // The buttons turn what is on the screen, also when it is mirrored.
+            var next = edit
+            next.rotateRight(source: size.cgSize)
+            let (before, after) = (place([0.25, 0.4]), places[next.turn.rawValue]!([0.25, 0.4]))
+            expect(after.map { ($0 * 100).rounded() }, [1 - before[1], before[0]].map { ($0 * 100).rounded() }, "\(name), Rotate")
+        }
+        var whole = ClipEdit()
+        whole.panels[0].zoom = Framing.fitZoom(source: CGSize(width: 1920, height: 1080), panel: ClipEdit.canvas)
+        whole.rotateRight(source: CGSize(width: 1920, height: 1080))
+        expect(abs(whole.panels[0].zoom - Framing.fitZoom(source: CGSize(width: 1080, height: 1920), panel: ClipEdit.canvas)) < 1e-9, true, "the whole video stays the whole video")
+        whole.panels[0] = Framing(zoom: 2, offsetX: 0.3, offsetY: 0.1)
+        whole.flip()
+        expect(whole.panels[0], Framing(zoom: 2, offsetX: -0.3, offsetY: 0.1), "Flip keeps the part that is shown")
+
+        // Marks for other Android brands
+        struct Brands: Decodable {
+            struct Case: Decodable { let name: String; let before: String; let after: String }
+            let xmp: String
+            let exif: [Case]
+        }
+        let brands = try JSONDecoder().decode(Brands.self, from: Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[5])))
+        func bytes(_ hex: String) -> [UInt8] {
+            stride(from: 0, to: hex.count, by: 2).map { at in
+                let start = hex.index(hex.startIndex, offsetBy: at)
+                return UInt8(hex[start..<hex.index(start, offsetBy: 2)], radix: 16)!
+            }
+        }
+        func photo(_ tiff: [UInt8]) -> [UInt8] {
+            let length = tiff.count + 8
+            let exif = tiff.isEmpty ? [] : [0xFF, 0xE1, UInt8(length >> 8), UInt8(length & 0xFF)] + Array("Exif\0\0".utf8) + tiff
+            return [0xFF, 0xD8] + exif + [0xFF, 0xDA, 0, 2, 1, 2, 3, 0xFF, 0xD9]
+        }
+        expect(brands.exif.isEmpty, false, "brand marks, examples")
+        for item in brands.exif {
+            expect(AndroidBrands.addExif(to: photo(bytes(item.before))), photo(bytes(item.after)), "brand marks, \(item.name)")
+            // Cut off anywhere, it must not crash.
+            let whole = photo(bytes(item.after))
+            for length in 0..<whole.count { _ = AndroidBrands.addExif(to: Array(whole[..<length])) }
+        }
+        expect(AndroidBrands.xmp(ptsUs: 1_900_000, videoLength: 1234),
+               brands.xmp.replacingOccurrences(of: "{pts}", with: "1900000").replacingOccurrences(of: "{length}", with: "1234"), "brand marks, XMP")
+        let broken = photo([0x49, 0x49, 0x2A, 0, 0xFF, 0xFF, 0, 0])
+        expect(AndroidBrands.addExif(to: broken), broken, "brand marks, damaged photo")
+
+        // Undo, the same as tests/undo.test.mjs
+        var undo = UndoSteps<String>()
+        expect(undo.undo(), nil, "undo without a video")
+        undo.reset("a")
+        for step in ["b", "b", "c"] { undo.add(step) }
+        expect([undo.undo(), undo.undo(), undo.undo()], ["b", "a", nil], "undo")
+        expect(undo.canUndo, false, "undo at the start")
+        expect(undo.redo(), "b", "redo")
+        undo.add("d")
+        expect(undo.canRedo, false, "redo after a new change")
+        expect([undo.redo(), undo.undo()], [nil, "b"], "undo after a new change")
+        var many = UndoSteps<Int>()
+        many.reset(0)
+        for step in 1...150 { many.add(step) }
+        var last: Int?
+        while let step = many.undo() { last = step }
+        expect(last, 50, "very old steps are dropped")
+        many.reset(0)
+        expect(many.canUndo, false, "a new video starts without steps")
 
         print("\(spec.cases.count) clips checked, \(failures) differences")
         exit(failures == 0 ? 0 : 1)

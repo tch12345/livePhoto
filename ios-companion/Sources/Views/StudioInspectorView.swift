@@ -80,14 +80,7 @@ struct StudioInspectorView: View {
 
     private var outputModeCard: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 0) {
-                Text(L10n.tr("studio.mode.title"))
-                    .font(.subheadline.weight(.medium))
-                HelpTip("studio.mode.help")
-                Spacer(minLength: 4)
-                Toggle(L10n.tr("studio.mode.title"), isOn: $viewModel.losslessPassthrough)
-                    .labelsHidden()
-            }
+            SwitchRow(L10n.tr("studio.mode.title"), helpKey: "studio.mode.help", isOn: $viewModel.losslessPassthrough)
             Text(
                 viewModel.willReencodeForLockScreen
                     ? L10n.tr("studio.mode.reencodeHint")
@@ -102,7 +95,20 @@ struct StudioInspectorView: View {
                     .foregroundStyle(.orange)
                     .padding(.top, 6)
             }
+
+            if viewModel.metadata?.hasAudio == true {
+                Divider().padding(.top, 10)
+                SwitchRow(L10n.tr("studio.mute.title"), helpKey: "studio.mute.help", isOn: Binding(
+                    get: { viewModel.removesSound || !viewModel.canKeepSound }, set: { viewModel.removesSound = $0 }
+                ))
+                .disabled(!viewModel.canKeepSound)
+            }
+            if viewModel.metadata?.source.hasDateOrPlace == true {
+                Divider().padding(.top, viewModel.metadata?.hasAudio == true ? 0 : 10)
+                SwitchRow(L10n.tr("studio.keepInfo.title"), helpKey: "studio.keepInfo.help", isOn: $viewModel.keepsInfo)
+            }
         }
+        .disabled(viewModel.isCreating)
         .quietCard()
     }
 

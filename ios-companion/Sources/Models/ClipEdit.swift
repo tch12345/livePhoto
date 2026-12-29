@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import ImageIO
 
 /// How the speed changes on the way into the cover frame. The same maths as `MotionCurve` in
 /// `crates/livephoto-core/src/wallpaper.rs`; both are tested against `spec/adjustments.json`.
@@ -124,12 +125,48 @@ struct ClipEdit: Equatable, Sendable {
     /// Strength of the motion curve. 0 keeps the original speed.
     var settle = 0.0
     var curve = MotionCurve.easeOut
+    /// The chosen direction. `direction` is the one that is used.
+    var playback = Playback.forward
+    /// The main video is first turned clockwise this many quarter turns, then `mirrored` left to right.
+    var quarterTurns = 0
+    var mirrored = false
 
+    var isTurned: Bool { quarterTurns % 4 != 0 || mirrored }
+    /// Both steps in one.
+    var turn: CGImagePropertyOrientation {
+        let turns: [CGImagePropertyOrientation] = mirrored
+            ? [.upMirrored, .leftMirrored, .downMirrored, .rightMirrored] : [.up, .right, .down, .left]
+        return turns[quarterTurns % 4]
+    }
+
+    /// The size of the main video after turning. A turned video without framing keeps this shape.
+    func turnedSize(width: Int, height: Int) -> PixelSize {
+        quarterTurns % 2 == 1 ? PixelSize(width: height, height: width) : PixelSize(width: width, height: height)
+    }
+
+    /// Turns what is on the screen, so a mirrored video has to turn the other way underneath.
+    mutating func rotateRight(source: CGSize) {
+        let showsAll = !isCollage && abs(panels[0].zoom - Framing.fitZoom(source: source, panel: Self.canvas)) < 0.01
+        quarterTurns = (quarterTurns + (mirrored ? 3 : 1)) % 4
+        // The other shape leaves another amount of room, and the whole video stays the whole video.
+        let turned = CGSize(width: source.height, height: source.width)
+        var next = Framing(zoom: panels[0].zoom)
+        if showsAll, next.zoom != 1 { next.zoom = Framing.fitZoom(source: turned, panel: Self.canvas) }
+        panels[0] = next.limited(source: turned, panel: panelRects[0].size, inCollage: isCollage)
+    }
+
+    mutating func flip() {
+        mirrored.toggle()
+        if panels[0].offsetX != 0 { panels[0].offsetX *= -1 }
+    }
+
+    /// The videos of a collage always play forward.
+    var direction: Playback { isCollage ? .forward : playback }
     var isCollage: Bool { panels.count > 1 }
     /// The movie is drawn on `canvas` instead of keeping its own shape.
     var isFramed: Bool { isCollage || panels[0] != Framing() }
     var changesSpeed: Bool { settle > 0.001 }
-    var isEdited: Bool { isFramed || changesSpeed }
+    var isEdited: Bool { isFramed || changesSpeed || isTurned || direction != .forward }
 
     var panelRects: [CGRect] { Self.panelRects(count: panels.count, columns: columns) }
 

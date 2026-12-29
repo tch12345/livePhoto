@@ -160,6 +160,7 @@ enum ImageEncoder {
         asset: AVURLAsset,
         timeSec: Double,
         assetId: String,
+        info: SourceInfo,
         outputDir: URL
     ) async throws -> URL {
         let generator = AVAssetImageGenerator(asset: asset)
@@ -168,16 +169,15 @@ enum ImageEncoder {
         generator.requestedTimeToleranceAfter = .zero
         let targetTime = CMTime(seconds: max(0.0, timeSec), preferredTimescale: 600)
         let cgImage = try await generator.image(at: targetTime).image
-        return try writeStill(cgImage, assetId: assetId, outputDir: outputDir)
+        return try writeStill(cgImage, assetId: assetId, info: info, outputDir: outputDir)
     }
 
     /// Writes a decoded frame as the HEIC/JPEG cover still carrying Apple MakerNote `"17"` = `assetId`.
-    static func writeStill(_ cgImage: CGImage, assetId: String, outputDir: URL) throws -> URL {
+    static func writeStill(_ cgImage: CGImage, assetId: String, info: SourceInfo, outputDir: URL) throws -> URL {
         let heicURL = outputDir.appendingPathComponent("cover.heic")
-        let props: [CFString: Any] = [
-            kCGImageDestinationLossyCompressionQuality: 0.96,
-            kCGImagePropertyMakerAppleDictionary: ["17": assetId],
-        ]
+        var props = info.photoProperties
+        props[kCGImageDestinationLossyCompressionQuality] = 0.96
+        props[kCGImagePropertyMakerAppleDictionary] = ["17": assetId]
         if let dest = CGImageDestinationCreateWithURL(heicURL as CFURL, UTType.heic.identifier as CFString, 1, nil) {
             CGImageDestinationAddImage(dest, cgImage, props as CFDictionary)
             if CGImageDestinationFinalize(dest) {
