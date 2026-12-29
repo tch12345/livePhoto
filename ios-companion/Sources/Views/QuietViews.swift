@@ -49,3 +49,42 @@ extension View {
             .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 }
+
+/// A check that did not pass, with what to do about it.
+struct CheckProblemRow: View {
+    let item: WallpaperCheckItem
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: item.status == .fail ? "xmark.octagon.fill" : "exclamationmark.triangle.fill")
+                .foregroundStyle(item.status == .fail ? Color.red : Color.orange)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(item.title)
+                    .font(.subheadline.weight(.medium))
+                Text(item.detail)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// A name and its measured value on one line.
+struct CheckValueRow: View {
+    let title: String
+    let value: String
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(title)
+            Spacer(minLength: 8)
+            Text(value)
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.trailing)
+        }
+        .font(.caption)
+        .accessibilityElement(children: .combine)
+    }
+}

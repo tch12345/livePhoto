@@ -64,6 +64,7 @@ import com.livephotostudio.bridge.domain.RecentHistoryItem
 import com.livephotostudio.bridge.qr.QrScannerScreen
 import com.livephotostudio.bridge.ui.components.MovingPhotoIcon
 import com.livephotostudio.bridge.ui.components.shrinkToFit
+import com.livephotostudio.bridge.ui.recent.PhotoCheckDialog
 import com.livephotostudio.bridge.ui.recent.RecentPage
 import com.livephotostudio.bridge.ui.studio.StudioPage
 import com.livephotostudio.bridge.ui.studio.VideoSource
@@ -100,6 +101,10 @@ fun BridgeScreen(viewModel: BridgeViewModel) {
         )
     }
 
+    val pickPhotoToCheck = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) viewModel.onEvent(BridgeUiEvent.PhotoPickedForCheck(uri.toString()))
+    }
+
     if (scanPurpose != null) {
         QrScannerScreen(
             purpose = scanPurpose,
@@ -121,6 +126,7 @@ fun BridgeScreen(viewModel: BridgeViewModel) {
         onOpenInGallery = { openInGallery(context, it) },
         onEvent = viewModel::onEvent,
     )
+    if (state.isCheckOpen) PhotoCheckDialog(state, { pickPhotoToCheck.launch(arrayOf("image/jpeg")) }, viewModel::onEvent)
 }
 
 /** The system's photo picker or its file picker. */

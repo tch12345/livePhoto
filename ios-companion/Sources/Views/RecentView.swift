@@ -9,6 +9,7 @@ struct RecentView: View {
     let onOpenTransfer: () -> Void
 
     @State private var confirmClearAll = false
+    @State private var isCheckingLivePhoto = false
 
     var body: some View {
         Group {
@@ -44,7 +45,12 @@ struct RecentView: View {
         }
         .background(Color(uiColor: .systemGroupedBackground))
         .navigationTitle(L10n.tr("nav.recentTitle"))
+        .sheet(isPresented: $isCheckingLivePhoto) { LivePhotoCheckView() }
         .toolbar {
+            ToolbarItem(placement: .navigationBarTrailing) {
+                Button { isCheckingLivePhoto = true } label: { Image(systemName: "checkmark.seal") }
+                    .accessibilityLabel(L10n.tr("livecheck.title"))
+            }
             if !recentStore.items.isEmpty {
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button(role: .destructive) {

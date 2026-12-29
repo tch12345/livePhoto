@@ -231,4 +231,10 @@
     <string name="error_not_motion_photo">This photo has no motion. Choose an original Motion Photo.</string>
     <string name="error_transfer">Transfer failed: %1$s</string>
     <string name="error_server">Could not start sharing: %1$s</string>
+    <string name="photo_check_title">Check a Photo</string>
+    <string name="photo_check_hint">Choose a moving photo.</string>
+    <string name="photo_check_help">Checks whether a moving photo would also move on the iPhone Lock Screen. The photo is not changed. The iPhone app can repair most problems when it receives the photo.</string>
+    <string name="photo_check_choose">Choose Photo</string>
+    <string name="photo_check_close">Close</string>
+    <string name="photo_check_error">This photo has no video that can be read.</string>
 </resources>

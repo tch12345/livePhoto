@@ -7,6 +7,7 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.livephotostudio.bridge.R
+import com.livephotostudio.bridge.codec.MotionPhotoCodec
 import com.livephotostudio.bridge.data.MediaStoreRepository
 import com.livephotostudio.bridge.data.RecentHistoryStore
 import com.livephotostudio.bridge.domain.BridgeTab
@@ -28,6 +29,7 @@ import com.livephotostudio.bridge.domain.StudioTool
 import com.livephotostudio.bridge.domain.StudioTrimPlan
 import com.livephotostudio.bridge.domain.StudioVideoInfo
 import com.livephotostudio.bridge.domain.TransferProtocol
+import com.livephotostudio.bridge.domain.checkFinishedPhoto
 import com.livephotostudio.bridge.domain.clampTrimWindow
 import com.livephotostudio.bridge.domain.fitZoom
 import com.livephotostudio.bridge.domain.fixedTrimWindow
@@ -83,6 +85,7 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
     private var hostedTempFile: File? = null
     private var previewExtractJob: Job? = null
     private var motionJob: Job? = null
+    private var checkJob: Job? = null
     private var isScrubbing = false
     private var isReadingLive = false
     private var wantedLiveMs: Long? = null
@@ -94,6 +97,41 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             val items = historyStore.loadAll()
             _uiState.update { it.copy(recentItems = items) }
+        }
+    }
+
+    /** Reads a finished moving photo. The photo itself is not changed. */
+    private fun checkPhoto(uriString: String) {
+        checkJob?.cancel()
+        _uiState.update { it.copy(isCheckingPhoto = true, photoCheck = null, photoCheckError = null) }
+        checkJob = viewModelScope.launch {
+            var copy: File? = null
+            val video = File(appContext.cacheDir, "check-${UUID.randomUUID()}.mp4")
+            try {
+                val file = mediaRepository.copyToTempFile(uriString, "check_").also { copy = it }
+                val check = withContext(Dispatchers.IO) {
+                    val parts = MotionPhotoCodec.extract(file.readBytes())
+                    video.writeBytes(parts.videoBytes)
+                    val uri = Uri.fromFile(video)
+                    val info = VideoMotionPhotoCreator.probeVideo(appContext, uri)
+                    val motion = try {
+                        MotionMeter.measure(appContext, uri, 0L, info.durationMs * 1000L) { ensureActive() }.motion
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        null // judged by the other checks
+                    }
+                    checkFinishedPhoto(info, parts.presentationTimestampUs, motion)
+                }
+                _uiState.update { it.copy(isCheckingPhoto = false, photoCheck = check) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                _uiState.update { it.copy(isCheckingPhoto = false, photoCheckError = appContext.getString(R.string.photo_check_error)) }
+            } finally {
+                video.delete()
+                copy?.delete()
+            }
         }
     }
 
@@ -112,6 +150,13 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
                 uriString = event.uriString,
                 mimeTypeHint = event.mimeTypeHint,
             )
+
+            BridgeUiEvent.OpenPhotoCheck -> _uiState.update { it.copy(isCheckOpen = true) }
+            is BridgeUiEvent.PhotoPickedForCheck -> checkPhoto(event.uriString)
+            BridgeUiEvent.ClosePhotoCheck -> {
+                checkJob?.cancel()
+                _uiState.update { it.copy(isCheckOpen = false, isCheckingPhoto = false, photoCheck = null, photoCheckError = null) }
+            }
 
             // Studio events
             is BridgeUiEvent.StudioVideoPicked -> loadStudioVideo(event.uriString)

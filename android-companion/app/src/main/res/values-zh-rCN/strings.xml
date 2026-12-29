@@ -231,4 +231,10 @@
     <string name="error_not_motion_photo">这张照片不含动态，请选择动态照片原图。</string>
     <string name="error_transfer">传输失败：%1$s</string>
     <string name="error_server">无法开始共享：%1$s</string>
+    <string name="photo_check_title">检查照片</string>
+    <string name="photo_check_hint">请选择一张动态照片。</string>
+    <string name="photo_check_help">检查动态照片能否也在 iPhone 锁屏上动起来。不会改动照片。iPhone 应用在接收照片时可以修复大多数问题。</string>
+    <string name="photo_check_choose">选择照片</string>
+    <string name="photo_check_close">关闭</string>
+    <string name="photo_check_error">无法从这张照片中读取视频。</string>
 </resources>

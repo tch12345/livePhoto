@@ -96,7 +96,8 @@ internal fun ChecksCard(
     motion: FrameMotion?,
     keepsOriginal: Boolean,
     enabled: Boolean,
-    onFix: () -> Unit,
+    /** null for a finished photo, which cannot be changed here. */
+    onFix: (() -> Unit)?,
 ) {
     val colors = App.colors
     val (passed, problems) = report.checks.partition { it.status == StudioCheckStatus.PASS }
@@ -114,7 +115,7 @@ internal fun ChecksCard(
         val fixed = fixedTrimWindow(video, plan)
         val smaller = LockScreen.smallerSize(source.displayWidth, source.displayHeight).takeIf { keepsOriginal }
         val rate = LockScreen.adjustedFps(source.fps).takeIf { keepsOriginal }
-        if (problems.isNotEmpty() && (fixed != plan || smaller != null || rate != null)) {
+        if (onFix != null && problems.isNotEmpty() && (fixed != plan || smaller != null || rate != null)) {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (fixed.clipDurationMs != plan.clipDurationMs) {
                     ValueRow(

@@ -40,13 +40,13 @@ struct StudioInspectorView: View {
         let passed = report.checks.filter { $0.status == .pass }
 
         return VStack(alignment: .leading, spacing: 10) {
-            ForEach(problems) { problemRow($0) }
+            ForEach(problems) { CheckProblemRow(item: $0) }
 
             // Nothing to fix once every check passes, even if the video will still be made smaller.
             if !problems.isEmpty, let plan = viewModel.autoAdjustPlan, plan.hasChanges {
                 VStack(alignment: .leading, spacing: 6) {
                     ForEach(plan.changes) { change in
-                        valueRow(change.label, "\(change.beforeValue) → \(change.afterValue)")
+                        CheckValueRow(title: change.label, value: "\(change.beforeValue) → \(change.afterValue)")
                     }
                 }
                 Button {
@@ -63,7 +63,7 @@ struct StudioInspectorView: View {
 
             DisclosureGroup {
                 VStack(alignment: .leading, spacing: 8) {
-                    ForEach(passed) { valueRow($0.title, $0.detail) }
+                    ForEach(passed) { CheckValueRow(title: $0.title, value: $0.detail) }
                 }
                 .padding(.top, 6)
             } label: {
@@ -74,34 +74,6 @@ struct StudioInspectorView: View {
             }
         }
         .quietCard()
-    }
-
-    private func problemRow(_ item: WallpaperCheckItem) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Image(systemName: item.status == .fail ? "xmark.octagon.fill" : "exclamationmark.triangle.fill")
-                .foregroundStyle(item.status == .fail ? Color.red : Color.orange)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(item.title)
-                    .font(.subheadline.weight(.medium))
-                Text(item.detail)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-        }
-        .accessibilityElement(children: .combine)
-    }
-
-    private func valueRow(_ title: String, _ value: String) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Text(title)
-            Spacer(minLength: 8)
-            Text(value)
-                .monospacedDigit()
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.trailing)
-        }
-        .font(.caption)
-        .accessibilityElement(children: .combine)
     }
 
     // MARK: - Output Mode

@@ -144,6 +144,24 @@ private enum WallpaperRulesCheck {
         expect(schedule.times.map { ($0 * 1000).rounded() }, [0, 150, 300, 400], "frames are spaced evenly around the cover")
         expect(schedule.newTime(of: 0.2), nil, "a repeated frame is left out")
 
+        // A finished Live Photo, judged from its files
+        func finished(_ place: Rules.StillPlace = .onFrame, fps: Double = 30, still: Double? = 1.9, data: Bool = true, sameID: Bool = true) -> [String: String] {
+            let meta = StudioVideoMetadata(
+                url: URL(fileURLWithPath: "/clip.mov"), fileName: "clip.mov", fileSizeBytes: 0, durationSec: 2.5,
+                width: 1080, height: 1920, fps: fps, codec: "hevc",
+                isPassthroughCompatible: true, isHDR: false, rotationDegrees: 0, hasAudio: true
+            )
+            let report = Rules.evaluateFinished(meta: meta, stillSec: still, place: place, hasLockScreenData: data, hasSameID: sameID)
+            expect(report.ready, !report.checks.contains { $0.status == .fail }, "finished, ready")
+            return Dictionary(uniqueKeysWithValues: report.checks.filter { $0.status != .pass }.map { ($0.id.rawValue, $0.status.rawValue) })
+        }
+        expect(finished(), [:], "finished, complete")
+        expect(finished(.late), ["keyframe": "fail"], "finished, cover late")
+        expect(finished(.betweenFrames, fps: 22.6), ["keyframe": "warn", "fps": "warn"], "finished, taken with an iPhone")
+        expect(finished(fps: 120), ["fps": "fail"], "finished, 120 fps")
+        expect(finished(.missing, still: nil, data: false), ["keyframe": "fail", "metadata": "fail"], "finished, no Lock Screen data")
+        expect(finished(sameID: false), ["metadata": "fail"], "finished, other photo")
+
         // Received from Android: what the Lock Screen can play
         for (total, cover, fps) in [(2.37, 1.6, 30.0), (10, 9.9, 30), (6, 0, 30), (4, 2, 60), (1.6, 0.2, 24)] {
             let clip = LockScreenClip(total: total, cover: cover, fps: fps)

@@ -91,6 +91,7 @@ enum WallpaperCheckID: String, Codable, Equatable, Sendable {
     case aspect
     case size
     case motion
+    case metadata
 }
 
 /// Individual check item presented in the Lock Screen Readiness Inspector.
@@ -384,6 +385,48 @@ enum WallpaperReadiness {
             outputHeight: meta.height,
             outputFPS: meta.fps,
             checks: checks
+        )
+    }
+
+    /// Where the still-image-time of a finished Live Photo lies.
+    enum StillPlace: Equatable, Sendable {
+        case onFrame
+        /// Belongs to no frame, as in photos the iPhone camera takes. That still moves.
+        case betweenFrames
+        /// Starts just after its frame, so the frame is missed. iOS refuses that.
+        case late
+        case missing
+    }
+
+    /// Judges a finished Live Photo from its own files, like `evaluate_official_live_audit` in live_audit.rs.
+    static func evaluateFinished(
+        meta: StudioVideoMetadata, stillSec: Double?, place: StillPlace, hasLockScreenData: Bool, hasSameID: Bool
+    ) -> WallpaperReadinessReport {
+        let base = evaluate(meta: meta, startSec: 0, durationSec: meta.durationSec, keyframeSec: stillSec ?? -1)
+        var checks = base.checks.filter { $0.id != .codec && $0.id != .aspect }
+        if meta.fps > lockScreenMaxFPS + 0.5, let index = checks.firstIndex(where: { $0.id == .fps }) {
+            checks[index] = WallpaperCheckItem(id: .fps, status: .fail, title: checks[index].title, detail: checks[index].detail)
+        }
+        if place == .late || place == .betweenFrames, let index = checks.firstIndex(where: { $0.id == .keyframe && $0.status == .pass }) {
+            checks[index] = place == .late
+                ? WallpaperCheckItem(id: .keyframe, status: .fail, title: L10n.tr("check.still.late.title"), detail: L10n.tr("check.still.late.detail"))
+                : WallpaperCheckItem(id: .keyframe, status: .warn, title: L10n.tr("check.still.between.title"), detail: L10n.tr("check.still.between.detail"))
+        }
+        let detail: String
+        if !hasLockScreenData {
+            detail = L10n.tr("check.metadata.missing")
+        } else if !hasSameID {
+            detail = L10n.tr("check.metadata.otherID")
+        } else {
+            detail = L10n.tr("check.metadata.pass")
+        }
+        checks.append(WallpaperCheckItem(
+            id: .metadata, status: hasLockScreenData && hasSameID ? .pass : .fail, title: L10n.tr("check.metadata.title"), detail: detail
+        ))
+        return WallpaperReadinessReport(
+            ready: !checks.contains { $0.status == .fail }, score: base.score,
+            recommendedStartSec: 0, recommendedDurationSec: base.recommendedDurationSec, recommendedKeyframeSec: base.recommendedKeyframeSec,
+            outputWidth: meta.width, outputHeight: meta.height, outputFPS: meta.fps, checks: checks
         )
     }
 

@@ -5,6 +5,7 @@ import com.livephotostudio.bridge.domain.BridgeTab
 import com.livephotostudio.bridge.domain.ClipEdit
 import com.livephotostudio.bridge.domain.FrameMotion
 import com.livephotostudio.bridge.domain.HostSessionInfo
+import com.livephotostudio.bridge.domain.PhotoCheck
 import com.livephotostudio.bridge.domain.PickedMedia
 import com.livephotostudio.bridge.domain.RecentHistoryItem
 import com.livephotostudio.bridge.domain.ScanPurpose
@@ -71,6 +72,11 @@ data class BridgeUiState(
     val transferStatus: String? = null,
     val transferProgress: Float? = null,
     val transferNotice: TransferNotice? = null,
+    // Check of a finished photo
+    val isCheckOpen: Boolean = false,
+    val isCheckingPhoto: Boolean = false,
+    val photoCheck: PhotoCheck? = null,
+    val photoCheckError: String? = null,
     // Recent history state
     val recentItems: List<RecentHistoryItem> = emptyList(),
 ) {
@@ -167,4 +173,7 @@ sealed class BridgeUiEvent {
 
     data class DeleteRecentItem(val id: String) : BridgeUiEvent()
     data object ClearRecent : BridgeUiEvent()
+    data object OpenPhotoCheck : BridgeUiEvent()
+    data class PhotoPickedForCheck(val uriString: String) : BridgeUiEvent()
+    data object ClosePhotoCheck : BridgeUiEvent()
 }

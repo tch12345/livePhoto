@@ -161,4 +161,16 @@ class ClipRepairTest {
         assertEquals(30.0, averageRate(cut, isWhole = false), 0.0)
         assertEquals(0.0, averageRate(listOf(0L), isWhole = true), 0.0)
     }
+
+    @Test
+    fun `a finished photo is judged with its whole video`() {
+        val video = StudioVideoInfo("", "p.jpg", 2500L, 1080, 1920, 0, 0L, fps = 30.0)
+        assertEquals(MotionPassVerdict.PASS, checkFinishedPhoto(video, 1_900_000L, null).report.verdict)
+        // The main frame comes too early for the iPhone.
+        assertEquals(MotionPassVerdict.FAIL, checkFinishedPhoto(video, 100_000L, null).report.verdict)
+        // A photo that does not name its main frame shows the middle one.
+        assertEquals(1250L, checkFinishedPhoto(video, -1L, null).plan.keyframeMs)
+        // A Samsung photo is often longer than the Lock Screen plays.
+        assertEquals(MotionPassVerdict.CAUTION, checkFinishedPhoto(video.copy(durationMs = 3400L), 1_900_000L, null).report.verdict)
+    }
 }

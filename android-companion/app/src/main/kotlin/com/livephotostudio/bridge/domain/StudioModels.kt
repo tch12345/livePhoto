@@ -235,6 +235,23 @@ fun recommendedTrimWindow(durationMs: Long, startMs: Long = 0L): StudioTrimPlan 
 fun leadInFrames(video: StudioVideoInfo, plan: StudioTrimPlan): Double =
     plan.keyframeOffsetSec * if (video.fps > 0) video.fps else 30.0
 
+/** What a finished moving photo holds, and how it would do on the iPhone Lock Screen. */
+data class PhotoCheck(
+    val video: StudioVideoInfo,
+    val plan: StudioTrimPlan,
+    val motion: FrameMotion?,
+    val report: StudioReadinessReport,
+)
+
+/** Judges a finished moving photo. The whole video is the clip. A photo that does not say where its main frame is uses the middle. */
+fun checkFinishedPhoto(video: StudioVideoInfo, coverUs: Long, motion: FrameMotion?): PhotoCheck {
+    val length = video.durationMs
+    val main = if (coverUs < 0) length / 2 else (coverUs / 1000).coerceIn(0L, length)
+    val plan = StudioTrimPlan(length, 0L, length, main, classifyMotionDuration(length))
+    val report = evaluateStudioReadiness(video, plan)
+    return PhotoCheck(video, plan, motion, if (motion == null) report else report.adding(motion, repaired = false))
+}
+
 /** The clip after "Fix for iPhone": only the values that miss the rules change. */
 fun fixedTrimWindow(video: StudioVideoInfo, plan: StudioTrimPlan): StudioTrimPlan {
     val length = if (plan.isGoldenRange) plan.clipDurationMs else minOf(StudioTrimDefaults.RECOMMENDED_CLIP_MS, video.durationMs)

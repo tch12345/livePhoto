@@ -24,6 +24,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.QrCode
+import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
@@ -89,8 +90,9 @@ internal fun RecentPage(
         PageHeader(
             stringResource(R.string.nav_recent),
             isWide,
-            actions = if (items.isEmpty()) null else {
-                {
+            actions = {
+                SymbolButton(Icons.Rounded.Verified, stringResource(R.string.photo_check_title), { onEvent(BridgeUiEvent.OpenPhotoCheck) })
+                if (items.isNotEmpty()) {
                     Box(
                         Modifier.heightIn(min = 44.dp).clickable { isClearing = true }.padding(horizontal = 12.dp),
                         contentAlignment = Alignment.Center,
