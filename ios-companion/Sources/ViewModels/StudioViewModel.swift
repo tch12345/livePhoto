@@ -136,7 +136,7 @@ final class StudioViewModel: ObservableObject {
         guard let meta = metadata, activeEdit.isEdited else { return metadata }
         let framed = activeEdit.isFramed
         return StudioVideoMetadata(
-            url: meta.url, fileName: meta.fileName, fileSizeBytes: meta.fileSizeBytes, durationSec: meta.durationSec,
+            url: meta.url, fileName: meta.fileName, fileSizeBytes: 0, durationSec: meta.durationSec,
             width: framed ? Int(ClipEdit.canvas.width) : shownSize.width,
             height: framed ? Int(ClipEdit.canvas.height) : shownSize.height,
             fps: activeEdit.changesSpeed ? SmoothMotion.frameRate : meta.fps,
@@ -192,6 +192,7 @@ final class StudioViewModel: ObservableObject {
         if edit.isEdited || motion?.repeated.isEmpty == false || startSec > VideoStudioEngine.latestCopiedStart { return true }
         return WallpaperReadiness.lockScreenSize(width: meta.width, height: meta.height) != nil
             || WallpaperReadiness.lockScreenFPS(meta.fps) != nil
+            || WallpaperReadiness.isTooHeavy(meta)
     }
 
     /// Sound does not fit a picture that runs backwards.

@@ -2,7 +2,7 @@ use std::fs;
 use std::path::Path;
 
 use livephoto_core::{
-    evaluate_wallpaper_readiness, extract_android_motion_photo, inspect_still_asset_id,
+    evaluate_wallpaper_readiness, extract_android_motion_photo, inspect_still_asset_id, is_too_heavy,
     lock_screen_size, CheckStatus, ClipEdit, ConversionRequest, ConversionResult,
     LivePhotoAuditReport, Playback, SourceInfo, WriteOptions, SMOOTH_STRENGTH,
 };
@@ -188,6 +188,56 @@ fn blackbox_repeated_frames_are_left_out() {
         assert!((made.duration_sec - 2.5).abs() < 0.05, "{every}/{settle}: {} s", made.duration_sec);
         assert!((made.keyframe_offset_sec - 1.9).abs() < 0.07, "{every}/{settle}: {}", made.keyframe_offset_sec);
         assert!(platform::probe_video(&made.video_path).unwrap().has_audio);
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// iOS refuses to load the movie it makes from a clip above about 37 Mbit/s, and a curve at 60 fps once had 41.
+/// An original that is already too heavy is encoded again, unless the user keeps it.
+#[test]
+#[cfg(target_os = "macos")]
+fn blackbox_a_finished_clip_is_light_enough_for_the_lock_screen() {
+    let Ok(clip) = std::env::var("LP_BLACKBOX_VIDEO") else {
+        eprintln!("Skipping blackbox_a_finished_clip_is_light (LP_BLACKBOX_VIDEO not set)");
+        return;
+    };
+    let dir = std::env::temp_dir().join(format!("lp-light-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../.github/scripts/make-test-clip.swift");
+    let heavy = dir.join("heavy.mov").to_string_lossy().into_owned();
+    assert!(std::process::Command::new("swift").args(["-O", script, &heavy, "heavy"]).status().unwrap().success());
+    let source = platform::probe_video(&heavy).unwrap();
+    assert!(is_too_heavy(&source), "the test clip must be heavy: {} bytes", source.file_size_bytes);
+
+    let curve = ClipEdit { settle: 0.8, ..ClipEdit::UNCHANGED };
+    for (name, video, keep, edit) in [
+        ("curve", &heavy, false, Some(curve)),
+        ("light source, curve", &clip, false, Some(ClipEdit { settle: 0.8, ..ClipEdit::UNCHANGED })),
+        ("unedited", &heavy, false, None),
+        ("kept", &heavy, true, None),
+    ] {
+        let folder = dir.join(name);
+        fs::create_dir_all(&folder).unwrap();
+        let request = ConversionRequest {
+            video_path: video.clone(),
+            start_sec: 0.0,
+            duration_sec: 2.5,
+            keyframe_sec: 1.9,
+            lossless_passthrough: keep,
+            output_dir: None,
+            edit,
+            ..Default::default()
+        };
+        let made = convert_into_staging(&request, &folder).expect(name);
+        let movie = platform::probe_video(&made.video_path).expect(name);
+        let mbps = movie.file_size_bytes as f64 * 8e-6 / movie.duration_sec;
+        eprintln!("{name}: {mbps:.1} Mbit/s, {}x{}, {} frames", movie.width, movie.height, made.frame_count);
+        assert_eq!(is_too_heavy(&movie), keep, "{name}: {mbps:.1} Mbit/s");
+        let size = if video == &heavy { (1440, 1920) } else { (1080, 1920) };
+        assert_eq!((movie.width, movie.height), size, "{name}");
+        assert!((movie.duration_sec - 2.5).abs() < 0.05, "{name}: {} s", movie.duration_sec);
+        let flag = audit(&made.pvt_path).flags.into_iter().find(|flag| flag.id == "bitrate_gating").unwrap();
+        assert_eq!(flag.value, u8::from(keep), "{name}: {}", flag.measured);
     }
     let _ = fs::remove_dir_all(&dir);
 }

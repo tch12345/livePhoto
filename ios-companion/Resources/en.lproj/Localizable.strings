@@ -93,6 +93,10 @@
 "check.aspect.warn.detail" = "%d×%d. iPhone crops the sides";
 "check.size.fail.title" = "Too large for the Lock Screen";
 "check.size.fail.detail" = "Make it %@ so it can move";
+"check.bitrate.fail.title" = "Data rate too high";
+"check.bitrate.fail.detail" = "iOS cannot load the wallpaper movie";
+"check.lighter.pass.title" = "Made lighter for iPhone";
+"check.lighter.pass.detail" = "Encoded once at 24 Mbit/s";
 "check.resize.pass.title" = "Size";
 "check.resize.pass.detail" = "%@ (photo stays %d×%d)";
 "check.autofix.pass.title" = "Adjusted frame rate";

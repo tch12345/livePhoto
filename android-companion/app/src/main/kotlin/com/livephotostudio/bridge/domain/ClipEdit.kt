@@ -311,6 +311,7 @@ fun writtenVideo(video: StudioVideoInfo, edit: ClipEdit, keepOriginal: Boolean):
         width = size.width,
         height = size.height,
         rotationDegrees = 0,
+        fileSizeBytes = 0L, // the encoder sets the data rate, and a video that is too heavy is never copied
         turn = Turn(),
         fps = when {
             video.fps <= 0.0 -> 0.0
@@ -327,7 +328,7 @@ private const val LATEST_COPIED_START_MS = 50L
 fun needsEncoding(video: StudioVideoInfo, edit: ClipEdit, keepOriginal: Boolean, hasRepeats: Boolean, startMs: Long): Boolean =
     !keepOriginal && (
         startMs > LATEST_COPIED_START_MS || edit.isEdited || hasRepeats || LockScreen.adjustedFps(video.fps) != null ||
-            LockScreen.smallerSize(video.displayWidth, video.displayHeight) != null
+            LockScreen.smallerSize(video.displayWidth, video.displayHeight) != null || LockScreen.isTooHeavy(video)
         )
 
 /** The adjustments a newly opened video starts with. A small one moves on the Lock Screen only when it is slowed. */

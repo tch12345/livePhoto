@@ -123,6 +123,10 @@
     <string name="check_size_smaller">%1$s（照片保持 %2$s）</string>
     <string name="check_size_warn">画面对 iPhone 锁屏来说过大</string>
     <string name="check_size_warn_detail">%1$s，iPhone 版 App 会缩小</string>
+    <string name="check_data">码率</string>
+    <string name="check_data_value">不超过 32 Mbit/s</string>
+    <string name="check_data_warn">码率对 iPhone 来说过高</string>
+    <string name="check_data_warn_detail">在 iPhone 锁屏上不会动</string>
     <string name="check_motion">画面流畅</string>
     <string name="check_motion_value">%1$d 帧</string>
     <string name="check_motion_warn">%1$d 个静止帧，%2$d 次突变，可能卡顿</string>

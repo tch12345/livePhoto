@@ -1,7 +1,9 @@
 use serde::{Deserialize, Serialize};
 
 use crate::models::{CheckStatus, MotionAnalysis, VideoMetadata};
-use crate::wallpaper::{finished_fps_status, lock_screen_max_side, lock_screen_size};
+use crate::wallpaper::{
+    finished_fps_status, is_too_heavy, lock_screen_max_side, lock_screen_size, LOCK_SCREEN_MAX_BIT_RATE,
+};
 
 /// Parsed QuickTime / ISO BMFF atoms extracted directly from a `.mov` file.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -481,7 +483,7 @@ pub fn evaluate_official_live_audit(input: LiveAuditInput) -> LivePhotoAuditRepo
         _ => None,
     };
 
-    let mut flags = Vec::with_capacity(9);
+    let mut flags = Vec::with_capacity(10);
     let mut score: u8 = 100;
 
     // 1. settlingEffectInvalidTimeRange (exact elst containment vs exact rational frame PTS)
@@ -638,6 +640,21 @@ pub fn evaluate_official_live_audit(input: LiveAuditInput) -> LivePhotoAuditRepo
         status: if res_fail { CheckStatus::Fail } else { CheckStatus::Pass },
         measured: format!("{}x{}", meta.width, meta.height),
         expected: format!("longest side <= {} for this shape", lock_screen_max_side(meta.width, meta.height)),
+    });
+
+    // 5b. appDataRateLimit (see `LOCK_SCREEN_MAX_BIT_RATE`)
+    let too_heavy = is_too_heavy(meta);
+    if too_heavy {
+        score = score.saturating_sub(40);
+    }
+    flags.push(AppleAuditFlag {
+        id: "bitrate_gating".into(),
+        flag_name: "appDataRateLimit".into(),
+        is_apple: false,
+        value: u8::from(too_heavy),
+        status: if too_heavy { CheckStatus::Fail } else { CheckStatus::Pass },
+        measured: format!("{:.1} Mbit/s", meta.file_size_bytes as f64 * 8e-6 / meta.duration_sec.max(0.001)),
+        expected: format!("<= {:.0} Mbit/s", LOCK_SCREEN_MAX_BIT_RATE / 1e6),
     });
 
     // 6. appDurationRange (1.5s - 3.0s)

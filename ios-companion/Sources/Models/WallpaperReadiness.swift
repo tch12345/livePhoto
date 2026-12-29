@@ -86,11 +86,13 @@ enum WallpaperCheckID: String, Codable, Equatable, Sendable {
     case codec
     case resize
     case autofix
+    case lighter
     case fps
     case keyframe
     case leadin
     case aspect
     case size
+    case bitrate
     case motion
     case metadata
 }
@@ -155,6 +157,7 @@ struct AutoAdjustPlan: Equatable, Sendable {
     let targetKeyframeSec: Double
     let resizeTo: PixelSize?
     let targetFPS: Double?
+    let getsLighter: Bool
     let changes: [AutoAdjustChange]
 
     var hasChanges: Bool {
@@ -162,7 +165,7 @@ struct AutoAdjustPlan: Equatable, Sendable {
     }
 
     var requiresReencode: Bool {
-        resizeTo != nil || targetFPS != nil
+        resizeTo != nil || targetFPS != nil || getsLighter
     }
 }
 
@@ -183,6 +186,16 @@ enum WallpaperReadiness {
     static let idealMaxDuration: Double = 3.0
     static let warnMinDuration: Double = 1.0
     static let warnMaxDuration: Double = 3.5
+
+    /// iOS refuses to load the movie it makes from a clip above this; see `LOCK_SCREEN_MAX_BIT_RATE` in wallpaper.rs.
+    static let lockScreenMaxBitRate: Double = 32_000_000
+    static let encodedBitRate: Double = 24_000_000
+
+    /// A video that does not tell its size is not blamed, nor one in a format that is always encoded.
+    static func isTooHeavy(_ meta: StudioVideoMetadata) -> Bool {
+        meta.isPassthroughCompatible && meta.durationSec > 0
+            && Double(meta.fileSizeBytes) * 8 / meta.durationSec > lockScreenMaxBitRate
+    }
 
     /// Frame rate the clip should be adjusted to for smooth Lock Screen playback, or `nil` if
     /// already within 24–60.5 fps.
@@ -369,6 +382,17 @@ enum WallpaperReadiness {
             ))
         }
 
+        // 7. Data rate: listed only when exceeded
+        if isTooHeavy(meta) {
+            score = max(0, score - 50)
+            checks.append(WallpaperCheckItem(
+                id: .bitrate,
+                status: .fail,
+                title: L10n.tr("check.bitrate.fail.title"),
+                detail: L10n.tr("check.bitrate.fail.detail")
+            ))
+        }
+
         let hasFail = checks.contains(where: { $0.status == .fail })
         let ready = !hasFail && score >= 70
 
@@ -443,13 +467,13 @@ enum WallpaperReadiness {
         if !keepOriginal {
             let resized = lockScreenSize(width: meta.width, height: meta.height)
             let adjustedFPS = lockScreenFPS(meta.fps)
-            if resized != nil || adjustedFPS != nil {
+            if resized != nil || adjustedFPS != nil || isTooHeavy(meta) {
                 let size = resized ?? PixelSize(width: meta.width, height: meta.height)
                 let fps = adjustedFPS ?? meta.fps
                 let adjustedMeta = StudioVideoMetadata(
                     url: meta.url,
                     fileName: meta.fileName,
-                    fileSizeBytes: meta.fileSizeBytes,
+                    fileSizeBytes: 0, // the encoder sets the data rate
                     durationSec: meta.durationSec,
                     width: size.width,
                     height: size.height,
@@ -474,6 +498,13 @@ enum WallpaperReadiness {
                             status: .pass,
                             title: L10n.tr("check.resize.pass.title"),
                             detail: L10n.tr("check.resize.pass.detail", resized.formatted, meta.width, meta.height)
+                        )
+                    } else if adjustedFPS == nil {
+                        return WallpaperCheckItem(
+                            id: .lighter,
+                            status: .pass,
+                            title: L10n.tr("check.lighter.pass.title"),
+                            detail: L10n.tr("check.lighter.pass.detail")
                         )
                     } else {
                         return WallpaperCheckItem(
@@ -573,7 +604,8 @@ enum WallpaperReadiness {
             ))
         }
 
-        if keepOriginal && (resizeTo != nil || targetFPS != nil) {
+        let getsLighter = isTooHeavy(meta)
+        if keepOriginal && (resizeTo != nil || targetFPS != nil || getsLighter) {
             changes.append(AutoAdjustChange(
                 id: "mode",
                 label: L10n.tr("autofix.mode"),
@@ -588,6 +620,7 @@ enum WallpaperReadiness {
             targetKeyframeSec: targetKeyframe,
             resizeTo: resizeTo,
             targetFPS: targetFPS,
+            getsLighter: getsLighter,
             changes: changes
         )
     }

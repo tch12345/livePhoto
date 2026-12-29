@@ -9,6 +9,9 @@ use crate::probe::{ensure_complete, frame_times, probe_video, to_sdr};
 use crate::quicktime_meta;
 use crate::{run_command_checked, BridgeError};
 
+/// `LOCK_SCREEN_ENCODED_BIT_RATE` in crates/livephoto-core. The buffer is short, or a clip of 2 s could hold much more.
+pub(crate) const MAX_RATE: [&str; 4] = ["-maxrate", "24M", "-bufsize", "8M"];
+
 /// Writes the clip as a movie, copying the pictures when `copy` is set and encoding them once otherwise.
 fn write_clip(video: &str, start: &str, length: &str, copy: bool, mute: bool, output: &str) -> Result<(), BridgeError> {
     let mut args = vec!["-y", "-v", "error", "-ss", start, "-i", video, "-t", length];
@@ -16,6 +19,7 @@ fn write_clip(video: &str, start: &str, length: &str, copy: bool, mute: bool, ou
         args.extend(["-c", "copy"]);
     } else {
         args.extend(["-c:v", "libx265", "-crf", "16", "-g", "30", "-tag:v", "hvc1", "-c:a", "aac", "-b:a", "192k"]);
+        args.extend(MAX_RATE);
     }
     if mute {
         args.push("-an");

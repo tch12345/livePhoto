@@ -6,6 +6,7 @@ use livephoto_core::{
     GIF_FPS, GIF_SIDE,
 };
 
+use crate::convert::MAX_RATE;
 use crate::exif_apple;
 use crate::probe::{clip_times, ensure_complete, frame_times, probe_video, to_sdr};
 use crate::{run_command_checked, BridgeError};
@@ -325,6 +326,10 @@ pub fn render_wallpaper_edit(
             "libx265".into(),
             "-crf".into(),
             "16".into(),
+            MAX_RATE[0].into(),
+            MAX_RATE[1].into(),
+            MAX_RATE[2].into(),
+            MAX_RATE[3].into(),
             "-g".into(),
             "30".into(),
             "-tag:v".into(),
@@ -374,6 +379,10 @@ pub fn render_wallpaper_edit(
                 "libx265",
                 "-crf",
                 "16",
+                MAX_RATE[0],
+                MAX_RATE[1],
+                MAX_RATE[2],
+                MAX_RATE[3],
                 "-g",
                 "30",
                 "-tag:v",

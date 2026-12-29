@@ -20,6 +20,6 @@ pub use source_info::{SourceInfo, StoredInfo, WriteOptions};
 pub use storage::{AppPaths, HistoryStore, SettingsStore, StorageError};
 pub use wallpaper::{
     analyze_motion, enlarged_size, evaluate_edited_readiness, evaluate_unedited_readiness,
-    evaluate_wallpaper_readiness, finished_fps_status, high_res_cover_canvas, high_res_cover_size, lock_screen_fps, lock_screen_size,
+    evaluate_wallpaper_readiness, finished_fps_status, is_too_heavy, high_res_cover_canvas, high_res_cover_size, lock_screen_fps, lock_screen_size,
     motion_size, received_clip, ReceivedClip, SMOOTH_STRENGTH,
 };

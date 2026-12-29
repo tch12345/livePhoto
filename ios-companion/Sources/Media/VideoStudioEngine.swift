@@ -8,6 +8,7 @@ import Foundation
 import ImageIO
 import UIKit
 import UniformTypeIdentifiers
+import VideoToolbox
 
 // MARK: - Result & Protocol
 
@@ -31,6 +32,7 @@ struct StudioCreationResult: Equatable, Sendable {
     let smoothMotion: Bool
     /// Measured: the cover marks a real frame of the finished movie.
     let coverOnFrame: Bool
+    let tooHeavy: Bool
     let wallpaperReady: Bool
     let wallpaperScore: Int
 }
@@ -49,6 +51,7 @@ struct PairedLivePhoto: Sendable {
     let frameCount: Int
     let smoothMotion: Bool
     let coverOnFrame: Bool
+    let tooHeavy: Bool
     /// Never true for a kept photo: iOS compares it with the movie, and the app cannot.
     let wallpaperReady: Bool
     let wallpaperScore: Int
@@ -272,6 +275,7 @@ struct VideoStudioEngine: VideoStudioProcessing {
             frameCount: made.frameCount,
             smoothMotion: made.smoothMotion,
             coverOnFrame: made.coverOnFrame,
+            tooHeavy: made.tooHeavy,
             wallpaperReady: made.wallpaperReady,
             wallpaperScore: made.wallpaperScore
         )
@@ -371,6 +375,7 @@ struct VideoStudioEngine: VideoStudioProcessing {
             && effectiveResize == nil
             && effectiveTargetFPS == nil
             && !needsCleanStartKeyframe
+            && (losslessPassthrough || !WallpaperReadiness.isTooHeavy(meta))
             && !settling
             && edit.direction == .forward
             && !edit.isTurned
@@ -479,7 +484,7 @@ struct VideoStudioEngine: VideoStudioProcessing {
         let measuredMeta = StudioVideoMetadata(
             url: stagedMovURL,
             fileName: stagedMovURL.lastPathComponent,
-            fileSizeBytes: 0,
+            fileSizeBytes: Int64((try? stagedMovURL.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0),
             durationSec: verified.durationSec,
             width: verified.width,
             height: verified.height,
@@ -510,6 +515,7 @@ struct VideoStudioEngine: VideoStudioProcessing {
             frameCount: verified.frameCount,
             smoothMotion: settling,
             coverOnFrame: verified.coverOnFrame,
+            tooHeavy: WallpaperReadiness.isTooHeavy(measuredMeta),
             wallpaperReady: report.ready && verified.coverOnFrame && photo == nil
                 && (settling || SmoothMotion.enlargedSize(width: verified.width, height: verified.height) == nil),
             wallpaperScore: report.score
@@ -807,11 +813,6 @@ struct VideoStudioEngine: VideoStudioProcessing {
         return space
     }
 
-    private static func highQualityBitRate(size: PixelSize, fps: Double) -> Int {
-        let wanted = Double(size.width * size.height) * max(24.0, fps) * 0.22
-        return Int(min(max(wanted, 14_000_000.0), 45_000_000.0))
-    }
-
     private static func writeEncodedPairedMovie(
         asset: AVURLAsset,
         videoTrack: AVAssetTrack,
@@ -911,7 +912,9 @@ struct VideoStudioEngine: VideoStudioProcessing {
                     AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2,
                 ],
                 AVVideoCompressionPropertiesKey: [
-                    AVVideoAverageBitRateKey: highQualityBitRate(size: outputSize, fps: encodeFPS),
+                    AVVideoAverageBitRateKey: Int(WallpaperReadiness.encodedBitRate),
+                    // The average alone is only a wish. This stops at 30 Mbit/s, in bytes for each second.
+                    kVTCompressionPropertyKey_DataRateLimits as String: [3_750_000, 1] as [NSNumber],
                     AVVideoExpectedSourceFrameRateKey: max(24, Int(encodeFPS.rounded())),
                 ],
             ]

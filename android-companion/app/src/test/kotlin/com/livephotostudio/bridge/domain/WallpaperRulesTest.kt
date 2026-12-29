@@ -24,6 +24,9 @@ class WallpaperRulesTest {
         assertEquals(number(spec, "ideal_min_sec") * 1000, StudioTrimDefaults.GOLDEN_MIN_MS.toDouble(), 0.0)
         assertEquals(number(spec, "ideal_max_sec") * 1000, StudioTrimDefaults.MAX_CLIP_MS.toDouble(), 0.0)
 
+        assertEquals(number(spec, "max_mbps") * 1e6, LockScreen.MAX_BIT_RATE, 0.0)
+        assertEquals(number(spec, "encoded_mbps") * 1e6, LockScreen.ENCODED_BIT_RATE.toDouble(), 0.0)
+
         // Every example clip is on a line of its own.
         val cases = spec.lines().filter { "\"name\"" in it }
         assertTrue("only ${cases.size} clips found", cases.size >= 18)
@@ -40,7 +43,8 @@ class WallpaperRulesTest {
                 width = number(case, "width").toInt(),
                 height = number(case, "height").toInt(),
                 rotationDegrees = 0,
-                fileSizeBytes = 1L,
+                // Of the 10 seconds above.
+                fileSizeBytes = if ("\"mbps\"" in case) (number(case, "mbps") * 1e6 / 8 * 10).toLong() else 1L,
                 fps = number(case, "fps"),
             )
             val report = evaluateStudioReadiness(video, clampTrimWindow(10_000L, 0L, clipMs, keyframeMs))
@@ -53,6 +57,7 @@ class WallpaperRulesTest {
             assertEquals(case, size ?: listOf(video.width, video.height), listOf(written.width, written.height))
             val rate = if ("\"adjusted_fps\": null" in case) video.fps else number(case, "adjusted_fps")
             assertEquals(case, rate, written.fps, 0.0)
+            assertTrue(case, !LockScreen.isTooHeavy(written))
         }
         assertTrue("only $compared clips compared", compared >= 14)
     }

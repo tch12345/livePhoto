@@ -12,6 +12,14 @@ object LockScreen {
     const val MAX_FPS = 60.0
     const val TARGET_FPS = 30.0
 
+    /** iOS refuses to load the movie it makes from a clip above this. See `LOCK_SCREEN_MAX_BIT_RATE` in wallpaper.rs. */
+    const val MAX_BIT_RATE = 32_000_000.0
+    const val ENCODED_BIT_RATE = 24_000_000
+
+    /** A video that does not tell its size is not blamed. */
+    fun isTooHeavy(video: StudioVideoInfo): Boolean =
+        video.durationMs > 0 && video.fileSizeBytes * 8000.0 / video.durationMs > MAX_BIT_RATE
+
     /** The curve a small video starts with. Slower movement before the main frame is easier for the iPhone. */
     const val SMALL_VIDEO_STRENGTH = 0.4
 

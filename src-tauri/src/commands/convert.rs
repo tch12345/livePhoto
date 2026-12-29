@@ -2,7 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use livephoto_core::{
-    evaluate_wallpaper_readiness, lock_screen_fps, lock_screen_size, motion_size, AppPaths,
+    evaluate_wallpaper_readiness, is_too_heavy, lock_screen_fps, lock_screen_size, motion_size, AppPaths,
     CheckStatus, ClipEdit, ConversionRequest, ConversionResult, FolderName, HistoryRecord,
     Playback, SourceInfo, WriteOptions,
 };
@@ -25,7 +25,7 @@ pub struct ConvertResponse {
 type Render = (ClipEdit, (u32, u32), Vec<Vec<f64>>);
 
 /// What must be rendered before the conversion, and at which size: the user's framing and settling,
-/// a smaller picture, a Lock-Screen-safe frame rate, or smoother motion. `None` leaves the video as it is.
+/// a smaller picture or data rate, a Lock-Screen-safe frame rate, or smoother motion. `None` leaves the video as it is.
 fn needed_render(request: &ConversionRequest) -> Result<Option<Render>, CommandError> {
     // A clip that cannot be measured is converted as it is; the page says that it was not measured.
     let repeated = || {
@@ -50,7 +50,7 @@ fn needed_render(request: &ConversionRequest) -> Result<Option<Render>, CommandE
     let source = platform::probe_video(&request.video_path)?;
     let resized = lock_screen_size(source.width, source.height);
     let left_out = repeated();
-    if resized.is_some() || lock_screen_fps(source.fps).is_some() || !left_out.is_empty() {
+    if resized.is_some() || lock_screen_fps(source.fps).is_some() || is_too_heavy(&source) || !left_out.is_empty() {
         let size = resized.unwrap_or((source.width, source.height));
         return Ok(Some((ClipEdit::UNCHANGED, size, vec![left_out])));
     }

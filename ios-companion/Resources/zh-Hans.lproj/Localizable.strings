@@ -93,6 +93,10 @@
 "check.aspect.warn.detail" = "%d×%d，iPhone 会裁掉两侧";
 "check.size.fail.title" = "画面对锁屏来说过大";
 "check.size.fail.detail" = "缩小到 %@ 才能播放动态";
+"check.bitrate.fail.title" = "码率过高";
+"check.bitrate.fail.detail" = "iOS 无法载入壁纸动态";
+"check.lighter.pass.title" = "已为 iPhone 减小数据量";
+"check.lighter.pass.detail" = "以 24 Mbit/s 编码一次";
 "check.resize.pass.title" = "尺寸";
 "check.resize.pass.detail" = "%@（照片保持 %d×%d）";
 "check.autofix.pass.title" = "调整后帧率";

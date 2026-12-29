@@ -39,6 +39,7 @@ enum class StudioCheckId {
     MAIN_FRAME,
     COVER_LEADIN,
     IPHONE_RESOLUTION,
+    DATA_RATE,
     MOTION,
 }
 
@@ -337,11 +338,17 @@ fun evaluateStudioReadiness(
     }
     checks.add(StudioReadinessCheck(StudioCheckId.IPHONE_RESOLUTION, resStatus))
 
+    // 6. Data rate. Like the size it stops only the iPhone, so it warns
+    val isTooHeavy = LockScreen.isTooHeavy(video)
+    if (isTooHeavy) score = (score - 15).coerceAtLeast(0)
+    checks.add(StudioReadinessCheck(StudioCheckId.DATA_RATE, if (isTooHeavy) StudioCheckStatus.WARN else StudioCheckStatus.PASS))
+
     val androidPass = plan.clipDurationMs >= StudioTrimDefaults.MIN_CLIP_MS
     val iphonePass = durationStatus == StudioCheckStatus.PASS &&
         leadinStatus == StudioCheckStatus.PASS &&
         rateStatus != StudioCheckStatus.WARN &&
-        withinIphoneCap
+        withinIphoneCap &&
+        !isTooHeavy
 
     val hasFail = checks.any { it.status == StudioCheckStatus.FAIL }
     val verdict = when {

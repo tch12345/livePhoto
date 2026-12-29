@@ -365,7 +365,9 @@ object VideoMotionPhotoCreator {
                 out.flush()
             }
 
-            val readiness = evaluateStudioReadiness(written, plan).let { report ->
+            // The data rate is measured: an encoder may go over the rate it was given.
+            val measured = written.copy(durationMs = writtenMs, fileSizeBytes = verifiedInfo.videoSize.toLong())
+            val readiness = evaluateStudioReadiness(measured, plan).let { report ->
                 reading?.let { report.adding(it.motion, repaired = !keepOriginal) } ?: report
             }
             // A small picture only moves on the Lock Screen when the motion is smoothed.

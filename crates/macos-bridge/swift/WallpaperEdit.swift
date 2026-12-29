@@ -4,6 +4,7 @@ import CoreImage.CIFilterBuiltins
 import Foundation
 import ImageIO
 import UniformTypeIdentifiers
+import VideoToolbox
 
 // Renders the user's framing and settling choices into a phone-shaped movie. The normal Live Photo
 // conversion then runs on that movie without encoding it again.
@@ -129,11 +130,10 @@ private struct SourceFrame {
     let image: CIImage
 }
 
-/// Enough bits that encoding once is not visible: a quarter bit per pixel, more than an iPhone records with.
-func highQualityBitRate(_ size: CGSize, framesPerSecond: Double) -> Int {
-    let wanted = size.width * size.height * max(24, framesPerSecond) * 0.25
-    return Int(min(max(wanted, 24_000_000), 80_000_000))
-}
+/// `LOCK_SCREEN_ENCODED_BIT_RATE` in crates/livephoto-core. More makes iOS refuse the movie it builds from the clip.
+let encodedBitRate = 24_000_000
+/// The average alone is only a wish: a very detailed picture came out at 44 Mbit/s. This stops at 30, in bytes for each second.
+let encodedRateLimit: [NSNumber] = [3_750_000, 1]
 
 /// The colour space AVFoundation itself uses for Rec. 709 video. `CGColorSpace.itur_709` has a different
 /// curve and visibly washes the picture out.
@@ -529,7 +529,8 @@ private func renderEditedMovie(
             AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2,
         ],
         AVVideoCompressionPropertiesKey: [
-            AVVideoAverageBitRateKey: highQualityBitRate(edit.canvas, framesPerSecond: encodeFps),
+            AVVideoAverageBitRateKey: encodedBitRate,
+            kVTCompressionPropertyKey_DataRateLimits as String: encodedRateLimit,
             AVVideoExpectedSourceFrameRateKey: max(24, Int(encodeFps.rounded())),
         ],
     ])

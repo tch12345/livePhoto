@@ -58,7 +58,7 @@ A collage shows two or three videos, stacked or side by side (`CollageLayout`); 
 Each video has its own zoom and position (`PanelFraming`), as a share of its panel, and always fills it. `layoutCollagePanels` in `app.js` draws the same thing.
 - Without an edit the video is passed through untouched. With one it is encoded **once**: `WallpaperEdit.swift`
   renders 884×1920 HEVC, then the normal conversion copies that movie with passthrough.
-- A video larger than the limit for its shape (`lock_screen_max_side`: 1920 when narrower than 3:4, otherwise 2208) or outside 24–60 fps goes through the same renderer without cropping (normalizing
+- A video larger than the limit for its shape (`lock_screen_max_side`: 1920 when narrower than 3:4, otherwise 2208) or 32 Mbit/s, or outside 24–60 fps goes through the same renderer without cropping (normalizing
   low fps to 30 fps and >60 fps to 60 fps), unless the user turns on "Keep original video". `needed_render` in `commands.rs` decides.
 - Repeated frames (54 or 24 pictures a second stored as 60) are left out and the real ones spaced evenly around the cover, which
   stays in place. `analyze_motion` finds them, `FrameSchedule` in `WallpaperEdit.swift` spaces them. "Keep original video" turns it off.

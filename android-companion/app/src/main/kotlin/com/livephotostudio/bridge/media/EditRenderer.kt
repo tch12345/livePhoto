@@ -15,6 +15,7 @@ import android.os.HandlerThread
 import android.os.SystemClock
 import android.view.Surface
 import com.livephotostudio.bridge.domain.ClipEdit
+import com.livephotostudio.bridge.domain.LockScreen
 import com.livephotostudio.bridge.domain.PixelSize
 import com.livephotostudio.bridge.domain.Playback
 import com.livephotostudio.bridge.domain.StudioTrimPlan
@@ -250,7 +251,7 @@ private class MovieWriter(
 
     /** HEVC like the desktop apps, or H.264 on a phone that cannot encode it. */
     private fun startEncoder(fps: Double): MediaCodec {
-        val wanted = (size.width * size.height * max(24.0, fps) * 0.25).coerceIn(24e6, 80e6).roundToInt()
+        val wanted = LockScreen.ENCODED_BIT_RATE
         val all = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.filter { it.isEncoder }
         val candidates = listOf(MediaFormat.MIMETYPE_VIDEO_HEVC, MediaFormat.MIMETYPE_VIDEO_AVC).flatMap { mime ->
             all.filter { codec -> codec.supportedTypes.any { it.equals(mime, ignoreCase = true) } }.map { it to mime }

@@ -6,12 +6,14 @@ private struct Spec: Decodable {
     struct Limits: Decodable {
         let ideal_min_sec, ideal_max_sec, usable_min_sec, usable_max_sec: Double
         let min_fps, max_fps, low_fps_becomes: Double
+        let max_mbps, encoded_mbps: Double
         let tall_max_side, other_max_side: Int
     }
     struct Case: Decodable {
         let name: String
         let width, height: Int
         let fps, duration_sec, keyframe_sec: Double
+        let mbps: Double?
         let not_passed: [String: String]
         let score: Int
         let ready: Bool
@@ -81,9 +83,12 @@ private enum WallpaperRulesCheck {
         expect([Rules.lockScreenMaxSide(width: 1080, height: 1920), Rules.lockScreenMaxSide(width: 1920, height: 1080)],
                [limits.tall_max_side, limits.other_max_side], "sizes")
 
+        expect([Rules.lockScreenMaxBitRate, Rules.encodedBitRate], [limits.max_mbps * 1e6, limits.encoded_mbps * 1e6], "data rates")
+
         for item in spec.cases {
             let meta = StudioVideoMetadata(
-                url: URL(fileURLWithPath: "/clip.mov"), fileName: "clip.mov", fileSizeBytes: 0, durationSec: 10,
+                url: URL(fileURLWithPath: "/clip.mov"), fileName: "clip.mov",
+                fileSizeBytes: Int64((item.mbps ?? 0) * 1e6 / 8 * 10), durationSec: 10,
                 width: item.width, height: item.height, fps: item.fps, codec: "hevc",
                 isPassthroughCompatible: true, isHDR: false, rotationDegrees: 0, hasAudio: true
             )
@@ -96,6 +101,10 @@ private enum WallpaperRulesCheck {
             if item.score == 100 { expect(report.verdict, .pass, "\(item.name), verdict") }
             expect(Rules.lockScreenSize(width: item.width, height: item.height).map { [$0.width, $0.height] }, item.resized, "\(item.name), size")
             expect(Rules.lockScreenFPS(item.fps), item.adjusted_fps, "\(item.name), fps")
+            let fixed = Rules.evaluateUnedited(
+                meta: meta, startSec: 0, durationSec: item.duration_sec, keyframeSec: item.keyframe_sec, keepOriginal: false
+            )
+            expect(fixed.checks.contains { ($0.id == .size || $0.id == .bitrate) && $0.status == .fail }, false, "\(item.name), fixed")
         }
         // Smooth motion: the cover and the length stay in place, the picture slows down before the cover.
         let curve = SettleCurve(duration: 2, cover: 1.5, strength: SmoothMotion.strength)

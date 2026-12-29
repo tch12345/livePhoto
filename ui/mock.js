@@ -111,6 +111,7 @@ window.createMockBackend = (state) => {
     const scale = limit / long;
     const even = (side) => Math.round((side * scale) / 2) * 2;
     const adjustedFps = source.fps < 24 ? 30 : source.fps > 60.5 ? 60 : null;
+    const tooHeavy = source.is_passthrough_compatible !== false && (Number(source.file_size_bytes) || 0) * 8 / source.duration_sec > 32e6;
     const resized = tooLarge && !keepOriginal;
     const autoFps = adjustedFps !== null && !keepOriginal;
     const metadata = edited
@@ -129,7 +130,7 @@ window.createMockBackend = (state) => {
     const offset = keyframeSec - startSec;
     const kfInside = offset >= 0 && offset <= durationSec;
     const fpsStatus = metadata.fps >= 24 && metadata.fps <= 60.5 ? 'pass' : 'warn';
-    const reasonId = edited ? 'edit' : resized ? 'resize' : autoFps ? 'autofix' : 'codec';
+    const reasonId = edited ? 'edit' : resized ? 'resize' : autoFps ? 'autofix' : tooHeavy && !keepOriginal ? 'lighter' : 'codec';
     const checks = [
       { id: 'duration', status: duration },
       { id: reasonId, status: metadata.is_passthrough_compatible ? 'pass' : 'warn' },
@@ -145,8 +146,9 @@ window.createMockBackend = (state) => {
     }
     checks.push({ id: 'aspect', status: metadata.height >= metadata.width ? 'pass' : 'warn' });
     checks.push({ id: 'size', status: (tooLarge && keepOriginal) ? 'fail' : 'pass' });
+    checks.push({ id: 'bitrate', status: tooHeavy && !edited && keepOriginal ? 'fail' : 'pass' });
     const fpsPenalty = metadata.fps > 60.5 ? 10 : 25;
-    const penalty = { size: 50, duration: duration === 'warn' ? 15 : 40, codec: 10, fps: fpsPenalty, keyframe: 35, leadin: leadinPenalty, aspect: 0 };
+    const penalty = { size: 50, bitrate: 50, duration: duration === 'warn' ? 15 : 40, codec: 10, fps: fpsPenalty, keyframe: 35, leadin: leadinPenalty, aspect: 0 };
     const score = checks.reduce((sum, c) => (c.status === 'pass' ? sum : sum - penalty[c.id]), 100);
     const recommended = Math.min(2.5, Math.max(0.5, metadata.duration_sec));
     return {
@@ -438,6 +440,7 @@ window.createMockBackend = (state) => {
             { id: 'frc_leadin', flag_name: 'settlingEffectFRCGatingFailure', is_apple: true, value: 0, status: 'pass', measured: '108 frames before cover', expected: '>= 14 frames before cover' },
             { id: 'metadata_integrity', flag_name: 'settlingEffectMetadataIntegrityFailure', is_apple: true, value: 0, status: 'pass', measured: 'All 3 Lock Screen atoms present · UUID matched', expected: 'All 3 QuickTime atoms + matching EXIF MakerApple[17]' },
             { id: 'resolution_gating', flag_name: 'appResolutionLimit', is_apple: false, value: 0, status: 'pass', measured: '1080x1920', expected: 'longest side <= 1920 for this shape' },
+            { id: 'bitrate_gating', flag_name: 'appDataRateLimit', is_apple: false, value: 0, status: 'pass', measured: '24.0 Mbit/s', expected: '<= 32 Mbit/s' },
             { id: 'duration_gating', flag_name: 'appDurationRange', is_apple: false, value: 0, status: 'pass', measured: '2.40s', expected: '1.50s..3.00s' },
             { id: 'fps_gating', flag_name: 'appFrameRateRange', is_apple: false, value: 0, status: 'pass', measured: '60.00 fps (0 hidden pre-roll)', expected: '24..60 fps' },
             { id: 'video_quality_gating', flag_name: 'settlingEffectVideoQualityGatingFailure', is_apple: true, value: 0, status: 'pass', measured: '0 frozen, 0 hard cuts / 144 frames', expected: 'Continuous smooth motion' },

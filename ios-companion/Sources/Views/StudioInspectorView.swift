@@ -163,9 +163,10 @@ struct StudioInspectorView: View {
                     appleFlagRow("settlingEffectMetadataIntegrityFailure", failed: false)
                     appleFlagRow("settlingEffectInvalidTimeRange", failed: !result.coverOnFrame)
                     appleFlagRow("appResolutionLimit", failed: resFail)
+                    appleFlagRow("appDataRateLimit", failed: result.tooHeavy)
                     appleFlagRow("appDurationRange", failed: durFail)
                     // Only a likely failure is listed: whether the movement passes is known only to the iPhone.
-                    if !result.wallpaperReady && result.coverOnFrame && !durFail && !resFail {
+                    if !result.wallpaperReady && result.coverOnFrame && !durFail && !resFail && !result.tooHeavy {
                         appleFlagRow("settlingEffectFRCGatingFailure", failed: true)
                     }
                 }

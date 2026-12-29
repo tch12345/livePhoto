@@ -12,6 +12,9 @@ fn rust_follows_the_shared_rules() {
     assert_eq!(lock_screen_fps(limit("min_fps") - 0.01), Some(limit("low_fps_becomes")));
     assert_eq!(lock_screen_fps(1000.0), Some(limit("max_fps")));
 
+    assert_eq!(wallpaper::LOCK_SCREEN_MAX_BIT_RATE, limit("max_mbps") * 1e6);
+    assert_eq!(wallpaper::LOCK_SCREEN_ENCODED_BIT_RATE, limit("encoded_mbps") * 1e6);
+
     let cases = spec["cases"].as_array().unwrap();
     assert!(cases.len() >= 18);
     for case in cases {
@@ -21,7 +24,8 @@ fn rust_follows_the_shared_rules() {
         let meta = VideoMetadata {
             path: String::new(),
             file_name: String::new(),
-            file_size_bytes: 0,
+            // Of the 10 seconds below.
+            file_size_bytes: (case["mbps"].as_f64().unwrap_or(0.0) * 1e6 / 8.0 * 10.0) as u64,
             duration_sec: 10.0,
             width,
             height,

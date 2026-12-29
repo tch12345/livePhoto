@@ -100,7 +100,7 @@ fn request_for(video: &str, options: &Options) -> Result<ConversionRequest, Comm
     let edited = !options.keep_original && (small || options.playback != Playback::Forward);
     let readiness = evaluate_unedited_readiness(&metadata, start, length, cover, false);
     let fits = metadata.is_passthrough_compatible
-        && !readiness.checks.iter().any(|check| check.id == "resize" || check.id == "autofix");
+        && !readiness.checks.iter().any(|check| ["resize", "autofix", "lighter"].contains(&check.id.as_str()));
     // Copied unless leaving out repeated frames makes it move more evenly, as in the app.
     let stutters = || {
         platform::analyze_clip_motion(video, start, length).is_ok_and(|motion| {

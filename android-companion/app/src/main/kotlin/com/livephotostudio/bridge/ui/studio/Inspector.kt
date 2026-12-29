@@ -117,7 +117,8 @@ internal fun ChecksCard(
         val fixed = fixedTrimWindow(video, plan)
         val smaller = LockScreen.smallerSize(source.displayWidth, source.displayHeight).takeIf { keepsOriginal }
         val rate = LockScreen.adjustedFps(source.fps).takeIf { keepsOriginal }
-        if (onFix != null && problems.isNotEmpty() && (fixed != plan || smaller != null || rate != null)) {
+        val isHeavy = keepsOriginal && LockScreen.isTooHeavy(source)
+        if (onFix != null && problems.isNotEmpty() && (fixed != plan || smaller != null || rate != null || isHeavy)) {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (fixed.clipDurationMs != plan.clipDurationMs) {
                     ValueRow(
@@ -137,7 +138,7 @@ internal fun ChecksCard(
                 if (rate != null) {
                     ValueRow(stringResource(R.string.check_rate), String.format(Locale.US, "%.1f fps → %.0f fps", source.fps, rate))
                 }
-                if (smaller != null || rate != null) {
+                if (smaller != null || rate != null || isHeavy) {
                     ValueRow(
                         stringResource(R.string.fix_video),
                         "${stringResource(R.string.preview_original)} → ${stringResource(R.string.result_encoded)}",
@@ -202,6 +203,12 @@ private fun checkText(
                 else -> stringResource(R.string.check_size) to size
             }
         }
+        StudioCheckId.DATA_RATE ->
+            if (isPass) {
+                stringResource(R.string.check_data) to stringResource(R.string.check_data_value)
+            } else {
+                stringResource(R.string.check_data_warn) to stringResource(R.string.check_data_warn_detail)
+            }
         StudioCheckId.MOTION -> stringResource(R.string.check_motion) to when {
             motion == null -> ""
             isPass -> stringResource(R.string.check_motion_value, motion.totalFrames)

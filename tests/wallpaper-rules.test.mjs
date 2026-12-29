@@ -14,7 +14,7 @@ const backend = window.createMockBackend({});
 for (const item of cases) {
   test(`ui/mock.js: ${item.name}`, async () => {
     const evaluate = (keepOriginal) => backend('evaluate_wallpaper', {
-      metadata: { width: item.width, height: item.height, fps: item.fps, duration_sec: 10, is_passthrough_compatible: true },
+      metadata: { width: item.width, height: item.height, fps: item.fps, duration_sec: 10, file_size_bytes: (item.mbps ?? 0) * 1e6 / 8 * 10, is_passthrough_compatible: true },
       startSec: 0, durationSec: item.duration_sec, keyframeSec: item.keyframe_sec, edited: false, keepOriginal,
     });
     const report = await evaluate(true);
@@ -25,5 +25,6 @@ for (const item of cases) {
     const fixed = await evaluate(false);
     assert.deepEqual([fixed.output_width, fixed.output_height], item.resized ?? [item.width, item.height]);
     assert.equal(fixed.output_fps, item.adjusted_fps ?? item.fps);
+    assert.ok(!fixed.checks.some((check) => ['size', 'bitrate'].includes(check.id) && check.status === 'fail'));
   });
 }

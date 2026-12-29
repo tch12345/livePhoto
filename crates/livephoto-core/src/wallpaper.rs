@@ -25,6 +25,21 @@ const FPS_MARGIN: f64 = 0.5;
 const LOCK_SCREEN_MAX_FPS: f64 = 60.0;
 const LOCK_SCREEN_TARGET_FPS: f64 = 30.0;
 
+/// iOS makes a movie of 2.27 s from every Lock Screen clip and refuses to load one above 10 MB (10,485,760 bytes), which
+/// is 37 Mbit/s. That movie gets the data rate of the clip. Measured on an iPhone 17 Pro Max, 29 December 2026:
+/// 25 Mbit/s became 7 MB and moved, 43 became more than 10 MB and showed "Motion Not Available".
+pub const LOCK_SCREEN_MAX_BIT_RATE: f64 = 32_000_000.0;
+/// What a clip is encoded with, so that an encoder may go over it. The Swift and FFmpeg renderers copy it.
+pub const LOCK_SCREEN_ENCODED_BIT_RATE: f64 = 24_000_000.0;
+
+/// Whether iOS would refuse the movie it makes from this video. A video that does not tell its size is
+/// not blamed, nor one in a format that is always encoded.
+pub fn is_too_heavy(meta: &VideoMetadata) -> bool {
+    meta.is_passthrough_compatible
+        && meta.duration_sec > 0.0
+        && meta.file_size_bytes as f64 * 8.0 / meta.duration_sec > LOCK_SCREEN_MAX_BIT_RATE
+}
+
 /// Below this, no part of the picture moved: what is left is compression noise. Calm but real movement
 /// changes some block by 2 or more.
 const STILL_PEAK: f64 = 1.5;
@@ -365,6 +380,16 @@ pub fn evaluate_wallpaper_readiness(
         checks.push(WallpaperCheckItem { id: "size".into(), status: CheckStatus::Pass });
     }
 
+    // 7. Data rate: the movie iOS makes from the clip must stay below 10 MB.
+    let heavy = is_too_heavy(meta);
+    if heavy {
+        score = score.saturating_sub(50);
+    }
+    checks.push(WallpaperCheckItem {
+        id: "bitrate".into(),
+        status: if heavy { CheckStatus::Fail } else { CheckStatus::Pass },
+    });
+
     let has_fail = checks.iter().any(|c| c.status == CheckStatus::Fail);
     let ready = !has_fail && score >= 70;
 
@@ -402,7 +427,7 @@ pub fn evaluate_edited_readiness(
 }
 
 /// Checks for a clip without edits. `keep_original` copies the video as it is; otherwise one that is too
-/// large or outside the 24–60 fps Lock Screen range is automatically adjusted.
+/// large, too heavy or outside the 24–60 fps Lock Screen range is automatically adjusted.
 pub fn evaluate_unedited_readiness(
     meta: &VideoMetadata,
     start_sec: f64,
@@ -413,10 +438,16 @@ pub fn evaluate_unedited_readiness(
     if !keep_original {
         let resized = lock_screen_size(meta.width, meta.height);
         let adjusted_fps = lock_screen_fps(meta.fps);
-        if resized.is_some() || adjusted_fps.is_some() {
+        if resized.is_some() || adjusted_fps.is_some() || is_too_heavy(meta) {
             let size = resized.unwrap_or((meta.width, meta.height));
             let fps = adjusted_fps.unwrap_or(meta.fps);
-            let reason = if resized.is_some() { "resize" } else { "autofix" };
+            let reason = if resized.is_some() {
+                "resize"
+            } else if adjusted_fps.is_some() {
+                "autofix"
+            } else {
+                "lighter"
+            };
             return evaluate_encoded(meta, size, fps, reason, start_sec, duration_sec, keyframe_sec);
         }
     }
@@ -433,7 +464,9 @@ fn evaluate_encoded(
     duration_sec: f64,
     keyframe_sec: f64,
 ) -> WallpaperReadiness {
-    let exported = VideoMetadata { width, height, fps, is_passthrough_compatible: true, ..meta.clone() };
+    // The encoder keeps to `LOCK_SCREEN_ENCODED_BIT_RATE`, whatever the size of the source file is.
+    let exported =
+        VideoMetadata { width, height, fps, is_passthrough_compatible: true, file_size_bytes: 0, ..meta.clone() };
     let mut report = evaluate_wallpaper_readiness(&exported, start_sec, duration_sec, keyframe_sec);
     for check in report.checks.iter_mut().filter(|check| check.id == "codec") {
         check.id = reason.into();
@@ -502,6 +535,32 @@ mod tests {
         let report = evaluate_wallpaper_readiness(&meta, 0.5, 2.5, 2.2);
         assert!(report.ready);
         assert_eq!(report.score, 100);
+    }
+
+    #[test]
+    fn a_video_too_heavy_for_the_lock_screen_is_encoded_again() {
+        let meta = VideoMetadata {
+            path: "/tmp/heavy.mov".into(),
+            file_name: "heavy.mov".into(),
+            file_size_bytes: 54_000_000,
+            duration_sec: 10.0,
+            width: 1920,
+            height: 1080,
+            fps: 60.0,
+            codec: "hevc".into(),
+            is_passthrough_compatible: true,
+            is_hdr: false,
+            rotation_degrees: 0,
+            has_audio: true,
+        };
+        let kept = evaluate_unedited_readiness(&meta, 0.0, 2.5, 1.9, true);
+        assert!(!kept.ready);
+        assert!(kept.checks.iter().any(|check| check.id == "bitrate" && check.status == CheckStatus::Fail));
+        let lighter = evaluate_unedited_readiness(&meta, 0.0, 2.5, 1.9, false);
+        assert_eq!((lighter.ready, lighter.score), (true, 100));
+        assert_eq!((lighter.output_width, lighter.output_height, lighter.output_fps), (1920, 1080, 60.0));
+        assert!(lighter.checks.iter().any(|check| check.id == "lighter"));
+        assert!(evaluate_edited_readiness(&meta, false, 0.0, 2.5, 1.9).ready);
     }
 
     #[test]

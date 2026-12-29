@@ -116,6 +116,10 @@ class ClipRepairTest {
         assertTrue(needsEncoding(fine, ClipEdit(), keepOriginal = false, hasRepeats = true, startMs = 0))
         assertTrue(needsEncoding(video(2160, 3840, 30.0), ClipEdit(), keepOriginal = false, hasRepeats = false, startMs = 0))
         assertTrue(needsEncoding(video(1080, 1920, 120.0), ClipEdit(), keepOriginal = false, hasRepeats = false, startMs = 0))
+        // 43 Mbit/s: iOS cannot load the movie it makes from it.
+        val heavy = fine.copy(fileSizeBytes = 43_000L * fine.durationMs / 8)
+        assertTrue(needsEncoding(heavy, ClipEdit(), keepOriginal = false, hasRepeats = false, startMs = 0))
+        assertFalse(needsEncoding(heavy, ClipEdit(), keepOriginal = true, hasRepeats = false, startMs = 0))
         // A copy would begin at an earlier key frame, so the clip would be longer than chosen.
         assertTrue(needsEncoding(fine, ClipEdit(), keepOriginal = false, hasRepeats = false, startMs = 1_500))
         assertFalse(needsEncoding(fine, ClipEdit(), keepOriginal = true, hasRepeats = false, startMs = 1_500))

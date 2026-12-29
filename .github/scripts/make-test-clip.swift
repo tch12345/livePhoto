@@ -1,5 +1,5 @@
 // Writes a 3.5 s, 1080x1920, 30 fps H.264 clip with AAC audio for the end-to-end conversion test.
-// Usage: swift make-test-clip.swift <output.mov> [repeat every n-th frame | ntsc]
+// Usage: swift make-test-clip.swift <output.mov> [repeat every n-th frame | ntsc | heavy]
 import AVFoundation
 import CoreVideo
 
@@ -7,7 +7,9 @@ guard (2...3).contains(CommandLine.arguments.count) else { fatalError("usage: ma
 // With n, every n-th frame shows the picture before it again, like a video stored at a higher frame rate.
 let repeatEvery = CommandLine.arguments.count == 3 ? Int(CommandLine.arguments[2]) ?? 0 : 0
 let url = URL(fileURLWithPath: CommandLine.arguments[1])
-let (width, height, fps, frames) = (1080, 1920, 30, 105)
+// "heavy" gives 1440x1920 with strong noise at 60 Mbit/s, more than iOS can use for the Lock Screen.
+let heavy = CommandLine.arguments.last == "heavy"
+let (width, height, fps, frames) = (heavy ? 1440 : 1080, 1920, 30, 105)
 // "ntsc" gives 29.97 fps, whose frame times do not fit a clock of 600 units a second.
 let ntsc = CommandLine.arguments.last == "ntsc"
 func frameTime(_ frame: Int) -> CMTime {
@@ -18,9 +20,9 @@ try? FileManager.default.removeItem(at: url)
 let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
 // Index first, so a file cut short still opens and then fails partway through.
 writer.shouldOptimizeForNetworkUse = true
-let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
-    AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: width, AVVideoHeightKey: height,
-])
+var settings: [String: Any] = [AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: width, AVVideoHeightKey: height]
+if heavy { settings[AVVideoCompressionPropertiesKey] = [AVVideoAverageBitRateKey: 60_000_000] }
+let input = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
 if ntsc { input.mediaTimeScale = 30_000 }
 let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [
     kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
@@ -57,18 +59,18 @@ func picture(_ frame: Int) -> CVPixelBuffer {
     CVPixelBufferPoolCreatePixelBuffer(nil, adaptor.pixelBufferPool!, &buffer)
     let pixels = buffer!
     CVPixelBufferLockBaseAddress(pixels, [])
+    defer { CVPixelBufferUnlockBaseAddress(pixels, []) }
     // Noise over a changing grey level: every frame is distinct and the file is a realistic size.
     let bytes = CVPixelBufferGetBaseAddress(pixels)!.assumingMemoryBound(to: UInt32.self)
     var seed = UInt32(frame + 1)
     var grey: UInt32 = 0
     for i in 0..<(CVPixelBufferGetDataSize(pixels) / 4) {
-        if i % 16 == 0 {
+        if i % (heavy ? 2 : 16) == 0 {
             seed = seed &* 1_664_525 &+ 1_013_904_223
-            grey = 0xFF00_0000 | (UInt32(40 + frame) + (seed >> 27)) * 0x0001_0101
+            grey = 0xFF00_0000 | (UInt32(40 + frame) + (seed >> (heavy ? 25 : 27))) * 0x0001_0101
         }
         bytes[i] = grey
     }
-    CVPixelBufferUnlockBaseAddress(pixels, [])
     return pixels
 }
 

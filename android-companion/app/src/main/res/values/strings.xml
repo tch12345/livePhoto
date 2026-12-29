@@ -123,6 +123,10 @@
     <string name="check_size_smaller">%1$s (photo stays %2$s)</string>
     <string name="check_size_warn">Large for the iPhone Lock Screen</string>
     <string name="check_size_warn_detail">%1$s. The iPhone app makes it smaller</string>
+    <string name="check_data">Data rate</string>
+    <string name="check_data_value">Up to 32 Mbit/s</string>
+    <string name="check_data_warn">Data rate too high for iPhone</string>
+    <string name="check_data_warn_detail">It will not move on the iPhone Lock Screen</string>
     <string name="check_motion">Smooth motion</string>
     <string name="check_motion_value">%1$d frames</string>
     <string name="check_motion_warn">%1$d still frames, %2$d cuts. It may stutter</string>

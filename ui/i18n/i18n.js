@@ -145,7 +145,7 @@
     const checks = readiness.checks.map((check) => {
       const key = `check.${check.id}.${check.status}`;
       if (!has(`${key}.label`)) return { ...check, label: check.id, detail: '' };
-      const toStandardColor = (check.id === 'resize' || check.id === 'autofix') && metadata.is_hdr;
+      const toStandardColor = ['resize', 'autofix', 'lighter'].includes(check.id) && metadata.is_hdr;
       const highFps = check.id === 'fps' && check.status === 'warn' && outputFps > 60.5;
       const detailSuffix = toStandardColor ? 'detailHdr' : highFps ? 'detailHigh' : 'detail';
       return { ...check, label: t(`${key}.label`), detail: t(`${key}.${detailSuffix}`, params) };
@@ -157,8 +157,11 @@
       if (summary === 'readiness.perfect' && checks.some((c) => c.id === 'edit')) summary = 'readiness.edited';
       if (summary === 'readiness.perfect' && checks.some((c) => c.id === 'resize')) summary = 'readiness.resized';
       if (summary === 'readiness.perfect' && checks.some((c) => c.id === 'autofix')) summary = 'readiness.autofixed';
+      if (summary === 'readiness.perfect' && checks.some((c) => c.id === 'lighter')) summary = 'readiness.lighter';
     } else if (checks.some((c) => c.id === 'size' && c.status === 'fail')) {
       summary = 'readiness.tooLarge';
+    } else if (checks.some((c) => c.id === 'bitrate' && c.status === 'fail')) {
+      summary = 'readiness.tooHeavy';
     } else if (checks.some((c) => c.id === 'keyframe' && c.status === 'fail')) {
       summary = 'readiness.coverOutside';
     } else if (checks.some((c) => c.id === 'leadin' && c.status === 'fail')) {
@@ -171,9 +174,9 @@
       // The whole video is already used, so there is nothing to lengthen.
       summary = 'readiness.tooShort';
     }
-    // Only the size is known to stop the motion. The other problems may.
+    // Only the size and the data rate are known to stop the motion. The other problems may.
     const warning = readiness.ready ? null
-      : t(summary === 'readiness.tooLarge' ? 'wallpaper.wontMove' : 'wallpaper.mayNotMove');
+      : t(['readiness.tooLarge', 'readiness.tooHeavy'].includes(summary) ? 'wallpaper.wontMove' : 'wallpaper.mayNotMove');
     return { ...readiness, summary: t(summary), warning, checks };
   }
 

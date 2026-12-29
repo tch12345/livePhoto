@@ -929,7 +929,7 @@
       duration: round2(duration),
       keyframe: round2(keyframe),
       lossless: Boolean(metadata.is_passthrough_compatible)
-        && !readiness.checks.some((check) => check.id === 'resize' || check.id === 'autofix'),
+        && !readiness.checks.some((check) => ['resize', 'autofix', 'lighter'].includes(check.id)),
     };
   }
 
@@ -1454,7 +1454,7 @@
   }
 
   /** Every state of the wallpaper check in one place: the verdict, then only what needs attention.
-      Passed checks stay one click away, so all 7 iPhone conditions can always be read. */
+      Passed checks stay one click away, so all 8 iPhone conditions can always be read. */
   function renderReadiness() {
     if (!state.readiness || !state.metadata) return;
     const r = I18n.describeReadiness(state.readiness, state.metadata, state);
@@ -1490,7 +1490,7 @@
     updateRecommendedButtonVisibility();
   }
 
-  /** The 7 iPhone conditions, Android, and any other check that is not passed. */
+  /** The 8 iPhone conditions, Android, and any other check that is not passed. */
   function lockScreenRows(r, motion) {
     const found = (...ids) => ids.map((id) => r.checks.find((c) => c.id === id)).find(Boolean);
     const width = r.output_width ?? shownVideo().width;
@@ -1517,6 +1517,7 @@
     const rows = [
       row('duration', found('duration'), `${state.durationSec.toFixed(2)}s`),
       row('size', found('size'), `${width}×${height}`),
+      row('bitrate', found('bitrate'), isCopied(r) ? `${Math.round(sourceMbps())} Mbit/s` : t('iosGate.bitrateSet')),
       row('fps', found('fps'), `${fps.toFixed(fps % 1 === 0 ? 0 : 1)} fps`),
       row('leadin', found('leadin', 'keyframe'), String(Math.max(0, Math.round(offsetSec * Math.max(1, fps))))),
       row('keyframe', found('keyframe'), `+${offsetSec.toFixed(2)}s`),
@@ -1524,13 +1525,22 @@
       { label: t('iosGate.meta'), status: 'pending', value: t('iosGate.metaPending'), detail: '' },
       { label: t('iosGate.android'), status: state.durationSec >= 0.5 && inClip ? 'pass' : 'fail', value: '', detail: '' },
     ];
-    const shown = ['duration', 'size', 'fps', 'leadin', 'keyframe', 'aspect'];
+    const shown = ['duration', 'size', 'bitrate', 'fps', 'leadin', 'keyframe', 'aspect'];
     for (const check of r.checks) {
       if (check.status !== 'pass' && !shown.includes(check.id)) {
         rows.push({ label: check.label, status: check.status, value: '', detail: check.detail });
       }
     }
     return rows;
+  }
+
+  /** Any other clip is encoded, which sets its data rate. */
+  function isCopied(r) {
+    return r.checks.some((c) => c.id === 'codec' && c.status === 'pass') && !smoothedMotion();
+  }
+
+  function sourceMbps() {
+    return (Number(state.metadata.file_size_bytes) * 8e-6) / Math.max(0.1, state.metadata.duration_sec);
   }
 
   function checkRowHtml(row, withDetail) {
@@ -1605,6 +1615,7 @@
     const m = state.metadata;
     const hasIssue = (id) => r.checks.some((c) => c.id === id && c.status !== 'pass');
     const needsResize = hasIssue('size');
+    const needsLighter = hasIssue('bitrate');
     const needsFps = hasIssue('fps');
     const needsCodec = hasIssue('codec');
     // Never force landscape videos into portrait during Auto-adjust — landscape is native on iPad
@@ -1613,7 +1624,7 @@
     const needsKeyframe = hasIssue('keyframe') || hasIssue('leadin');
 
     const fix = {
-      disablePassthrough: (needsResize || needsFps || needsCodec || (canSmooth() && !isEdited())) && state.losslessPassthrough,
+      disablePassthrough: (needsResize || needsLighter || needsFps || needsCodec || (canSmooth() && !isEdited())) && state.losslessPassthrough,
       framePortrait: false,
       startSec: state.startSec,
       durationSec: state.durationSec,
@@ -1652,6 +1663,7 @@
     if (r.checks.some((c) => c.id === 'resize')) {
       pushLine('autofix.changeSize', { from: `${m.width}×${m.height}`, to: `${r.output_width}×${r.output_height}` });
     }
+    if (r.checks.some((c) => c.id === 'lighter')) pushLine('autofix.changeLighter');
     for (const change of state.autoAdjustChanges) {
       pushLine(change.key, change.params);
     }

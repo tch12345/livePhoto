@@ -8,6 +8,7 @@ import UniformTypeIdentifiers
 import Photos
 import AppKit
 import ImageCaptureCore
+import VideoToolbox
 
 // MARK: - C ABI Helpers
 
@@ -603,7 +604,8 @@ private func writePairedMovie(
             AVVideoWidthKey: Int(natural.width),
             AVVideoHeightKey: Int(natural.height),
             AVVideoCompressionPropertiesKey: [
-                AVVideoAverageBitRateKey: highQualityBitRate(natural, framesPerSecond: Double(loaded.nominalFrameRate)),
+                AVVideoAverageBitRateKey: encodedBitRate,
+                kVTCompressionPropertyKey_DataRateLimits as String: encodedRateLimit,
                 AVVideoExpectedSourceFrameRateKey: max(24, Int(round(loaded.nominalFrameRate))),
             ]
         ]

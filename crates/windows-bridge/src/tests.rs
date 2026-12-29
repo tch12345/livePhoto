@@ -293,6 +293,12 @@ fn exact_rational_pts_never_rounds_late_past_video_frame() {
 }
 
 #[test]
+fn encodes_at_the_rate_the_lock_screen_can_load() {
+    let rate = format!("{:.0}M", livephoto_core::wallpaper::LOCK_SCREEN_ENCODED_BIT_RATE / 1e6);
+    assert_eq!(crate::convert::MAX_RATE[..2], ["-maxrate", rate.as_str()]);
+}
+
+#[test]
 fn frames_that_are_never_shown_are_not_timed() {
     let times = parse_frame_times("-0.066667,KD_\n0.033333,__\n0.000000,___\n0.066667,___\n").unwrap();
     assert_eq!(times.shown, [0.0, 0.033333, 0.066667]);
