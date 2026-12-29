@@ -14,21 +14,26 @@ native Mac feel in English and Simplified Chinese.
 | --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
 | `ui/index.html`, `app.js`, `styles/` | The whole interface. Plain JS, no framework, no build step, no npm. The order of the stylesheets in `index.html` matters |
 | `ui/mock.js` | Demo data, used only when the page is opened in a browser |
+| `ui/batch.js`, `ui/undo.js` | The list of several videos, and the steps of Undo and Redo. Both know nothing about the page and are tested with Node |
 | `ui/quiet.js` | `?` help tips, "More" menus and sections that open by themselves. Styles in `styles/quiet.css`; `styles/responsive.css` is loaded last |
 | `ui/i18n/`                                  | `i18n.js` library and one file per language in `locales/`                                                                   |
 | `src-tauri/src/commands.rs`                 | Every command the UI can call. Thin: it calls the crates                                                                        |
+| `src-tauri/src/live_tools.rs` | A finished Live Photo as photo and video, frames, GIF, or with another cover (Check page) |
+| `src-tauri/src/cli.rs`, `bin/livephoto.rs` | The command line `livephoto`: `convert` and `check`, one line of JSON per result. It never touches history or settings |
+| `src-tauri/src/updates.rs` | Asks GitHub for a newer version, only when the user presses the button or turned it on |
 | `src-tauri/src/transfer/` | Phone transfer: Wi-Fi servers, Android Motion Photo, USB push |
 | `src-tauri/src/error.rs`                    | `CommandError { code, detail }`, the only error shape the UI receives                                                         |
 | `src-tauri/tauri.conf.json`                 | Window, CSP and asset protocol                                                                                                  |
-| `crates/livephoto-core/`                    | Pure Rust: `models.rs` shared types, `wallpaper.rs` checks and score, `motion_photo.rs` Android Motion Photo (Samsung SEFT + Google XMP v2/v1), `storage.rs` paths and history |
+| `crates/livephoto-core/`                    | Pure Rust: `models.rs` shared types, `wallpaper.rs` checks and score, `motion_photo.rs` Android Motion Photo (Samsung SEFT + Google XMP v2/v1 + marks for Xiaomi, OPPO and vivo), `source_info.rs` date, place and camera, `highlight.rs` best moment, `storage.rs` paths and history |
 | `crates/macos-bridge/`                      | Rust wrapper around `swift/LivePhotoBridge.swift` (AVFoundation, ImageIO, PhotoKit, AirDrop). `build.rs` compiles the Swift |
 | `crates/windows-bridge/`                    | Windows FFmpeg conversion, high-res cover still, Apple MakerNote EXIF, and QuickTime Lock Screen metadata injection |
 | `crates/device-sync/`                       | Finds iPhones over USB (macOS `system_profiler` + Windows PnP); passes import and AirDrop to the bridge |
-| `ios-companion/`                            | Standalone iPhone & iPad native SwiftUI app (35 Clean/MVVM modules under `Sources/`): on-device Video → Lock Screen Live Photo Studio + iPhone ↔ Android/PC transfers + iPadOS Split View |
+| `ios-companion/`                            | Standalone iPhone & iPad native SwiftUI app (Clean/MVVM modules under `Sources/`): on-device Video → Lock Screen Live Photo Studio + iPhone ↔ Android/PC transfers + iPadOS Split View |
 | `android-companion/`                        | Standalone Android Phone & Tablet native Kotlin + Jetpack Compose app (Gradle Kotlin DSL): on-device lossless MediaExtractor/MediaMuxer Video → Samsung SEFT/XMP Motion Photo Studio + CameraX/ZXing QR transfers + tablet NavigationRail |
 | `packaging/`                                | `build-dmg.sh`, `build-windows.ps1`, `build-ios-ipa.sh`, `build-android-apk.sh`, `generate-icon.swift`, `Info.plist`, `*.lproj` permission text |
 | `spec/wallpaper-rules.json` | The Lock Screen limits and example clips. Rust, iPhone, Android and `ui/mock.js` are tested against it. On Android a kept original that is too large only warns |
 | `spec/adjustments.json` | Exact results of framing, collage and motion curves. Rust, iPhone and Android are tested against it |
+| `spec/best-moment.json`, `spec/android-brands.json` | Which moment is suggested, and the exact bytes of the brand marks. Rust, iPhone and Android are tested against both |
 | `spec/clip-repair.json` | Score penalty for uneven motion and expected results for repeated frames, received Android videos and small videos. Rust, iPhone and Android are tested against it (Android: all but `received`) |
 | `tests/i18n.test.mjs`, `tests/qr.test.mjs`  | Language, text, error code, and QR SVG tests |
 | `.github/`                                  | CI, DMG build, test clip generator                                                                                              |
@@ -65,6 +70,11 @@ Each video has its own zoom and position (`PanelFraming`), as a share of its pan
   `SettleCurve` (Swift), `settle_filter` (FFmpeg) and `curveProgress`/`curveSpeed` (`app.js`) copy it: change all four together.
 - A curve keeps the clip length, the cover time and the sound. Only the picture speed changes, and the movie is written at 60 fps.
 - The preview must match the export. `PHONE_SHAPE` in `app.js` copies `ClipEdit::CANVAS`.
+- `playback` (`Playback` in `models.rs`) plays the clip backwards or there and back. The clip keeps its length and cover time and has no sound.
+  The order is repair, direction, curve. A collage always plays forward. `EditedClip.source_keyframe_sec` is the moment of the source shown as the cover.
+- `quarter_turns` and `mirrored` turn the main video first, clockwise and then left to right, before everything else. A turned clip keeps its own
+  shape. `Turn` (Swift), `turn_filter` (FFmpeg) and `turnPicture` (`app.js`) do the same; `turn` in `spec/adjustments.json` has the results.
+- A page plays a file as it is. For another direction or a turned video `preview_playback` renders a small movie into the cache.
 - `playPreview` is the only player on the stage. In the phone views it wakes from black, plays up to the main frame and fades onto it.
   `state.playId` changes at every start and stop, so an older playback ends by itself. Check it after every `await`.
 - iOS adds its own settling animation, and apps cannot control it. Never claim otherwise.
@@ -79,6 +89,12 @@ The desktop, iPhone and Android apps have the same framing, collage and motion c
   same videos are encoded or enlarged as on the iPhone; all others, or with "Keep original video", are copied.
   Its screens copy the iPhone design: change both together.
 - "Keep original video" on the iPhone switches all adjustments off.
+
+### Date, place and sound
+- "Keep date and place" (on by default) copies date, place and camera of the video. Missing values are left out, never invented.
+  Photos then sorts the Live Photo by the day the video was filmed. A copy for Android is always dated today and keeps the place.
+- "Remove sound" leaves the audio track out and still copies the picture. `copied_exactly` compares the copied frames with the source.
+- Several videos at once: each starts with what the Studio would choose. A failed one never stops the others.
 
 ### Checking a finished Live Photo
 The desktop has the Check page (`live_audit.rs`). The iPhone has the same rules in a shorter form (`LivePhotoChecker.swift`, `evaluateFinished`),

@@ -50,6 +50,10 @@ Each of these cost time once. Do not undo the fixes.
 | **A sent photo lands between old ones on Android** | Galleries sort by the EXIF date, and the copy kept the old date of the source. Every way to Android sets the dates to now, in the copy only: `set_jpeg_dates_to_now` (Mac, Windows), `encodeFullResJPEG` (iPhone), `JpegDates.kt` (when Android saves). A new way needs it too |
 | **Score 100 beside a warning** | Uneven motion was added to the checks but not to the score. `score_penalty` in `spec/clip-repair.json` is the same for all apps |
 | **HDR encoded without a conversion** | The Windows app looked washed out. The usual tone mapping (hable, mobius) is much brighter than macOS. `to_sdr` in `crates/windows-bridge` and the shader in `GlFrames.kt` copy the curves measured from macOS: HLG light to the power of 0.402, PQ as a share of 205 nits to the power of 0.51 with softer highlights |
+| **Two exports in one second** | They shared one folder, so the second could replace the first. `move_entry_atomic` and the folder name now add a number |
+| **GIF header from ImageIO** | It writes `GIF87a` although pauses and repeating need `GIF89a`. `Extras.swift` corrects the header |
+| **Rust threads have no memory pool** | Until v0.8 every picture and video stayed in memory until the thread ended: 50 MB a video, conversions stopped for ever after 31 in a row, and covers failed with "Could not write the HEIC file". `consume_c_json` in `crates/macos-bridge` opens a pool around every call. Call Swift only through it |
+| **A Live Photo with another cover** | iOS compares cover and movie, which nothing here can judge. Such a copy is `new_cover` and never "ready" |
 
 ## Lock Screen metadata
 Apple does not document this. It was worked out on 24 December 2026 from Apple's own analyzer in macOS 27.3,
@@ -81,6 +85,10 @@ The complete analyzer is only in iOS, but a small development app on a connected
 Update this list when the user confirms something.
 - Clips changed with Fit and Motion as a wallpaper on a real iPhone.
 - Large clips made smaller by the app (1440×2560 to 1080×1920), and 3:4 or landscape clips longer than 1920, set as a wallpaper on a real iPhone.
+- Reverse, Bounce, turned videos and copies with another cover as a wallpaper on a real iPhone.
+- The marks for Xiaomi, OPPO and vivo: written from public notes, never tried on such a phone. OPPO's own box in the MP4 is not written.
+- "Create Live Photo" in the Finder menu.
+- The newer Android and iPhone screens (batch, undo, tools, direction) with real fingers, pickers and share sheets.
 - Framing, collage and motion on a real Android device: only the drawing and timing were checked, on a Mac with fake codecs.
 - Dragging and pinching the picture in the iPhone app.
 - AirDrop to an iPhone, and import into Photos.

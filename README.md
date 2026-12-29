@@ -38,6 +38,9 @@
   - 一键自动修正低帧率/超高帧率（`<24→30fps`、`>60→60fps`）、超清尺寸与构图，并透明展示每一项调整明细；
   - 内置 **iPhone / iPad 锁屏时钟叠层实时预览**。
 
+- **创作工作台**：胶片时间轴、撤销 / 重做、上下或左右拼贴（每段视频独立缩放）、锁屏实时预览与动态曲线、去除声音、保留原视频的日期与地点，以及多个视频批量转换。
+- **命令行（桌面端）**：`LivePhoto Studio.app/Contents/MacOS/livephoto convert 视频.mov --out 文件夹`，每个结果输出一行 JSON；`livephoto help` 查看全部选项。
+
 ### 2. 安卓动态照片（Motion Photo）全厂商兼容封装
 - 同时写入两套标准容器元数据，一次导出全安卓通吃：
   - **三星系统相册（One UI Gallery）原生 SEFT 尾标**：`MotionPhoto_Data`（ID `00 00 30 0A`）+ `MotionPhoto_Version="mpv3"`（ID `00 00 31 0A`）+ `SEFH`（v107）+ `SEFT`；
