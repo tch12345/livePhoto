@@ -360,6 +360,33 @@ internal fun MotionTools(
             )
             HelpTip(R.string.playback_help)
         }
+
+        val sourceDurSec = plan.clipDurationMs / 1000.0
+        val wakeScale = edit.timeScale(sourceDurSec)
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(stringResource(R.string.fit_wake_title), style = Type.subheadline)
+            HelpTip(R.string.fit_wake_help)
+            Spacer(Modifier.weight(1f))
+            if (wakeScale > 1.005) {
+                Text(
+                    stringResource(R.string.fit_wake_badge, sourceDurSec, ClipEdit.WAKE_DURATION_SEC, wakeScale),
+                    style = Type.footnote,
+                    color = App.colors.secondary,
+                )
+            }
+            androidx.compose.material3.Switch(
+                checked = edit.fitWake,
+                onCheckedChange = {
+                    val next = edit.copy(fitWake = it, strength = if (it) 0.0 else edit.strength)
+                    onEvent(BridgeUiEvent.StudioEditChanged(next, replay = true))
+                },
+                enabled = enabled,
+            )
+        }
     }
 }
 

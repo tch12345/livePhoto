@@ -426,6 +426,26 @@ pub fn evaluate_edited_readiness(
     evaluate_encoded(meta, size, fps, "edit", start_sec, duration_sec, keyframe_sec)
 }
 
+/// Checks for a clip condensed with `fit_wake` (compressed to 1.5 s at 30 fps when longer than 1.5 s).
+pub fn evaluate_fit_wake_readiness(
+    meta: &VideoMetadata,
+    framed: bool,
+    start_sec: f64,
+    duration_sec: f64,
+    keyframe_sec: f64,
+) -> WallpaperReadiness {
+    let out_duration = ClipEdit::wake_output_duration(duration_sec);
+    let scale = ClipEdit::wake_time_scale(duration_sec);
+    let out_keyframe = start_sec + ((keyframe_sec - start_sec) / scale).clamp(0.0, out_duration.max(0.0));
+    let fps = if scale > 1.005 {
+        LOCK_SCREEN_TARGET_FPS
+    } else {
+        lock_screen_fps(meta.fps).unwrap_or(meta.fps)
+    };
+    let size = if framed { ClipEdit::CANVAS } else { motion_size(meta.width, meta.height) };
+    evaluate_encoded(meta, size, fps, "edit", start_sec, out_duration, out_keyframe)
+}
+
 /// Checks for a clip without edits. `keep_original` copies the video as it is; otherwise one that is too
 /// large, too heavy or outside the 24–60 fps Lock Screen range is automatically adjusted.
 pub fn evaluate_unedited_readiness(
@@ -669,6 +689,7 @@ mod tests {
             offset_y: -90.0,
             blurred_background: true,
             settle: 5.0,
+            fit_wake: false,
             quarter_turns: 5,
             mirrored: false,
             motion_curve: MotionCurve::EaseIn,
@@ -947,5 +968,40 @@ mod tests {
         // Repeats in one part only cannot be spread over the clip without bending its speed.
         let (_, repeated) = analyze_motion(&changes(|frame| frame > 75 || frame % 3 == 0), 60.0);
         assert!(repeated.is_empty());
+    }
+
+    #[test]
+    fn fit_wake_matches_shared_spec_and_readiness() {
+        let spec: serde_json::Value =
+            serde_json::from_str(include_str!("../../../spec/adjustments.json")).unwrap();
+        for case in spec["fit_wake"].as_array().unwrap() {
+            let source = case["source_duration"].as_f64().unwrap();
+            let cover = case["source_cover"].as_f64().unwrap();
+            let edit = ClipEdit { fit_wake: true, ..ClipEdit::UNCHANGED };
+            assert!((edit.output_duration(source) - case["output_duration"].as_f64().unwrap()).abs() < 1e-6);
+            assert!((edit.time_scale(source) - case["time_scale"].as_f64().unwrap()).abs() < 1e-6);
+            assert!((edit.output_cover(source, cover) - case["output_cover"].as_f64().unwrap()).abs() < 1e-6);
+        }
+
+        let meta = VideoMetadata {
+            path: "/tmp/demo.mov".into(),
+            file_name: "demo.mov".into(),
+            file_size_bytes: 12_000_000,
+            duration_sec: 10.0,
+            width: 1080,
+            height: 1920,
+            fps: 60.0,
+            codec: "hevc".into(),
+            is_passthrough_compatible: true,
+            is_hdr: false,
+            rotation_degrees: 0,
+            has_audio: true,
+        };
+        // A 4.5s clip fails normal duration check, but with fit_wake condenses to 1.5s @ 30fps and passes at 100/100.
+        assert!(!evaluate_wallpaper_readiness(&meta, 0.0, 4.5, 3.375).ready);
+        let wake = evaluate_fit_wake_readiness(&meta, false, 0.0, 4.5, 3.375);
+        assert!(wake.ready);
+        assert_eq!(wake.score, 100);
+        assert_eq!(wake.output_fps, 30.0);
     }
 }

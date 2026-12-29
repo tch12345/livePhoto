@@ -230,6 +230,22 @@ struct StudioMotionView: View {
                     directionPicker
                 }
             }
+
+            HStack(spacing: 6) {
+                Text(L10n.tr("fitWake.title")).font(.subheadline).lineLimit(1)
+                HelpTip("fitWake.hint")
+                Spacer(minLength: 4)
+                let scale = viewModel.edit.timeScale(for: viewModel.durationSec)
+                if scale > 1.005 {
+                    Text(String(format: L10n.tr("fitWake.badge"), viewModel.durationSec, ClipEdit.wakeDurationSec, scale))
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+                Toggle("", isOn: Binding(get: { viewModel.edit.fitWake }, set: viewModel.setFitWake))
+                    .labelsHidden()
+                    .accessibilityLabel(L10n.tr("fitWake.title"))
+            }
+            .frame(minHeight: 44)
         }
     }
 

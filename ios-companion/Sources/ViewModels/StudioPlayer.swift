@@ -10,6 +10,9 @@ final class StudioPlayer: ObservableObject {
         let urls: [URL]
         let startSec: Double
         let curve: SettleCurve
+        var timeScale: Double = 1.0
+        var wakeStartSec: Double = 0.0
+        var lockWindowSec: Double = 0.5
         let wakes: Bool
     }
 
@@ -71,14 +74,15 @@ final class StudioPlayer: ObservableObject {
             try? await Task.sleep(nanoseconds: 20_000_000)
         }
         guard !Task.isCancelled, players.allSatisfy({ $0.currentItem?.status == .readyToPlay }) else { return }
+        let wakeOffset = scene.wakes ? scene.wakeStartSec : 0
         for (index, player) in players.enumerated() {
-            let start = index == 0 ? scene.startSec : 0
+            let start = (index == 0 ? scene.startSec : 0) + wakeOffset
             await player.seek(to: CMTime(seconds: start, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
             guard !Task.isCancelled else { return }
         }
 
         let end = scene.wakes ? scene.curve.cover : scene.curve.duration
-        clipTime = 0
+        clipTime = wakeOffset
         if scene.wakes { shade = 1 }
         showsVideo = true
         if scene.wakes {
@@ -94,7 +98,17 @@ final class StudioPlayer: ObservableObject {
             let shown = main.currentTime().seconds - scene.startSec
             // The last frame of a video ends a little before its length.
             if shown >= end - 0.008 || main.timeControlStatus == .paused && shown > end - 0.15 { break }
-            let speed = Float(scene.curve.speed(at: shown))
+            let speed: Float
+            if scene.wakes {
+                let win = max(0.05, scene.lockWindowSec)
+                let u = min(1, max(0, (shown - wakeOffset) / win))
+                let baseRate = win / 1.15
+                let iosEase = 1.3 - 0.85 * u
+                let curveFactor = scene.curve.strength > 0.001 ? scene.curve.speed(at: shown) : 1.0
+                speed = Float(min(4.0, max(0.12, baseRate * iosEase * curveFactor)))
+            } else {
+                speed = Float(min(4.0, max(0.1, scene.curve.speed(at: shown) * scene.timeScale)))
+            }
             for (index, player) in players.enumerated() {
                 if index > 0, let length = player.currentItem?.duration, length.isNumeric, player.currentTime() >= length {
                     await player.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero)

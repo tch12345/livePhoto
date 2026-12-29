@@ -37,7 +37,16 @@ pub(crate) fn edit_filter(
         "drawbox=color=black:t=fill"
     };
     let direction = playback_filter(edit.playback, source_fps, duration);
-    let timing = if edit.changes_speed() {
+    let out_duration = edit.output_duration(duration);
+    let time_scale = edit.time_scale(duration);
+    let condensing = time_scale > 1.005;
+    let out_cover = edit.output_cover(duration, cover);
+    let compress = if condensing { format!(",setpts=PTS/{time_scale:.6}") } else { String::new() };
+    let timing = if condensing && edit.changes_speed() {
+        format!(",{},{}", settle_filter(out_duration, out_cover, edit.settle, edit.motion_curve), blended(30))
+    } else if condensing {
+        format!(",{}", blended(30))
+    } else if edit.changes_speed() {
         format!(",{},{}", settle_filter(duration, cover, edit.settle, edit.motion_curve), blended(60))
     } else if let Some(target_fps) = livephoto_core::lock_screen_fps(source_fps + if repair.is_some() { 0.5 } else { 0.0 }) {
         let rate = target_fps.round() as u32;
@@ -52,7 +61,7 @@ pub(crate) fn edit_filter(
         "[0:v]{}format=yuv420p,split=2[bg][fg];\
          [bg]scale={cw}:{ch}:force_original_aspect_ratio=increase,crop={cw}:{ch},{background}[b];\
          [fg]scale={front_w}:{front_h}[f];\
-         [b][f]overlay={x}:{y},setsar=1{direction}{timing}[out]",
+         [b][f]overlay={x}:{y},setsar=1{direction}{compress}{timing}[out]",
         repair.map(|repair| format!("{},", repair.filter)).unwrap_or_default(),
     )
 }
@@ -224,7 +233,16 @@ pub(crate) fn collage_filter(
     }
     let stack = if columns { "hstack" } else { "vstack" };
 
-    let timing = if edit.changes_speed() {
+    let out_duration = edit.output_duration(duration);
+    let time_scale = edit.time_scale(duration);
+    let condensing = time_scale > 1.005;
+    let out_cover = edit.output_cover(duration, cover);
+    let compress = if condensing { format!(",setpts=PTS/{time_scale:.6}") } else { String::new() };
+    let timing = if condensing && edit.changes_speed() {
+        format!(",{},{}", settle_filter(out_duration, out_cover, edit.settle, edit.motion_curve), blended(30))
+    } else if condensing {
+        format!(",{}", blended(30))
+    } else if edit.changes_speed() {
         format!(",{},{}", settle_filter(duration, cover, edit.settle, edit.motion_curve), blended(60))
     } else if meets {
         ",fps=60".to_string()
@@ -235,7 +253,7 @@ pub(crate) fn collage_filter(
     };
 
     parts.push(format!(
-        "{stack_inputs}{stack}=inputs={n}:shortest=1,scale={cw}:{ch},setsar=1{timing}[out]"
+        "{stack_inputs}{stack}=inputs={n}:shortest=1,scale={cw}:{ch},setsar=1{compress}{timing}[out]"
     ));
     parts.join(";")
 }
@@ -260,6 +278,10 @@ pub fn render_wallpaper_edit(
     let start_str = format!("{start:.3}");
     let dur_str = format!("{length:.3}");
     let sanitized = edit.sanitized();
+    let out_length = sanitized.output_duration(length);
+    let out_dur_str = format!("{out_length:.3}");
+    let condensing = sanitized.time_scale(length) > 1.005;
+    let keep_audio = sanitized.playback == Playback::Forward && !condensing;
     let wanted_cover = (keyframe_sec - start).clamp(0.0, length);
     let repair = match repeated_frames.first() {
         Some(own) if !own.is_empty() => Repair::new(&clip_times(video_path, start, length)?, own, wanted_cover, length, false),
@@ -318,10 +340,10 @@ pub fn render_wallpaper_edit(
             filter,
             "-map".into(),
             "[out]".into(),
-            "-map".into(),
-            "0:a?".into(),
+            if keep_audio { "-map".into() } else { "-an".into() },
+            if keep_audio { "0:a?".into() } else { "-sn".into() },
             "-t".into(),
-            dur_str,
+            out_dur_str.clone(),
             "-c:v".into(),
             "libx265".into(),
             "-crf".into(),
@@ -364,17 +386,19 @@ pub fn render_wallpaper_edit(
                 "error",
                 "-ss",
                 &start_str,
-                "-i",
-                video_path,
                 "-t",
                 &dur_str,
+                "-i",
+                video_path,
                 "-filter_complex",
                 &filter,
                 "-map",
                 "[out]",
-                // Sound does not fit a picture that runs backwards.
-                if sanitized.playback == Playback::Forward { "-map" } else { "-an" },
-                if sanitized.playback == Playback::Forward { "0:a?" } else { "-sn" },
+                // Sound does not fit a picture that runs backwards or is condensed to 1.5 s.
+                if keep_audio { "-map" } else { "-an" },
+                if keep_audio { "0:a?" } else { "-sn" },
+                "-t",
+                &out_dur_str,
                 "-c:v",
                 "libx265",
                 "-crf",
@@ -400,14 +424,15 @@ pub fn render_wallpaper_edit(
     }
 
     let times = frame_times(output_path)?;
-    ensure_complete(&times, length)?;
+    ensure_complete(&times, out_length)?;
+    let out_cover = sanitized.output_cover(length, cover);
     let plan = sanitized.playback.plan(&even_times(source_fps, length), length);
     let shown = plan.iter().rev().find(|(_, time)| *time <= cover + 0.001).map_or(0, |(frame, _)| *frame);
     // Settling writes 60 frames a second, so the cover can land up to half a frame later.
     Ok(EditedClip {
         video_path: output_path.to_string(),
         duration_sec: times.duration(),
-        keyframe_sec: times.shown[times.at(cover + times.frame_length() / 2.0)],
+        keyframe_sec: times.shown[times.at(out_cover + times.frame_length() / 2.0)],
         source_keyframe_sec: if sanitized.playback == Playback::Forward { cover } else { shown as f64 / source_fps },
     })
 }

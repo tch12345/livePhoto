@@ -165,6 +165,13 @@
       ]
     }
   ],
+  "fit_wake": [
+    { "source_duration": 1.2, "source_cover": 0.9, "output_duration": 1.2, "time_scale": 1.0, "output_cover": 0.9 },
+    { "source_duration": 1.5, "source_cover": 1.125, "output_duration": 1.5, "time_scale": 1.0, "output_cover": 1.125 },
+    { "source_duration": 3.0, "source_cover": 2.25, "output_duration": 1.5, "time_scale": 2.0, "output_cover": 1.125 },
+    { "source_duration": 4.5, "source_cover": 3.6, "output_duration": 1.5, "time_scale": 3.0, "output_cover": 1.2 },
+    { "source_duration": 6.0, "source_cover": 4.5, "output_duration": 1.5, "time_scale": 4.0, "output_cover": 1.125 }
+  ],
   "collage": [
     {
       "layout": "rows",

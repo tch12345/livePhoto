@@ -195,6 +195,10 @@ pub struct ClipEdit {
     pub blurred_background: bool,
     /// Strength of the motion curve. 0 keeps the original speed.
     pub settle: f64,
+    /// Condenses clips longer than 1.5 s into 1.5 s at 30 fps so the iPhone Lock Screen wake animation
+    /// shows much more of the selected motion.
+    #[serde(default)]
+    pub fit_wake: bool,
     /// The main video is first turned clockwise this many quarter turns, then `mirrored` left to right.
     #[serde(default)]
     pub quarter_turns: u8,
@@ -224,6 +228,7 @@ impl ClipEdit {
         offset_y: 0.0,
         blurred_background: false,
         settle: 0.0,
+        fit_wake: false,
         quarter_turns: 0,
         mirrored: false,
         motion_curve: MotionCurve::EaseOut,
@@ -235,6 +240,41 @@ impl ClipEdit {
 
     /// iPhone screen shape, at the greatest height that passes the iPhone's motion check for this shape.
     pub const CANVAS: (u32, u32) = (884, 1920);
+    /// Output length when `fit_wake` condenses a longer clip for the iPhone Lock Screen wake window.
+    pub const WAKE_DURATION_SEC: f64 = 1.5;
+    /// Longest source span allowed when `fit_wake` is on (up to 4× condensation into 1.5 s).
+    pub const WAKE_MAX_SOURCE_SEC: f64 = 6.0;
+
+    /// Output length in seconds when `fit_wake` is active on a `source_duration` clip.
+    pub fn wake_output_duration(source_duration: f64) -> f64 {
+        if source_duration > Self::WAKE_DURATION_SEC + 0.01 {
+            Self::WAKE_DURATION_SEC
+        } else {
+            source_duration
+        }
+    }
+
+    /// Speed factor (`source / output`) when `fit_wake` is active on a `source_duration` clip.
+    pub fn wake_time_scale(source_duration: f64) -> f64 {
+        let out = Self::wake_output_duration(source_duration);
+        if out > 0.0 { source_duration / out } else { 1.0 }
+    }
+
+    /// Output clip length in seconds for this edit.
+    pub fn output_duration(&self, source_duration: f64) -> f64 {
+        if self.fit_wake { Self::wake_output_duration(source_duration) } else { source_duration }
+    }
+
+    /// Speed factor (`source / output`) for this edit (> 1.0 when `fit_wake` condenses a longer clip).
+    pub fn time_scale(&self, source_duration: f64) -> f64 {
+        if self.fit_wake { Self::wake_time_scale(source_duration) } else { 1.0 }
+    }
+
+    /// Relative cover offset in the output clip, preserving the same source frame.
+    pub fn output_cover(&self, source_duration: f64, rel_cover: f64) -> f64 {
+        let out = self.output_duration(source_duration);
+        (rel_cover / self.time_scale(source_duration)).clamp(0.0, out.max(0.0))
+    }
 
     /// Whether anything differs from the video as it is.
     pub fn is_edited(&self) -> bool {
@@ -243,14 +283,15 @@ impl ClipEdit {
             || edit.offset_x != 0.0
             || edit.offset_y != 0.0
             || edit.changes_speed()
+            || edit.fit_wake
             || edit.playback != Playback::Forward
             || edit.is_turned()
             || !edit.collage_videos.is_empty()
     }
 
-    /// Whether the picture is placed on the phone-shaped canvas. A changed speed or a turned video keeps the shape of the video.
+    /// Whether the picture is placed on the phone-shaped canvas. A changed speed, wake condensation or a turned video keeps the shape of the video.
     pub fn is_framed(&self) -> bool {
-        Self { settle: 0.0, playback: Playback::Forward, quarter_turns: 0, mirrored: false, ..self.clone() }.is_edited()
+        Self { settle: 0.0, fit_wake: false, playback: Playback::Forward, quarter_turns: 0, mirrored: false, ..self.clone() }.is_edited()
     }
 
     pub fn is_turned(&self) -> bool {
@@ -295,6 +336,7 @@ impl ClipEdit {
             offset_y: within(self.offset_y, -4.0, 4.0, 0.0),
             blurred_background: self.blurred_background,
             settle: within(self.settle, 0.0, 0.8, 0.0),
+            fit_wake: self.fit_wake,
             quarter_turns: self.quarter_turns % 4,
             mirrored: self.mirrored,
             motion_curve: self.motion_curve,

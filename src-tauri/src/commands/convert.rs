@@ -134,8 +134,12 @@ pub(super) fn convert_into_staging(
     let is_collage = !edit.collage_videos.is_empty();
     let source = platform::probe_video(&request.video_path)?;
     if !is_collage && source.width.max(source.height) > size.0.max(size.1) {
-        // A clip that does not play forward shows another moment there.
-        let shown = if edit.sanitized().playback == Playback::Forward { result.keyframe_offset_sec } else { edited.source_keyframe_sec };
+        // A clip that does not play forward or is condensed shows another source moment there.
+        let shown = if edit.sanitized().playback == Playback::Forward && !edit.fit_wake {
+            result.keyframe_offset_sec
+        } else {
+            edited.source_keyframe_sec
+        };
         let cover_time = request.start_sec.max(0.0) + shown;
         platform::write_high_res_cover(
             &request.video_path,

@@ -150,7 +150,15 @@ data class BridgeUiState(
         get() {
             val video = studioVideo ?: return null
             val plan = studioPlan ?: return null
-            val report = evaluateStudioReadiness(writtenVideo(video, activeEdit, studioKeepOriginal), plan)
+            val sourceDurSec = plan.clipDurationMs / 1000.0
+            val effectivePlan = if (activeEdit.timeScale(sourceDurSec) > 1.005) {
+                val outDurMs = (activeEdit.outputDuration(sourceDurSec) * 1000.0).toLong()
+                val outCoverMs = (activeEdit.outputCover(sourceDurSec, plan.keyframeOffsetSec) * 1000.0).toLong()
+                plan.copy(endMs = plan.startMs + outDurMs, keyframeMs = plan.startMs + outCoverMs)
+            } else {
+                plan
+            }
+            val report = evaluateStudioReadiness(writtenVideo(video, activeEdit, studioKeepOriginal), effectivePlan)
             return studioMotion?.let { report.adding(it, repaired = !studioKeepOriginal) } ?: report
         }
 }

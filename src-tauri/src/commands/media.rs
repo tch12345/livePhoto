@@ -178,6 +178,7 @@ pub async fn probe_video(
 
 /// Pure, synchronous-fast readiness evaluation when the user scrubs the timeline.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub fn evaluate_wallpaper(
     metadata: VideoMetadata,
     start_sec: f64,
@@ -186,8 +187,11 @@ pub fn evaluate_wallpaper(
     edited: bool,
     framed: bool,
     keep_original: bool,
+    fit_wake: Option<bool>,
 ) -> WallpaperReadiness {
-    if edited {
+    if fit_wake.unwrap_or(false) {
+        livephoto_core::evaluate_fit_wake_readiness(&metadata, framed, start_sec, duration_sec, keyframe_sec)
+    } else if edited {
         evaluate_edited_readiness(&metadata, framed, start_sec, duration_sec, keyframe_sec)
     } else {
         evaluate_unedited_readiness(&metadata, start_sec, duration_sec, keyframe_sec, keep_original)

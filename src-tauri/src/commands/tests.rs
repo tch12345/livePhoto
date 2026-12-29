@@ -529,6 +529,47 @@ fn blackbox_a_clip_can_play_backwards_and_there_and_back() {
 }
 
 #[test]
+fn blackbox_fit_wake_passes_full_apple_audit() {
+    let Ok(clip) = std::env::var("LP_BLACKBOX_VIDEO") else {
+        eprintln!("Skipping blackbox_fit_wake_passes_full_apple_audit (LP_BLACKBOX_VIDEO not set)");
+        return;
+    };
+    let dir = std::env::temp_dir().join(format!("lp-fit-wake-audit-{}", Uuid::new_v4()));
+    fs::create_dir_all(&dir).unwrap();
+    let request = ConversionRequest {
+        video_path: clip.clone(),
+        start_sec: 0.0,
+        duration_sec: 3.0,
+        keyframe_sec: 2.25,
+        lossless_passthrough: false,
+        output_dir: None,
+        edit: Some(ClipEdit { fit_wake: true, ..ClipEdit::UNCHANGED }),
+        mute: false,
+        keep_info: false,
+    };
+    let made = convert_into_staging(&request, &dir.join("out")).unwrap();
+    let report = super::audit(&made.pvt_path).unwrap();
+    eprintln!(
+        "fit_wake audit: can_enable_settling={}, score={}, dur={:.3}s, fps={:.2}, delta_ns={:?}, flags={:?}",
+        report.can_enable_settling,
+        report.score,
+        report.duration_sec,
+        report.fps,
+        report.timing_delta_ns,
+        report.flags.iter().map(|f| (&f.flag_name, &f.status)).collect::<Vec<_>>()
+    );
+    assert!(report.can_enable_settling, "Apple audit refused fit_wake: {:?}", report.flags);
+    assert_eq!(report.score, 100, "expected 100/100 Apple audit score: {:?}", report.flags);
+    assert!(report.timing_delta_ns.unwrap_or(1) <= 0, "elst late: {:?}", report.timing_delta_ns);
+    assert!(
+        report.flags.iter().all(|f| f.status == CheckStatus::Pass),
+        "non-pass Apple audit flags: {:?}",
+        report.flags
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn blackbox_collage_stacks_and_repeats_videos() {
     let Ok(clip) = std::env::var("LP_BLACKBOX_VIDEO") else {
         eprintln!("Skipping blackbox_collage (LP_BLACKBOX_VIDEO not set)");

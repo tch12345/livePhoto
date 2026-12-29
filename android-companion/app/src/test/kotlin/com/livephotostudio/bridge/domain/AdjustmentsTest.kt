@@ -47,6 +47,20 @@ class AdjustmentsTest {
     }
 
     @Test
+    fun fitWake_givesTheSharedResults() {
+        val cases = cases("fit_wake")
+        assertEquals(5, cases.size)
+        val edit = ClipEdit(fitWake = true)
+        for (case in cases) {
+            val source = text(case, "source_duration").toDouble()
+            val cover = text(case, "source_cover").toDouble()
+            assertEquals(case, text(case, "output_duration").toDouble(), edit.outputDuration(source), 1e-5)
+            assertEquals(case, text(case, "time_scale").toDouble(), edit.timeScale(source), 1e-5)
+            assertEquals(case, text(case, "output_cover").toDouble(), edit.outputCover(source, cover), 1e-5)
+        }
+    }
+
+    @Test
     fun collagePanels_haveTheSharedSizes() {
         assertEquals(numbers(spec, "canvas"), listOf(StudioCanvas.WIDTH.toDouble(), StudioCanvas.HEIGHT.toDouble()))
         val cases = cases("collage")

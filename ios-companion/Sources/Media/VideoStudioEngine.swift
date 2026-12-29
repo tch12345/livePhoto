@@ -855,27 +855,35 @@ struct VideoStudioEngine: VideoStudioProcessing {
         let coverOffset = order.cover
         let schedule = order.schedule
 
+        let outLength = edit.outputDuration(for: clipLength)
+        let timeScale = edit.timeScale(for: clipLength)
+        let condensing = timeScale > 1.005
+        let outCover = edit.outputCover(for: clipLength, relCover: coverOffset)
         let settling = edit.changesSpeed
         var targetFPS = targetFPS
         var sourceFPS = nominalFrameRate > 0 ? Double(nominalFrameRate) : 30.0
         if schedule != nil {
             sourceFPS = Double(order.frameCount) / clipLength
-            if !settling { targetFPS = sourceFPS < 23.5 ? 30 : sourceFPS > 60.5 ? 60 : nil }
+            if !settling && !condensing { targetFPS = sourceFPS < 23.5 ? 30 : sourceFPS > 60.5 ? 60 : nil }
         }
         // The videos of a collage have different frame times once repeats are left out, so they meet at 60 fps.
         let meets = !collage.isEmpty && (schedule != nil || collage.contains { $0.schedule != nil })
-        if meets { targetFPS = 60 }
+        if condensing {
+            targetFPS = 30.0
+        } else if meets {
+            targetFPS = 60
+        }
         let encodeFPS = targetFPS ?? sourceFPS
         // Filling up a slow video by repeating frames would stutter, so frames in between are mixed.
-        let blending = settling || meets || encodeFPS > sourceFPS + 0.5
-        let curve = SettleCurve(duration: clipLength, cover: coverOffset, strength: edit.settle, curve: edit.curve)
+        let blending = settling || meets || condensing || encodeFPS > sourceFPS + 0.5
+        let curve = SettleCurve(duration: outLength, cover: outCover, strength: edit.settle, curve: edit.curve)
 
         let outputOffsets: [Double]
         if let rate = targetFPS {
-            let before = Int((coverOffset * rate).rounded())
-            let after = max(1, Int(((clipLength - coverOffset) * rate).rounded(.down)))
-            let preTimes = before > 0 ? (0..<before).map { coverOffset * Double($0) / Double(before) } : []
-            let postTimes = (0..<after).map { coverOffset + (clipLength - coverOffset) * Double($0) / Double(after) }
+            let before = Int((outCover * rate).rounded())
+            let after = max(1, Int(((outLength - outCover) * rate).rounded(.down)))
+            let preTimes = before > 0 ? (0..<before).map { outCover * Double($0) / Double(before) } : []
+            let postTimes = (0..<after).map { outCover + (outLength - outCover) * Double($0) / Double(after) }
             outputOffsets = preTimes + postTimes
         } else {
             outputOffsets = order.shown
@@ -892,7 +900,7 @@ struct VideoStudioEngine: VideoStudioProcessing {
 
         let outputFrameRanges: [CMTimeRange] = outputOffsets.enumerated().compactMap { idx, relSec in
             let start = movieTime(relSec)
-            let endSec = idx + 1 < outputOffsets.count ? outputOffsets[idx + 1] : clipLength
+            let endSec = idx + 1 < outputOffsets.count ? outputOffsets[idx + 1] : outLength
             let end = movieTime(max(relSec + 1.0 / 600, endSec))
             return end > start ? CMTimeRange(start: start, end: end) : nil
         }
@@ -936,7 +944,7 @@ struct VideoStudioEngine: VideoStudioProcessing {
 
         // Optional audio passthrough in separate reader so video & audio never block each other
         var audioPipe: (reader: AVAssetReader, output: AVAssetReaderTrackOutput, input: AVAssetWriterInput)?
-        if let audioTrack {
+        if !condensing, let audioTrack {
             let aReader = try AVAssetReader(asset: asset)
             aReader.timeRange = timeRange
             let aOut = AVAssetReaderTrackOutput(track: audioTrack, outputSettings: nil)
@@ -998,8 +1006,9 @@ struct VideoStudioEngine: VideoStudioProcessing {
                 value: [1, 0, 0, 0, 1, 0, 0, 0, 1] as NSArray
             ),
         ]
-        let maxStillStart = CMTimeSubtract(timeRange.end, CMTime(value: 2, timescale: 600))
-        let rawStillStart = movieTime(coverOffset)
+        let outEnd = movieTime(outLength)
+        let maxStillStart = CMTimeSubtract(outEnd, CMTime(value: 2, timescale: 600))
+        let rawStillStart = movieTime(outCover)
         let tolerance = CMTime(value: 1, timescale: 1000)
         let snappedStillStart = outputFrameRanges.last(where: { CMTimeCompare($0.start, CMTimeAdd(rawStillStart, tolerance)) <= 0 })?.start
             ?? outputFrameRanges.first?.start
@@ -1076,7 +1085,7 @@ struct VideoStudioEngine: VideoStudioProcessing {
             return front.composited(over: picture).cropped(to: canvasRect)
         }
 
-        let coverIdx = outputOffsets.lastIndex(where: { $0 <= coverOffset + 0.0005 }) ?? 0
+        let coverIdx = outputOffsets.lastIndex(where: { $0 <= outCover + 0.0005 }) ?? 0
         var coverImage: CGImage?
         var nextVideoIdx = 0
         var nextInfoIdx = 0
@@ -1088,7 +1097,7 @@ struct VideoStudioEngine: VideoStudioProcessing {
             if nextVideoIdx < outputOffsets.count && videoInput.isReadyForMoreMediaData {
                 try autoreleasepool {
                     let targetSec = outputOffsets[nextVideoIdx]
-                    let sourceSec = settling ? curve.sourceTime(targetSec) : targetSec
+                    let sourceSec = (settling ? curve.sourceTime(targetSec) : targetSec) * timeScale
                     // Slow parts mix neighbouring frames; repeating one would stutter. The cover stays one real frame.
                     let blended = blending && nextVideoIdx != coverIdx
                     let images = try [source.picture(at: sourceSec, blended: blended)]

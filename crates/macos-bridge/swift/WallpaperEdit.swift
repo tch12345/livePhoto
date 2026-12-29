@@ -25,6 +25,8 @@ struct WallpaperEdit {
     let blurredBackground: Bool
     /// Strength of the motion curve. 0 keeps the original speed.
     let settle: Double
+    /// Condenses clips longer than 1.5 s into 1.5 s at 30 fps for the Lock Screen wake window.
+    var fitWake = false
     var motionCurve = MotionCurve.easeOut
     var playback = Playback.forward
     var turn = Turn()
@@ -496,25 +498,32 @@ private func renderEditedMovie(
     }
 
     // Without settling or frame-rate adjustment every source frame is used once, at its own time.
-    // Settling uses 60 fps; clips outside 24–60 fps are normalized to 30 or 60 fps for the Lock Screen.
+    // Settling uses 60 fps; fitWake condenses > 1.5 s into 1.5 s at 30 fps so iOS's ~14-frame wake
+    // window carries 2-4x more of the clip; clips outside 24–60 fps normalize to 30 or 60 fps.
+    let outLength = edit.fitWake && length > 1.51 ? 1.5 : length
+    let timeScale = outLength > 0 ? length / outLength : 1.0
+    let condensing = timeScale > 1.005
+    let outCover = cover / timeScale
     let settling = edit.settle > 0.001
     let sourceFps = schedule == nil ? Double(loaded.nominalFrameRate) : Double(kept.count) / length
     // The videos of a collage have different frame times once repeats are left out, so they meet at 60 fps.
     let meets = !edit.collage.isEmpty && repeatedFrames.contains { !$0.isEmpty }
-    let targetFps: Double? = settling || meets
-        ? 60.0
-        : (sourceFps < (schedule == nil ? 24.0 : 23.5) ? 30.0 : (sourceFps > 60.5 ? 60.0 : nil))
+    let targetFps: Double? = condensing
+        ? 30.0
+        : (settling || meets
+            ? 60.0
+            : (sourceFps < (schedule == nil ? 24.0 : 23.5) ? 30.0 : (sourceFps > 60.5 ? 60.0 : nil)))
     let encodeFps = targetFps ?? sourceFps
     // Filling up a slow video by repeating frames would stutter, so frames in between are mixed.
-    let blending = encodeFps > sourceFps + 0.5 || settling || meets
-    let curve = SettleCurve(duration: length, cover: cover, strength: edit.settle, curve: edit.motionCurve)
+    let blending = encodeFps > sourceFps + 0.5 || settling || meets || condensing
+    let curve = SettleCurve(duration: outLength, cover: outCover, strength: edit.settle, curve: edit.motionCurve)
     var outputTimes = shownTimes
     var coverIndex = (plan == nil ? kept : shownTimes).firstIndex(of: cover) ?? 0
     if let rate = targetFps {
-        let before = Int((cover * rate).rounded())
-        let after = max(1, Int(((length - cover) * rate).rounded(.down)))
-        outputTimes = (0..<before).map { cover * Double($0) / Double(before) }
-            + (0..<after).map { cover + (length - cover) * Double($0) / Double(after) }
+        let before = Int((outCover * rate).rounded())
+        let after = max(1, Int(((outLength - outCover) * rate).rounded(.down)))
+        outputTimes = (0..<before).map { outCover * Double($0) / Double(before) }
+            + (0..<after).map { outCover + (outLength - outCover) * Double($0) / Double(after) }
         coverIndex = before
     }
 
@@ -547,8 +556,8 @@ private func renderEditedMovie(
     writer.add(videoInput)
 
     var audio: (reader: AVAssetReader, output: AVAssetReaderTrackOutput, input: AVAssetWriterInput)?
-    // Sound does not fit a picture that runs backwards.
-    if edit.playback == .forward, let track = loaded.audioTrack {
+    // Sound does not fit a picture that runs backwards or is condensed to 1.5 s.
+    if edit.playback == .forward, !condensing, let track = loaded.audioTrack {
         let audioReader = try AVAssetReader(asset: asset)
         audioReader.timeRange = range
         let output = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
@@ -602,8 +611,9 @@ private func renderEditedMovie(
 
     func appendFrame(_ index: Int) throws {
         let time = outputTimes[index]
+        let mapped = (settling ? curve.sourceTime(time) : time) * timeScale
         // The cover stays one real frame, never a blend of two.
-        let image = try picture(at: settling ? curve.sourceTime(time) : time, blended: blending && index != coverIndex)
+        let image = try picture(at: mapped, blended: blending && index != coverIndex)
         var buffer: CVPixelBuffer?
         guard let pool = adaptor.pixelBufferPool,
               CVPixelBufferPoolCreatePixelBuffer(nil, pool, &buffer) == kCVReturnSuccess, let buffer else {
@@ -648,7 +658,8 @@ private func renderEditedMovie(
         // The frame list was read separately and is complete, so the last picture must be in it.
         // With a plan every frame was looked for by its time.
         if plan == nil {
-            guard let lastFrame = frames.last, source.lastRead > lastFrame - 0.1 else { throw readFailure(nil) }
+            let tolerance = max(0.1, timeScale / encodeFps + 0.05)
+            guard let lastFrame = frames.last, source.lastRead > lastFrame - tolerance else { throw readFailure(nil) }
         }
     } catch {
         source.cancel()
@@ -658,14 +669,14 @@ private func renderEditedMovie(
         throw error
     }
 
-    writer.endSession(atSourceTime: range.end)
+    writer.endSession(atSourceTime: CMTimeAdd(range.start, CMTime(seconds: outLength, preferredTimescale: 600)))
     let finished = DispatchSemaphore(value: 0)
     writer.finishWriting { finished.signal() }
     finished.wait()
     guard writer.status == .completed else {
         throw writer.error ?? BridgeFailure(code: "write_failed", detail: "Could not finish the movie")
     }
-    return EditPayload(video_path: outputURL.path, duration_sec: length, keyframe_sec: outputTimes[coverIndex], source_keyframe_sec: sourceCover)
+    return EditPayload(video_path: outputURL.path, duration_sec: outLength, keyframe_sec: outputTimes[coverIndex], source_keyframe_sec: sourceCover)
 }
 
 @_cdecl("lp_render_wallpaper_edit")
@@ -680,6 +691,7 @@ public func lp_render_wallpaper_edit(
     _ offsetY: Double,
     _ blurredBackground: Bool,
     _ settle: Double,
+    _ fitWake: Bool,
     _ motionCurve: UnsafePointer<CChar>?,
     _ playback: UnsafePointer<CChar>?,
     _ quarterTurns: UInt32,
@@ -717,6 +729,7 @@ public func lp_render_wallpaper_edit(
                 offsetY: offsetY,
                 blurredBackground: blurredBackground,
                 settle: settle,
+                fitWake: fitWake,
                 motionCurve: curve,
                 playback: direction,
                 turn: Turn(quarters: Int(quarterTurns), mirrored: mirrored),

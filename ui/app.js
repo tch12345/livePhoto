@@ -17,7 +17,9 @@
   const MAX_ZOOM = 3;
   // About how many frames before the main frame the Lock Screen plays. Apple does not document it.
   const LOCK_SCREEN_LEAD_FRAMES = 14;
-  const NO_EDIT = Object.freeze({ zoom: 1, offsetX: 0, offsetY: 0, blurredBackground: true, settle: 0, motionCurve: 'ease_out', playback: 'forward', quarterTurns: 0, mirrored: false });
+  const WAKE_DURATION_SEC = 1.5;
+  const WAKE_MAX_SOURCE_SEC = 6.0;
+  const NO_EDIT = Object.freeze({ zoom: 1, offsetX: 0, offsetY: 0, blurredBackground: true, settle: 0, fitWake: false, motionCurve: 'ease_out', playback: 'forward', quarterTurns: 0, mirrored: false });
 
   const VIDEO_EXTENSIONS = new Set(['mov', 'mp4', 'm4v']);
 
@@ -295,6 +297,8 @@
     btnBackgroundBlack: $('btn-background-black'),
     rangeSettle: $('range-settle'),
     valSettle: $('val-settle'),
+    toggleFitWake: $('toggle-fit-wake'),
+    valFitWake: $('val-fit-wake'),
     motionXyPad: $('motion-xy-pad'),
     xypadReadout: $('xypad-readout'),
     xypadSafeZone: $('xypad-safe-zone'),
@@ -1253,18 +1257,33 @@
     const players = await previewPlayers(toVideoEnd);
     if (over()) return;
     const length = previewLength(toVideoEnd);
-    const rate = (offset) => (toVideoEnd ? 1 : settleRate(offset));
+    const outFps = Math.max(1, writtenFps() || 30);
+    const lockWindow = wakes
+      ? Math.min((LOCK_SCREEN_LEAD_FRAMES / outFps) * wakeTimeScale(), Math.max(0.05, length))
+      : length;
+    const wakeStartOffset = wakes ? Math.max(0, length - lockWindow) : 0;
+    const rate = (offset) => {
+      if (toVideoEnd) return 1;
+      if (!wakes) return settleRate(offset);
+      // Simulates iPhone Lock Screen waking on ~14 source frames before the cover over ~1.15s with gentle ease-out.
+      const u = clamp((offset - wakeStartOffset) / Math.max(0.05, lockWindow), 0, 1);
+      const baseRate = lockWindow / 1.15;
+      const iosEase = 1.3 - 0.85 * u;
+      const curveFactor = state.edit.settle > 0.001 ? settleRate(offset) / wakeTimeScale() : 1;
+      return clamp(baseRate * iosEase * curveFactor, 0.12, 4);
+    };
     if (wakes) dom.wakeShade.classList.add('dark');
-    await Promise.all(players.map(async ({ video, path, start }) => {
+    await Promise.all(players.map(async ({ video, path, start }, idx) => {
       const src = window.__TAURI__.core.convertFileSrc(path);
       if (video.src !== src) video.src = src;
-      await seekVideo(video, start);
+      const seekAt = idx === 0 ? start + wakeStartOffset : wakeStartOffset;
+      await seekVideo(video, seekAt);
     }));
     if (over()) return;
     for (const { video } of players) {
       video.classList.remove('fading-out');
       video.hidden = false;
-      video.playbackRate = rate(0);
+      video.playbackRate = rate(wakeStartOffset);
     }
     if (wakes) {
       dom.wakeShade.getBoundingClientRect(); // black is drawn before it fades
@@ -1335,6 +1354,7 @@
         edited: isEdited(),
         framed: isFramed(),
         keepOriginal: state.losslessPassthrough,
+        fitWake: Boolean(state.edit.fitWake),
       });
       if (reqId !== state.evalReqId) return;
       state.readiness = readiness;
@@ -1418,8 +1438,19 @@
     return smoothed ? Number(smoothed.fps) : planned;
   }
 
-  /** Frame rate of the finished file. A motion curve is always written at 60 fps. */
+  function wakeTimeScale() {
+    return state.edit.fitWake && state.durationSec > WAKE_DURATION_SEC + 0.01
+      ? state.durationSec / WAKE_DURATION_SEC
+      : 1;
+  }
+
+  function wakeOutputDuration() {
+    return state.durationSec / wakeTimeScale();
+  }
+
+  /** Frame rate of the finished file. Fit-to-wake writes 30 fps; a motion curve alone writes 60 fps. */
   function writtenFps() {
+    if (wakeTimeScale() > 1.005) return 30;
     return state.edit.settle > 0 ? 60 : outputFps();
   }
 
@@ -1702,7 +1733,7 @@
     }
     if (fix.framePortrait) {
       addChange('autofix.changeAspect', { from: `${m.width}×${m.height}`, to: '884×1920' });
-      state.edit = { zoom: fitZoom(), offsetX: 0, offsetY: 0, blurredBackground: true, settle: state.edit.settle, motionCurve: state.edit.motionCurve, playback: state.edit.playback, quarterTurns: state.edit.quarterTurns, mirrored: state.edit.mirrored };
+      state.edit = { zoom: fitZoom(), offsetX: 0, offsetY: 0, blurredBackground: true, settle: state.edit.settle, fitWake: Boolean(state.edit.fitWake), motionCurve: state.edit.motionCurve, playback: state.edit.playback, quarterTurns: state.edit.quarterTurns, mirrored: state.edit.mirrored };
       state.losslessPassthrough = false;
       dom.togglePassthrough.checked = false;
       setLockscreenMode(true);
@@ -1830,7 +1861,7 @@
     if (!m) return;
 
     const total = Math.max(0.5, Number(m.duration_sec) || 0.5);
-    const maxClipDur = Math.min(3.5, total);
+    const maxClipDur = Math.min(state.edit.fitWake ? WAKE_MAX_SOURCE_SEC : 3.5, total);
     const minClipDur = Math.min(0.8, total);
 
     state.durationSec = round2(clamp(state.durationSec, minClipDur, maxClipDur));
@@ -1852,14 +1883,15 @@
       inner.style.transform = `translateX(-${(win.start / win.total) * 100}%)`;
     }
 
-    const inSweetSpot = state.durationSec >= 1.5 && state.durationSec <= 3.0;
+    const effDur = wakeOutputDuration();
+    const inSweetSpot = effDur >= 1.5 && effDur <= 3.0;
     dom.timelineClip.classList.toggle('sweet-spot', inSweetSpot);
     dom.valDurationSec.classList.toggle('warn', !inSweetSpot);
 
     dom.handleKeyframe.style.left = `${keyPct}%`;
 
-    const outFps = Math.max(1, outputFps() || 30);
-    const leadSec = Math.min(LOCK_SCREEN_LEAD_FRAMES / outFps, state.keyframeSec - state.startSec);
+    const outFps = Math.max(1, writtenFps() || 30);
+    const leadSec = Math.min((LOCK_SCREEN_LEAD_FRAMES / outFps) * wakeTimeScale(), state.keyframeSec - state.startSec);
     dom.clipLockBand.style.left = `${((state.keyframeSec - leadSec - state.startSec) / state.durationSec) * 100}%`;
     dom.clipLockBand.style.width = `${(leadSec / state.durationSec) * 100}%`;
 
@@ -2389,7 +2421,7 @@
   // =========================================================================
 
   function isEdited() {
-    return state.edit.settle !== 0 || playback() !== 'forward' || isTurned() || isFramed();
+    return state.edit.settle !== 0 || Boolean(state.edit.fitWake) || playback() !== 'forward' || isTurned() || isFramed();
   }
 
   function isTurned() {
@@ -2569,7 +2601,7 @@
     const speed = sourceOffset < cover
       ? curveSpeed(motionCurve, settle, clamp(sourceOffset / cover, 0, 1))
       : curveSpeed(AFTER_COVER[motionCurve], settle, clamp((sourceOffset - cover) / rest, 0, 1));
-    return clamp(speed, 0.1, 4); // WebKit plays nothing useful outside this
+    return clamp(speed * wakeTimeScale(), 0.1, 4); // WebKit plays nothing useful outside this
   }
 
   /** Puts the dot on the motion graph where the playing video is. */
@@ -2615,6 +2647,7 @@
     dom.btnBackgroundBlack.setAttribute('aria-pressed', String(!blurredBackground));
     dom.rangeSettle.value = String(Math.round(settle * 100));
     dom.valSettle.textContent = settle ? `${Math.round(settle * 100)}%` : t('adjust.settleOff');
+    renderFitWakeBadge();
     dom.btnAdjustReset.hidden = !edited;
     if (dom.btnCompareOriginal) {
       dom.btnCompareOriginal.hidden = !(isTurned() || isFramed());
@@ -2630,7 +2663,24 @@
     if (state.fullscreenOpen) syncFullscreenPreview();
   }
 
+  function renderFitWakeBadge() {
+    if (!dom.toggleFitWake) return;
+    dom.toggleFitWake.checked = Boolean(state.edit.fitWake);
+    const scale = wakeTimeScale();
+    if (dom.valFitWake) {
+      dom.valFitWake.hidden = scale <= 1.005;
+      if (scale > 1.005) {
+        dom.valFitWake.textContent = t('fitWake.badge', {
+          from: state.durationSec.toFixed(1),
+          to: WAKE_DURATION_SEC.toFixed(1),
+          speed: scale.toFixed(1),
+        });
+      }
+    }
+  }
+
   function renderMotionXYPad() {
+    renderFitWakeBadge();
     if (!dom.motionXyPad || !state.metadata) return;
     const dur = Math.max(0.1, state.durationSec);
     const offset = clamp(state.keyframeSec - state.startSec, 0, dur);
@@ -2743,6 +2793,13 @@
     dom.rangeSettle.addEventListener('input', () => setEdit({ settle: Number(dom.rangeSettle.value) / 100 }));
     // After letting go, or after a key press.
     dom.rangeSettle.addEventListener('change', replayMotion);
+    dom.toggleFitWake?.addEventListener('change', () => {
+      const enabled = Boolean(dom.toggleFitWake.checked);
+      // Clear extra ease curve when enabling Fit to Lock Screen so iOS's native settling doesn't double-slow.
+      setEdit(enabled ? { fitWake: true, settle: 0 } : { fitWake: false });
+      syncTimelineUI();
+      replayMotion();
+    });
     dom.btnAdjustFill.addEventListener('click', () => setEdit({ zoom: 1, offsetX: 0, offsetY: 0 }));
     dom.btnAdjustFit.addEventListener('click', () => setEdit({ zoom: fitZoom(), offsetX: 0, offsetY: 0 }));
     dom.btnAdjustReset.addEventListener('click', () => {
@@ -2875,6 +2932,7 @@
           offset_y: state.edit.offsetY,
           blurred_background: state.edit.blurredBackground,
           settle: state.edit.settle,
+          fit_wake: Boolean(state.edit.fitWake),
           motion_curve: state.edit.motionCurve,
           playback: playback(),
           quarter_turns: state.edit.quarterTurns,

@@ -350,6 +350,9 @@
 "playback.reverse" = "Reverse";
 "playback.boomerang" = "Bounce";
 "playback.hint" = "Reverse plays the clip backwards. Bounce plays its first half and then returns. Both are encoded once and have no sound. A collage always plays forward.";
+"fitWake.title" = "Fit to Lock Screen";
+"fitWake.badge" = "%.1fs → %.1fs · %.1f×";
+"fitWake.hint" = "iPhone Lock Screen only animates ~1–1.5s when waking. This condenses your chosen clip (up to 6s) into 1.5s at 30 fps so you see much more of its motion on wake. Sound is omitted when sped up.";
 "recent.addToPhotos" = "Add to Photos";
 "recent.moreA11y" = "More for %@";
 "recent.working" = "Working…";

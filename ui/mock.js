@@ -104,7 +104,12 @@ window.createMockBackend = (state) => {
   }
 
   // Mirrors crates/livephoto-core/src/wallpaper.rs, for previewing the UI in a browser only.
-  function mockEvaluateWallpaper(source, startSec, durationSec, keyframeSec, edited = false, framed = edited, keepOriginal = false) {
+  function mockEvaluateWallpaper(source, startSec, durationSec, keyframeSec, edited = false, framed = edited, keepOriginal = false, fitWake = false) {
+    if (fitWake && durationSec > 1.51) {
+      const timeScale = durationSec / 1.5;
+      const outKf = startSec + Math.max(0, Math.min(1.5, (keyframeSec - startSec) / timeScale));
+      return mockEvaluateWallpaper({ ...source, fps: 30 }, startSec, 1.5, outKf, true, framed, false, false);
+    }
     const long = Math.max(source.width, source.height);
     const limit = source.width * 4 < source.height * 3 ? 1920 : 2208;
     const tooLarge = !edited && long > limit;
@@ -200,7 +205,7 @@ window.createMockBackend = (state) => {
         return { metadata, readiness, starting_settle: 0, has_date: true, has_place: true };
       }
       case 'evaluate_wallpaper':
-        return mockEvaluateWallpaper(args.metadata, args.startSec, args.durationSec, args.keyframeSec, args.edited, args.framed, args.keepOriginal);
+        return mockEvaluateWallpaper(args.metadata, args.startSec, args.durationSec, args.keyframeSec, args.edited, args.framed, args.keepOriginal, args.fitWake);
       case 'analyze_clip_motion':
         return { status: 'warn', total_frames: 150, frozen_frames: 19, jump_spikes: 0, penalty: 15, smoothed: { status: 'pass', penalty: 0, fps: 54.4 } };
       case 'export_from_live_photo':

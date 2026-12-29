@@ -45,6 +45,7 @@ import com.livephotostudio.bridge.ui.BridgeUiState
 import com.livephotostudio.bridge.ui.StudioPlayback
 import com.livephotostudio.bridge.ui.theme.App
 import kotlin.math.abs
+import kotlin.math.max
 import kotlin.math.min
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -72,14 +73,27 @@ internal fun rememberPlayedMoment(state: BridgeUiState, onEvent: (BridgeUiEvent)
         val wake = if (wakes) WAKE_SEC else 0.0
         val settle = if (wakes) SETTLE_SEC else 0.0
         val cover = playback.clips.first().times.last()
+        val sourceDurSec = (latest.studioPlan?.clipDurationMs ?: 1500L) / 1000.0
+        val speed = latest.activeEdit.timeScale(sourceDurSec)
+        val writtenFps = if (speed > 1.005) 30.0 else if (latest.activeEdit.changesSpeed) 60.0 else (latest.studioVideo?.fps?.takeIf { it > 0 } ?: 30.0)
+        val lockWindow = min((14.0 / writtenFps) * speed, max(0.05, cover))
+        val wakeStart = (cover - lockWindow).coerceAtLeast(0.0)
+        val playDur = if (wakes) 1.15 else cover / speed
         do {
             val begin = withFrameNanos { it }
             var at = 0.0
-            while (at < wake + cover + settle) {
+            while (at < wake + playDur + settle) {
+                val u = ((at - wake) / playDur.coerceAtLeast(0.05)).coerceIn(0.0, 1.0)
+                val shownTime = if (wakes) {
+                    val eased = 1.0 - (1.0 - u) * (1.0 - u)
+                    wakeStart + lockWindow * eased
+                } else {
+                    (u * cover).coerceIn(0.0, cover)
+                }
                 moment = PlayedMoment(
-                    time = (at - wake).coerceIn(0.0, cover),
+                    time = shownTime.coerceIn(0.0, cover),
                     black = if (wakes) (1 - at / wake).coerceIn(0.0, 1.0).toFloat() else 0f,
-                    still = if (wakes) ((at - wake - cover) / settle).coerceIn(0.0, 1.0).toFloat() else 0f,
+                    still = if (wakes) ((at - wake - playDur) / settle).coerceIn(0.0, 1.0).toFloat() else 0f,
                 )
                 at = (withFrameNanos { it } - begin) / 1e9
             }

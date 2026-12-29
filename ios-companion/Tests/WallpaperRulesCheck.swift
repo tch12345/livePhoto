@@ -34,8 +34,10 @@ private struct Adjustments: Decodable {
         let stays_inside: Bool
     }
     struct Direction: Decodable { let playback: String; let length: Double; let times: [Double]; let plan: [[Double]] }
+    struct FitWake: Decodable { let source_duration, source_cover, output_duration, time_scale, output_cover: Double }
     let canvas: [CGFloat]
     let playback: [Direction]
+    let fit_wake: [FitWake]
     struct Turn: Decodable { let quarter_turns: Int; let mirrored: Bool; let size: [Int]; let top_left: [Double]; let top_right: [Double] }
     let turn: [Turn]
     let curves: [Curve]
@@ -125,6 +127,13 @@ private enum WallpaperRulesCheck {
                 expect(abs(curve.sourceTime(sample[0]) - sample[1]) < 1e-5, true, "\(item.curve) \(item.strength) at \(sample[0])")
                 expect(abs(curve.outputTime(of: sample[1]) - sample[0]) < 1e-3, true, "\(item.curve) \(item.strength), back from \(sample[1])")
             }
+        }
+        for item in shared.fit_wake {
+            var wakeEdit = ClipEdit()
+            wakeEdit.fitWake = true
+            expect(abs(wakeEdit.outputDuration(for: item.source_duration) - item.output_duration) < 1e-5, true, "fit_wake duration \(item.source_duration)")
+            expect(abs(wakeEdit.timeScale(for: item.source_duration) - item.time_scale) < 1e-5, true, "fit_wake scale \(item.source_duration)")
+            expect(abs(wakeEdit.outputCover(for: item.source_duration, relCover: item.source_cover) - item.output_cover) < 1e-5, true, "fit_wake cover \(item.source_duration)")
         }
         for item in shared.collage {
             expect(ClipEdit.panelRects(count: item.count, columns: item.layout == "columns").map(sides), item.panels, "\(item.layout) \(item.count)")

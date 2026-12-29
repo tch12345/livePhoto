@@ -479,3 +479,44 @@ fn blackbox_audio_waveform_reads_normalized_peaks() {
     let max_peak = peaks.iter().copied().fold(0.0f32, f32::max);
     assert!(max_peak > 0.5, "expected audible peaks from test clip, max={max_peak}");
 }
+
+#[test]
+fn blackbox_fit_wake_condenses_3s_to_1_5s_at_30fps() {
+    let Ok(video) = std::env::var("LP_BLACKBOX_VIDEO") else {
+        eprintln!("Skipping blackbox_fit_wake_condenses_3s_to_1_5s_at_30fps (LP_BLACKBOX_VIDEO not set)");
+        return;
+    };
+    let meta = probe_video(&video).expect("probe blackbox video");
+    let source_len = meta.duration_sec.min(3.0);
+    if source_len < 2.0 {
+        eprintln!("Skipping blackbox_fit_wake (clip shorter than 2.0s)");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("lp-fit-wake-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let movie = dir.join("wake.mov");
+    let edit = ClipEdit { fit_wake: true, ..ClipEdit::UNCHANGED };
+    let size = livephoto_core::motion_size(meta.width, meta.height);
+    let wanted_cover = source_len * 0.75;
+    let edited = render_wallpaper_edit(&video, movie.to_str().unwrap(), 0.0, source_len, wanted_cover, &edit, size, &[])
+        .expect("render fit_wake edit");
+    assert!((edited.duration_sec - 1.5).abs() < 0.05, "expected ~1.5s output, got {}", edited.duration_sec);
+    assert!((edited.keyframe_sec - 1.125).abs() < 0.05, "expected ~1.125s cover, got {}", edited.keyframe_sec);
+    assert!((edited.source_keyframe_sec - wanted_cover).abs() < 0.06, "source cover mismatch: {}", edited.source_keyframe_sec);
+
+    let result = convert_video_to_live_photo(
+        &edited.video_path,
+        dir.join("export").to_str().unwrap(),
+        0.0,
+        edited.duration_sec,
+        edited.keyframe_sec,
+        true,
+    )
+    .expect("convert fit_wake movie");
+    assert_eq!(result.mode, "passthrough");
+    assert!((result.duration_sec - 1.5).abs() < 0.08, "duration {}", result.duration_sec);
+    assert!((43..=47).contains(&result.frame_count), "expected ~45 frames (30fps * 1.5s), got {}", result.frame_count);
+    assert!(!probe_video(&result.video_path).unwrap().has_audio, "condensed clip should omit audio");
+    assert_lock_screen_metadata(&result.video_path, size, result.frame_count as usize);
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -135,22 +135,25 @@ final class StudioViewModel: ObservableObject {
     private var plannedMetadata: StudioVideoMetadata? {
         guard let meta = metadata, activeEdit.isEdited else { return metadata }
         let framed = activeEdit.isFramed
+        let condensing = activeEdit.timeScale(for: durationSec) > 1.005
         return StudioVideoMetadata(
             url: meta.url, fileName: meta.fileName, fileSizeBytes: 0, durationSec: meta.durationSec,
             width: framed ? Int(ClipEdit.canvas.width) : shownSize.width,
             height: framed ? Int(ClipEdit.canvas.height) : shownSize.height,
-            fps: activeEdit.changesSpeed ? SmoothMotion.frameRate : meta.fps,
+            fps: condensing ? 30.0 : (activeEdit.changesSpeed ? SmoothMotion.frameRate : meta.fps),
             codec: "hevc", isPassthroughCompatible: true, isHDR: false, rotationDegrees: 0, hasAudio: meta.hasAudio
         )
     }
 
     var readiness: WallpaperReadinessReport? {
         guard let meta = plannedMetadata else { return nil }
+        let effDuration = activeEdit.outputDuration(for: durationSec)
+        let effKeyframe = startSec + activeEdit.outputCover(for: durationSec, relCover: max(0, keyframeSec - startSec))
         let report = WallpaperReadiness.evaluateUnedited(
             meta: meta,
             startSec: startSec,
-            durationSec: durationSec,
-            keyframeSec: keyframeSec,
+            durationSec: effDuration,
+            keyframeSec: effKeyframe,
             keepOriginal: losslessPassthrough
         )
         guard let motion else { return report }
@@ -181,8 +184,9 @@ final class StudioViewModel: ObservableObject {
     }
 
     var isDurationIdeal: Bool {
-        durationSec >= WallpaperReadiness.idealMinDuration
-            && durationSec <= WallpaperReadiness.idealMaxDuration
+        let eff = activeEdit.outputDuration(for: durationSec)
+        return eff >= WallpaperReadiness.idealMinDuration
+            && eff <= WallpaperReadiness.idealMaxDuration
     }
 
     var willReencodeForLockScreen: Bool {
@@ -195,8 +199,8 @@ final class StudioViewModel: ObservableObject {
             || WallpaperReadiness.isTooHeavy(meta)
     }
 
-    /// Sound does not fit a picture that runs backwards.
-    var canKeepSound: Bool { activeEdit.direction == .forward }
+    /// Sound does not fit a picture that runs backwards or is condensed to 1.5 s.
+    var canKeepSound: Bool { activeEdit.direction == .forward && activeEdit.timeScale(for: durationSec) <= 1.005 }
 
     /// Too small for the Lock Screen unless the motion is smoothed.
     var isSmallVideo: Bool {
@@ -587,6 +591,14 @@ final class StudioViewModel: ObservableObject {
         playPreview()
     }
 
+    func setFitWake(_ enabled: Bool) {
+        guard enabled != edit.fitWake else { return }
+        edit.fitWake = enabled
+        if enabled { edit.settle = 0 }
+        didEdit()
+        replayMotion()
+    }
+
     func playPreview() {
         guard let meta = metadata, !isCreating else { return }
         stopPlayback()
@@ -606,7 +618,16 @@ final class StudioViewModel: ObservableObject {
     }
 
     private func play(_ urls: [URL], from start: Double) {
-        player.play(StudioPlayer.Scene(urls: urls, startSec: start, curve: settleCurve, wakes: previewMode == .lockScreen))
+        let scale = activeEdit.timeScale(for: durationSec)
+        let writtenFps = scale > 1.005 ? 30.0 : (activeEdit.changesSpeed ? SmoothMotion.frameRate : max(1.0, metadata?.fps ?? 30.0))
+        let cover = max(0, min(keyframeSec - startSec, durationSec))
+        let lockWindow = min((14.0 / writtenFps) * scale, max(0.05, cover))
+        let wakeStart = max(0, cover - lockWindow)
+        player.play(StudioPlayer.Scene(
+            urls: urls, startSec: start, curve: settleCurve,
+            timeScale: scale, wakeStartSec: wakeStart, lockWindowSec: lockWindow,
+            wakes: previewMode == .lockScreen
+        ))
     }
 
     func stopPlayback() {

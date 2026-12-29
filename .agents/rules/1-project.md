@@ -69,6 +69,7 @@ Each video has its own zoom and position (`PanelFraming`), as a share of its pan
 - `motion_curve` is the shape (fast start, fast end, smooth S), `settle` its strength; 0 is linear. The maths is in `MotionCurve` in `wallpaper.rs`.
   `SettleCurve` (Swift), `settle_filter` (FFmpeg) and `curveProgress`/`curveSpeed` (`app.js`) copy it: change all four together.
 - A curve keeps the clip length, the cover time and the sound. Only the picture speed changes, and the movie is written at 60 fps.
+- `fit_wake` condenses clips longer than 1.5 s (up to 6 s) into 1.5 s at 30 fps without sound so the iPhone Lock Screen's short wake window (~13–14 frames before the cover) carries 2–4× more of the chosen motion. `fit_wake` in `spec/adjustments.json` has the results.
 - The preview must match the export. `PHONE_SHAPE` in `app.js` copies `ClipEdit::CANVAS`.
 - `playback` (`Playback` in `models.rs`) plays the clip backwards or there and back. The clip keeps its length and cover time and has no sound.
   The order is repair, direction, curve. A collage always plays forward. `EditedClip.source_keyframe_sec` is the moment of the source shown as the cover.

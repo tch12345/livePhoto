@@ -84,6 +84,9 @@
     <string name="playback_reverse">倒放</string>
     <string name="playback_bounce">来回</string>
     <string name="playback_help">倒放会从后往前播放片段。来回会先播放前半段，再倒回来。两者都会编码一次，并且没有声音。拼贴始终正放。</string>
+    <string name="fit_wake_title">浓缩进锁屏</string>
+    <string name="fit_wake_badge">%1$.1fs → %2$.1fs · %3$.1f×</string>
+    <string name="fit_wake_help">iPhone 点亮锁屏时只会播放约 1–1.5 秒动态。开启后会将所选片段（最长 6 秒）以 30 fps 浓缩到 1.5 秒，锁屏唤醒时动态更完整明显。加速后会移除声音。</string>
     <string name="collage_stacked">上下横排</string>
     <string name="collage_side_by_side">左右竖排</string>
     <string name="collage_add">添加视频</string>

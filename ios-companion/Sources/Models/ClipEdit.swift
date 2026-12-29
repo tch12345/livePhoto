@@ -117,6 +117,8 @@ struct ClipEdit: Equatable, Sendable {
     /// Size of a framed video or a collage: the shape of the iPhone screen.
     static let canvas = CGSize(width: 884, height: 1920)
     static let maxSettle = 0.8
+    /// Output length when `fitWake` condenses a longer clip into the iPhone Lock Screen wake window.
+    static let wakeDurationSec = 1.5
 
     /// One entry per video, the main one first.
     var panels = [Framing()]
@@ -124,6 +126,8 @@ struct ClipEdit: Equatable, Sendable {
     var blurredBackground = true
     /// Strength of the motion curve. 0 keeps the original speed.
     var settle = 0.0
+    /// Condenses clips longer than 1.5 s into 1.5 s at 30 fps so the Lock Screen shows more of the motion.
+    var fitWake = false
     var curve = MotionCurve.easeOut
     /// The chosen direction. `direction` is the one that is used.
     var playback = Playback.forward
@@ -166,7 +170,21 @@ struct ClipEdit: Equatable, Sendable {
     /// The movie is drawn on `canvas` instead of keeping its own shape.
     var isFramed: Bool { isCollage || panels[0] != Framing() }
     var changesSpeed: Bool { settle > 0.001 }
-    var isEdited: Bool { isFramed || changesSpeed || isTurned || direction != .forward }
+    var isEdited: Bool { isFramed || changesSpeed || fitWake || isTurned || direction != .forward }
+
+    func outputDuration(for sourceDuration: Double) -> Double {
+        fitWake && sourceDuration > Self.wakeDurationSec + 0.01 ? Self.wakeDurationSec : sourceDuration
+    }
+
+    func timeScale(for sourceDuration: Double) -> Double {
+        let out = outputDuration(for: sourceDuration)
+        return out > 0 ? sourceDuration / out : 1.0
+    }
+
+    func outputCover(for sourceDuration: Double, relCover: Double) -> Double {
+        let out = outputDuration(for: sourceDuration)
+        return min(max(0, relCover / timeScale(for: sourceDuration)), max(0, out))
+    }
 
     var panelRects: [CGRect] { Self.panelRects(count: panels.count, columns: columns) }
 

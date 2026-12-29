@@ -133,6 +133,8 @@ data class ClipEdit(
     val curve: MotionCurve = MotionCurve.EASE_OUT,
     /** 0 is the original speed. */
     val strength: Double = 0.0,
+    /** Condenses clips longer than 1.5 s into 1.5 s at 30 fps for the iPhone Lock Screen wake window. */
+    val fitWake: Boolean = false,
     /** What was chosen. A collage does not use it, see [direction]. */
     val playback: Playback = Playback.FORWARD,
     val layout: CollageLayout = CollageLayout.ROWS,
@@ -152,7 +154,20 @@ data class ClipEdit(
     /** The picture is placed on the Lock Screen canvas. A curve or a turn alone keeps the shape of the video. */
     val usesCanvas: Boolean get() = framed || isCollage
 
-    val isEdited: Boolean get() = !turn.isNone || framed || isCollage || changesSpeed || direction != Playback.FORWARD
+    val isEdited: Boolean get() = !turn.isNone || framed || isCollage || changesSpeed || fitWake || direction != Playback.FORWARD
+
+    fun outputDuration(sourceDuration: Double): Double =
+        if (fitWake && sourceDuration > WAKE_DURATION_SEC + 0.01) WAKE_DURATION_SEC else sourceDuration
+
+    fun timeScale(sourceDuration: Double): Double {
+        val out = outputDuration(sourceDuration)
+        return if (out > 0.0) sourceDuration / out else 1.0
+    }
+
+    fun outputCover(sourceDuration: Double, relCover: Double): Double {
+        val out = outputDuration(sourceDuration)
+        return (relCover / timeScale(sourceDuration)).coerceIn(0.0, max(0.0, out))
+    }
 
     fun panelRects(): List<PixelRect> = if (isCollage) {
         collagePanels(collageVideos.size + 1, layout)
@@ -185,6 +200,8 @@ data class ClipEdit(
         const val MAX_STRENGTH = 0.8
         /** The strength a newly chosen curve starts with. */
         const val NEW_STRENGTH = 0.5
+        /** Output length when [fitWake] condenses a longer clip for the iPhone Lock Screen wake window. */
+        const val WAKE_DURATION_SEC = 1.5
     }
 }
 
@@ -228,6 +245,7 @@ fun planOutputFrames(
     repeated: List<Double> = emptyList(),
     meets: Boolean = false,
     direction: Playback = Playback.FORWARD,
+    fitWake: Boolean = false,
 ): OutputFrames {
     val kept = frames.filter { frame -> repeated.none { abs(it - frame) < 0.001 } }
     val keptCover = kept.lastOrNull { it <= wantedCover + 0.001 } ?: kept.first()
@@ -241,8 +259,13 @@ fun planOutputFrames(
     } else {
         shown.lastOrNull { it <= wantedCover + 0.001 } ?: shown.first()
     }
+    val outDuration = if (fitWake && duration > ClipEdit.WAKE_DURATION_SEC + 0.01) ClipEdit.WAKE_DURATION_SEC else duration
+    val timeScale = if (outDuration > 0.0) duration / outDuration else 1.0
+    val condensing = timeScale > 1.005
+    val outCover = (cover / timeScale).coerceIn(0.0, max(0.0, outDuration))
     val sourceFps = kept.size / duration
     val rate = when {
+        condensing -> LockScreen.TARGET_FPS
         changesSpeed || meets -> LockScreen.MAX_FPS
         // A counted rate is not exact, so it gets some room.
         isRepaired || knownFps <= 0.0 -> when {
@@ -253,12 +276,12 @@ fun planOutputFrames(
         else -> LockScreen.adjustedFps(knownFps)
     } ?: return OutputFrames(shown, shown.indexOf(cover), blended = false, sources = shown, order = order)
 
-    val before = (cover * rate).roundToInt()
-    val after = max(1, floor((duration - cover) * rate + 1e-6).toInt())
-    val times = (0 until before).map { cover * it / before } +
-        (0 until after).map { cover + (duration - cover) * it / after }
+    val before = (outCover * rate).roundToInt()
+    val after = max(1, floor((outDuration - outCover) * rate + 1e-6).toInt())
+    val times = (0 until before).map { outCover * it / before } +
+        (0 until after).map { outCover + (outDuration - outCover) * it / after }
     // Filling up a slow video by repeating frames would stutter, so frames in between are mixed.
-    return OutputFrames(times, before, blended = changesSpeed || meets || rate > sourceFps + 0.5, sources = shown, order = order)
+    return OutputFrames(times, before, blended = condensing || changesSpeed || meets || rate > sourceFps + 0.5, sources = shown, order = order)
 }
 
 /**
@@ -315,6 +338,7 @@ fun writtenVideo(video: StudioVideoInfo, edit: ClipEdit, keepOriginal: Boolean):
         turn = Turn(),
         fps = when {
             video.fps <= 0.0 -> 0.0
+            edit.fitWake -> LockScreen.TARGET_FPS
             edit.changesSpeed -> LockScreen.MAX_FPS
             else -> LockScreen.adjustedFps(video.fps) ?: video.fps
         },

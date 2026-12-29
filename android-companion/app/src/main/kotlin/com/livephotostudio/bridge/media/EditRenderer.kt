@@ -59,6 +59,10 @@ internal object EditRenderer {
         val startUs = plan.startMs * 1000
         val lengthUs = plan.clipDurationMs * 1000
         val length = lengthUs / 1e6
+        val outLength = edit.outputDuration(length)
+        val timeScale = edit.timeScale(length)
+        val condensing = timeScale > 1.005
+        val outLengthUs = (outLength * 1e6).roundToLong()
         val meets = edit.isCollage && repeats.any { it.isNotEmpty() }
         val clip = ClipFrames(context, video, plan, edit, repeats.first(), meets)
         val frames = clip.output
@@ -69,7 +73,7 @@ internal object EditRenderer {
         val open = ArrayList<Closeable>()
         fun <T : Closeable> T.kept(): T = also { open += it }
         try {
-            val movie = MovieWriter(context, video, startUs, lengthUs, frames.times.size / length, size, removeSound, output).kept()
+            val movie = MovieWriter(context, video, startUs, outLengthUs, frames.times.size / outLength, size, removeSound || condensing, output).kept()
             val gl = GlContext(movie.surface).kept()
             val videos = listOf(main) + edit.collageVideos
             val composer = FrameComposer(edit, videos, size).kept()
@@ -106,7 +110,7 @@ internal object EditRenderer {
 
             frames.times.forEachIndexed { index, time ->
                 checkpoint()
-                val moment = edit.sourceTime(length, frames.cover, time)
+                val moment = edit.sourceTime(outLength, frames.cover, time) * timeScale
                 // The cover stays one real frame, never a mix of two.
                 val blended = frames.blended && index != frames.coverIndex
                 val shown = sources.map { it.show(moment, blended) }

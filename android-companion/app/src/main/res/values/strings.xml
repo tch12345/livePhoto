@@ -84,6 +84,9 @@
     <string name="playback_reverse">Reverse</string>
     <string name="playback_bounce">Bounce</string>
     <string name="playback_help">Reverse plays the clip backwards. Bounce plays its first half and then returns. Both are encoded once and have no sound. A collage always plays forward.</string>
+    <string name="fit_wake_title">Fit to Lock Screen</string>
+    <string name="fit_wake_badge">%1$.1fs → %2$.1fs · %3$.1f×</string>
+    <string name="fit_wake_help">iPhone Lock Screen only animates ~1–1.5s when waking. This condenses your chosen clip (up to 6s) into 1.5s at 30 fps so you see much more of its motion on wake. Sound is omitted when sped up.</string>
     <string name="collage_stacked">Stacked</string>
     <string name="collage_side_by_side">Side-by-Side</string>
     <string name="collage_add">Add Video</string>

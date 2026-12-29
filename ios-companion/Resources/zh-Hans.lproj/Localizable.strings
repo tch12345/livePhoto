@@ -350,6 +350,9 @@
 "playback.reverse" = "倒放";
 "playback.boomerang" = "来回";
 "playback.hint" = "倒放会从后往前播放片段。来回会先播放前半段，再倒回来。两者都会编码一次，并且没有声音。拼图始终正放。";
+"fitWake.title" = "浓缩进锁屏";
+"fitWake.badge" = "%.1fs → %.1fs · %.1f×";
+"fitWake.hint" = "iPhone 点亮锁屏时只会播放约 1–1.5 秒动态。开启后会将所选片段（最长 6 秒）以 30 fps 浓缩到 1.5 秒，锁屏唤醒时动态更完整明显。加速后会移除声音。";
 "recent.addToPhotos" = "添加到“照片”";
 "recent.moreA11y" = "%@的更多操作";
 "recent.working" = "正在处理…";
