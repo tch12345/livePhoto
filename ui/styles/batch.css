@@ -42,8 +42,54 @@
 }
 
 .batch-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   font-size: 12px;
   color: var(--text-secondary);
+}
+
+.batch-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--text-tertiary);
+}
+
+.batch-dot.working {
+  background: var(--accent);
+}
+
+.batch-dot.done {
+  background: var(--green);
+}
+
+.batch-dot.warn {
+  background: var(--orange);
+}
+
+.batch-dot.failed {
+  background: var(--red);
+}
+
+.batch-progress {
+  flex-shrink: 0;
+  height: 3px;
+  width: 100%;
+  background: var(--surface-active);
+  overflow: hidden;
+}
+
+.batch-progress[hidden] {
+  display: none;
+}
+
+.batch-progress-fill {
+  height: 100%;
+  width: 0%;
+  background: var(--accent);
+  transition: width 200ms var(--ease-out);
 }
 
 .batch-row.failed .batch-state {

@@ -33,6 +33,9 @@ I18n.register('zh-CN', '简体中文', {
   'preview.play': '播放实况效果（空格键）',
   'preview.alt': '主画面预览',
   'preview.loading': '加载中…',
+  'preview.compareOriginal': '长按对比原片',
+  'preview.compareOriginalHint': '长按查看未裁剪、未旋转的原画面',
+  'preview.safeArea': '锁屏安全区辅助线',
 
   // Timeline
   'timeline.start': '起点',
@@ -58,6 +61,7 @@ I18n.register('zh-CN', '简体中文', {
   'timeline.pickPlay': '播放并选择',
   'timeline.frameNext': '前进一帧（→）',
   'timeline.framePrev': '后退一帧（←）',
+  'timeline.zoom': '缩放时间轴',
 
   // Inspector
   'inspector.label': '参数与合规检查器',
@@ -581,6 +585,9 @@ I18n.register('zh-CN', '简体中文', {
   'audit.metricCopy': '与源视频画面对比',
   'audit.copySame': '逐字节一致',
   'audit.copyDiffers': '不一致',
+  'audit.stillCard': '静态封面',
+  'audit.videoCard': '动态视频',
+  'audit.unpaired': '未配对',
   'view.batch': '批量',
   'empty.moreWays': '更多方式',
   'batch.chooseVideos': '多个视频…',

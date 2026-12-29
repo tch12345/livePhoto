@@ -77,8 +77,18 @@
     fullscreenHudVisible: true,
     auditReport: null,
     auditLoading: false,
+    auditThumbReqId: 0,
     toolRunning: false,
     filmstripId: 0,
+    waveformId: 0,
+    waveform: [],
+    timelineZoom: 1,
+    safeAreaGuides: false,
+    comparingOriginal: false,
+    rawPreviewUrl: null,
+    turnedPreviewUrl: null,
+    hoverReqId: 0,
+    hoverCache: new Map(),
     newerVersion: null,
     edit: { ...NO_EDIT },
     isConverting: false,
@@ -150,6 +160,8 @@
     navBatchCount: $('nav-batch-count'),
     batchList: $('batch-list'),
     batchSummary: $('batch-summary'),
+    batchProgress: $('batch-progress'),
+    batchProgressFill: $('batch-progress-fill'),
     batchOptions: $('batch-options'),
     batchMute: $('batch-mute'),
     batchKeepInfo: $('batch-keep-info'),
@@ -186,19 +198,28 @@
     btnPlayPreview: $('btn-play-preview'),
     previewLoading: $('preview-loading'),
     lockscreenOverlay: $('lockscreen-overlay'),
+    lockscreenSafeArea: $('lockscreen-safe-area'),
+    btnSafeArea: $('btn-safe-area'),
+    btnCompareOriginal: $('btn-compare-original'),
+    timelineHoverPip: $('timeline-hover-pip'),
+    timelineHoverImg: $('timeline-hover-img'),
+    timelineHoverTime: $('timeline-hover-time'),
     lsDate: $('ls-date'),
     lsTime: $('ls-time'),
 
     valStartSec: $('val-start-sec'),
     valDurationSec: $('val-duration-sec'),
     valKeyframeSec: $('val-keyframe-sec'),
+    valRulerStart: $('val-ruler-start'),
     valTotalDuration: $('val-total-duration'),
+    btnTimelineZoom: $('btn-timeline-zoom'),
     btnApplyRecommended: $('btn-apply-recommended'),
     btnBestMoment: $('btn-best-moment'),
     btnUndo: $('btn-undo'),
     btnRedo: $('btn-redo'),
 
     timelineTrack: $('timeline-track'),
+    timelineWaveform: $('timeline-waveform'),
     filmstrip: $('filmstrip'),
     timelineClip: $('timeline-clip'),
     handleStart: $('handle-start'),
@@ -324,6 +345,7 @@
     auditVerdictIcon: $('audit-verdict-icon'),
     auditVerdictTitle: $('audit-verdict-title'),
     auditScore: $('audit-score'),
+    auditPairCards: $('audit-pair-cards'),
     auditProblems: $('audit-problems'),
     auditTools: $('audit-tools'),
     btnNewCover: $('btn-new-cover'),
@@ -938,6 +960,13 @@
       state.autoAdjustSnapshot = null;
       state.autoAdjustChanges = [];
       state.activeFramingPreset = null;
+      state.waveform = [];
+      state.timelineZoom = 1;
+      state.comparingOriginal = false;
+      state.rawPreviewUrl = null;
+      state.turnedPreviewUrl = null;
+      state.hoverCache.clear();
+      if (dom.timelineHoverPip) dom.timelineHoverPip.hidden = true;
       resetCollage();
       // Too large or outside 24–60 fps: auto-adjusted unless the user asks to keep the original.
       const clip = startingClip(response);
@@ -963,6 +992,7 @@
       undoSteps.reset(currentStep());
       renderUndo();
       loadFilmstrip();
+      loadWaveform();
       await requestFramePreview(state.keyframeSec);
 
     } catch (err) {
@@ -981,6 +1011,8 @@
       image.draggable = false;
       return image;
     });
+    const inner = document.createElement('div');
+    inner.className = 'filmstrip-inner';
     dom.filmstrip.replaceChildren();
     const isCurrent = () => state.metadata?.path === path && strip === state.filmstripId;
     for (const [index, image] of frames.entries()) {
@@ -992,12 +1024,85 @@
         image.src = url;
         // Until its own frame is ready, a place shows the latest one, so the strip is never empty.
         for (const later of frames.slice(index + 1)) later.src = url;
-        if (index === 0) dom.filmstrip.replaceChildren(...frames);
+        if (index === 0) {
+          inner.replaceChildren(...frames);
+          dom.filmstrip.replaceChildren(inner);
+          syncTimelineUI();
+        }
       } catch (err) {
         console.error(err); // the timeline works without pictures
         if (!isCurrent()) return;
       }
     }
+  }
+
+  /** Lightweight mono peak envelope rendered beneath the filmstrip. */
+  async function loadWaveform() {
+    const m = state.metadata;
+    const req = ++state.waveformId;
+    state.waveform = [];
+    renderWaveform();
+    if (!m?.has_audio) return;
+    try {
+      const peaks = await invokeCommand('get_audio_waveform', { path: m.path, buckets: 140 });
+      if (state.metadata?.path !== m.path || req !== state.waveformId) return;
+      state.waveform = Array.isArray(peaks) ? peaks : [];
+      renderWaveform();
+    } catch (err) {
+      console.error(err); // the timeline works without a waveform
+    }
+  }
+
+  function renderWaveform() {
+    const canvas = dom.timelineWaveform;
+    if (!canvas) return;
+    const peaks = state.waveform;
+    const show = Boolean(state.metadata?.has_audio && !state.mute && peaks.length > 0);
+    canvas.hidden = !show;
+    if (!show) return;
+
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const width = Math.max(120, Math.round(canvas.clientWidth || dom.timelineTrack.clientWidth || 320));
+    const height = 20;
+    if (canvas.width !== width * dpr || canvas.height !== height * dpr) {
+      canvas.width = width * dpr;
+      canvas.height = height * dpr;
+    }
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, width, height);
+
+    const win = timelineWindow();
+    const styles = getComputedStyle(document.documentElement);
+    const accent = styles.getPropertyValue('--accent').trim() || '#0A84FF';
+    const gold = styles.getPropertyValue('--gold').trim() || '#FFD60A';
+    const muted = styles.getPropertyValue('--text-tertiary').trim() || 'rgba(142,142,147,0.45)';
+
+    const startIdx = Math.floor((win.start / win.total) * peaks.length);
+    const endIdx = Math.max(startIdx + 1, Math.ceil((win.end / win.total) * peaks.length));
+    const visible = peaks.slice(startIdx, endIdx);
+    const barStep = width / Math.max(1, visible.length);
+    const barWidth = Math.max(1.2, barStep * 0.62);
+    const clipEnd = state.startSec + state.durationSec;
+
+    for (let i = 0; i < visible.length; i += 1) {
+      const t = win.start + ((i + 0.5) / visible.length) * win.len;
+      const amp = clamp(Number(visible[i]) || 0, 0, 1);
+      const barH = Math.max(2, amp * (height - 4));
+      const x = i * barStep + (barStep - barWidth) / 2;
+      const y = (height - barH) / 2;
+      ctx.fillStyle = t >= state.startSec && t <= clipEnd ? accent : muted;
+      ctx.globalAlpha = t >= state.startSec && t <= clipEnd ? 0.82 : 0.35;
+      ctx.fillRect(x, y, barWidth, barH);
+    }
+    const keyX = ((state.keyframeSec - win.start) / win.len) * width;
+    if (keyX >= 0 && keyX <= width) {
+      ctx.globalAlpha = 0.9;
+      ctx.fillStyle = gold;
+      ctx.fillRect(keyX - 0.75, 1, 1.5, height - 2);
+    }
+    ctx.globalAlpha = 1;
   }
 
   async function requestFramePreview(timeSec) {
@@ -1014,9 +1119,13 @@
       const picture = await turnPicture(res.data_url);
       if (reqId !== state.frameReqId) return;
 
+      state.rawPreviewUrl = res.data_url;
+      state.turnedPreviewUrl = picture;
       refreshCollageStills(reqId);
-      dom.previewImage.src = picture;
-      dom.previewBackdrop.src = picture;
+      if (!state.comparingOriginal) {
+        dom.previewImage.src = picture;
+        dom.previewBackdrop.src = picture;
+      }
       dom.stageTimecode.textContent = formatTimecode(playback() === 'forward' ? res.actual_time_sec ?? timeSec : timeSec);
       renderCollageUI();
       if (state.fullscreenOpen) syncFullscreenPreview();
@@ -1693,6 +1802,16 @@
     dom.btnApplyRecommended.hidden = !diff || state.dockTab !== 'timeline';
   }
 
+  function timelineWindow(fixed = null) {
+    if (fixed) return fixed;
+    const total = Math.max(0.5, Number(state.metadata?.duration_sec) || 0.5);
+    const zoom = total > 4 ? state.timelineZoom : 1;
+    const len = total / zoom;
+    const center = state.startSec + state.durationSec / 2;
+    const start = clamp(center - len / 2, 0, Math.max(0, total - len));
+    return { start, end: start + len, len, total, zoom };
+  }
+
   function syncTimelineUI() {
     renderBestMoment();
     const m = state.metadata;
@@ -1706,14 +1825,20 @@
     state.startSec = round2(clamp(state.startSec, 0, Math.max(0, total - state.durationSec)));
     state.keyframeSec = round3(clamp(state.keyframeSec, state.startSec, state.startSec + state.durationSec));
 
-    const startPct = (state.startSec / total) * 100;
-    const widthPct = (state.durationSec / total) * 100;
-    const keyPct = (state.keyframeSec / total) * 100;
+    const win = timelineWindow();
+    const startPct = clamp(((state.startSec - win.start) / win.len) * 100, 0, 100);
+    const widthPct = clamp((state.durationSec / win.len) * 100, 1, 100 - startPct);
+    const keyPct = clamp(((state.keyframeSec - win.start) / win.len) * 100, 0, 100);
 
     dom.timelineClip.style.left = `${startPct}%`;
     dom.timelineClip.style.width = `${widthPct}%`;
     dom.filmstrip.style.setProperty('--clip-start', `${startPct}%`);
     dom.filmstrip.style.setProperty('--clip-end', `${startPct + widthPct}%`);
+    const inner = dom.filmstrip.querySelector('.filmstrip-inner');
+    if (inner) {
+      inner.style.width = `${win.zoom * 100}%`;
+      inner.style.transform = `translateX(-${(win.start / win.total) * 100}%)`;
+    }
 
     const inSweetSpot = state.durationSec >= 1.5 && state.durationSec <= 3.0;
     dom.timelineClip.classList.toggle('sweet-spot', inSweetSpot);
@@ -1729,8 +1854,15 @@
     dom.valStartSec.textContent = `${state.startSec.toFixed(2)}s`;
     dom.valDurationSec.textContent = `${state.durationSec.toFixed(2)}s`;
     dom.valKeyframeSec.textContent = `${state.keyframeSec.toFixed(2)}s`;
-    dom.valTotalDuration.textContent = `${total.toFixed(1)}s`;
+    if (dom.valRulerStart) dom.valRulerStart.textContent = `${win.start.toFixed(1)}s`;
+    dom.valTotalDuration.textContent = `${win.end.toFixed(1)}s`;
+    if (dom.btnTimelineZoom) {
+      dom.btnTimelineZoom.hidden = total <= 4;
+      dom.btnTimelineZoom.textContent = `${win.zoom}×`;
+      dom.btnTimelineZoom.classList.toggle('active', win.zoom > 1);
+    }
     dom.stageTimecode.textContent = formatTimecode(state.keyframeSec);
+    renderWaveform();
 
     dom.rangeStart.max = String(round2(Math.max(0, total - state.durationSec)));
     dom.rangeStart.value = String(state.startSec);
@@ -1823,49 +1955,104 @@
     let dragOriginX = 0;
     let initStart = 0;
     let initDuration = 0;
+    let dragWindow = null;
 
-    function clientXToSec(clientX) {
+    function clientXToSec(clientX, fixedWin = null) {
       const rect = dom.timelineTrack.getBoundingClientRect();
       const ratio = clamp((clientX - rect.left) / Math.max(1, rect.width), 0, 1);
-      const total = Math.max(0.5, state.metadata?.duration_sec || 0.5);
-      return ratio * total;
+      const win = timelineWindow(fixedWin);
+      return win.start + ratio * win.len;
     }
+
+    const hideHoverPip = () => {
+      state.hoverReqId += 1;
+      if (dom.timelineHoverPip) dom.timelineHoverPip.hidden = true;
+    };
+
+    const requestHoverFrame = debounce(async (sec) => {
+      if (!state.metadata || dragMode || dom.timelineHoverPip?.hidden) return;
+      const bucket = Math.round(sec * 10) / 10;
+      const cacheKey = `${state.metadata.path}|${state.edit.quarterTurns}|${state.edit.mirrored}|${bucket}`;
+      if (state.hoverCache.has(cacheKey)) {
+        dom.timelineHoverImg.src = state.hoverCache.get(cacheKey);
+        return;
+      }
+      const req = ++state.hoverReqId;
+      try {
+        const res = await invokeCommand('extract_frame_preview', {
+          path: state.metadata.path,
+          timeSec: bucket,
+          maxWidth: 200,
+        });
+        const pic = await turnPicture(res.data_url);
+        if (req !== state.hoverReqId || !state.metadata || dragMode) return;
+        if (state.hoverCache.size > 60) state.hoverCache.clear();
+        state.hoverCache.set(cacheKey, pic);
+        dom.timelineHoverImg.src = pic;
+      } catch {
+        // hover PiP is best-effort
+      }
+    }, 70);
+
+    dom.timelineTrack.addEventListener('pointermove', (e) => {
+      if (!state.metadata || dragMode || e.pointerType !== 'mouse' || !dom.timelineHoverPip) return;
+      const sec = clientXToSec(e.clientX);
+      dom.timelineHoverTime.textContent = formatTimecode(sec);
+      dom.timelineHoverPip.hidden = false;
+      requestHoverFrame(sec);
+    });
+
+    dom.timelineTrack.addEventListener('pointerleave', hideHoverPip);
+
+    dom.btnTimelineZoom?.addEventListener('click', () => {
+      state.timelineZoom = state.timelineZoom === 1 ? 2 : state.timelineZoom === 2 ? 4 : 1;
+      syncTimelineUI();
+    });
 
     dom.handleKeyframe.addEventListener('pointerdown', (e) => {
       e.stopPropagation();
+      hideHoverPip();
       dragMode = 'keyframe';
+      dragWindow = timelineWindow();
       dom.handleKeyframe.setPointerCapture(e.pointerId);
     });
 
     dom.handleStart.addEventListener('pointerdown', (e) => {
       e.stopPropagation();
+      hideHoverPip();
       dragMode = 'start';
       initStart = state.startSec;
       initDuration = state.durationSec;
+      dragWindow = timelineWindow();
       dom.handleStart.setPointerCapture(e.pointerId);
     });
 
     dom.handleEnd.addEventListener('pointerdown', (e) => {
       e.stopPropagation();
+      hideHoverPip();
       dragMode = 'end';
       initStart = state.startSec;
       initDuration = state.durationSec;
+      dragWindow = timelineWindow();
       dom.handleEnd.setPointerCapture(e.pointerId);
     });
 
     dom.timelineClip.addEventListener('pointerdown', (e) => {
       if (e.target === dom.handleStart || e.target === dom.handleEnd) return;
       e.stopPropagation();
+      hideHoverPip();
       dragMode = 'clip';
       dragOriginX = e.clientX;
       initStart = state.startSec;
       initDuration = state.durationSec;
+      dragWindow = timelineWindow();
       dom.timelineClip.setPointerCapture(e.pointerId);
     });
 
     dom.timelineTrack.addEventListener('pointerdown', (e) => {
       if (!state.metadata) return;
       if (e.target !== dom.timelineTrack) return;
+      hideHoverPip();
       const sec = clientXToSec(e.clientX);
       setMainFrame(sec);
     });
@@ -1875,12 +2062,13 @@
       const total = Math.max(0.5, state.metadata.duration_sec);
       const minDur = Math.min(0.8, total);
       const maxDur = Math.min(3.5, total);
+      const win = timelineWindow(dragWindow);
 
       if (dragMode === 'keyframe') {
-        setMainFrame(clientXToSec(e.clientX));
+        setMainFrame(clientXToSec(e.clientX, win));
       } else if (dragMode === 'clip') {
         const rect = dom.timelineTrack.getBoundingClientRect();
-        const deltaSec = ((e.clientX - dragOriginX) / Math.max(1, rect.width)) * total;
+        const deltaSec = ((e.clientX - dragOriginX) / Math.max(1, rect.width)) * win.len;
         const nextStart = clamp(initStart + deltaSec, 0, Math.max(0, total - initDuration));
         const keyOffset = state.keyframeSec - state.startSec;
         setTimelineValues({
@@ -1889,7 +2077,7 @@
         }, true);
       } else if (dragMode === 'start') {
         const endSec = initStart + initDuration;
-        const sec = clamp(clientXToSec(e.clientX), Math.max(0, endSec - maxDur), endSec - minDur);
+        const sec = clamp(clientXToSec(e.clientX, win), Math.max(0, endSec - maxDur), endSec - minDur);
         const nextDur = endSec - sec;
         const nextKey = clamp(state.keyframeSec, sec, endSec);
         setTimelineValues({
@@ -1898,7 +2086,7 @@
           keyframeSec: round3(nextKey),
         }, true);
       } else if (dragMode === 'end') {
-        const sec = clamp(clientXToSec(e.clientX), initStart + minDur, Math.min(total, initStart + maxDur));
+        const sec = clamp(clientXToSec(e.clientX, win), initStart + minDur, Math.min(total, initStart + maxDur));
         const nextDur = sec - initStart;
         const nextKey = clamp(state.keyframeSec, initStart, sec);
         setTimelineValues({
@@ -1910,8 +2098,9 @@
 
     window.addEventListener('pointerup', (e) => {
       // A plain click inside the clip chooses the main frame, a drag moves the clip.
-      if (dragMode === 'clip' && Math.abs(e.clientX - dragOriginX) < 3) setMainFrame(clientXToSec(e.clientX));
+      if (dragMode === 'clip' && Math.abs(e.clientX - dragOriginX) < 3) setMainFrame(clientXToSec(e.clientX, dragWindow));
       dragMode = null;
+      dragWindow = null;
     });
 
     // Synced precision sliders
@@ -1976,6 +2165,13 @@
     dom.previewMediaWrap.classList.toggle('ipad-lockscreen-mode', isIpad);
     dom.previewMediaWrap.classList.toggle('foldable-lockscreen-mode', isFoldable);
     dom.lockscreenOverlay.hidden = isOrig;
+    if (dom.btnSafeArea) {
+      dom.btnSafeArea.hidden = isOrig;
+      dom.btnSafeArea.setAttribute('aria-pressed', String(state.safeAreaGuides));
+    }
+    if (dom.lockscreenSafeArea) {
+      dom.lockscreenSafeArea.hidden = isOrig || !state.safeAreaGuides;
+    }
     if (!isOrig) {
       updateLockScreenClock();
     }
@@ -2408,6 +2604,10 @@
     dom.rangeSettle.value = String(Math.round(settle * 100));
     dom.valSettle.textContent = settle ? `${Math.round(settle * 100)}%` : t('adjust.settleOff');
     dom.btnAdjustReset.hidden = !edited;
+    if (dom.btnCompareOriginal) {
+      dom.btnCompareOriginal.hidden = !(isTurned() || isFramed());
+      dom.btnCompareOriginal.classList.toggle('comparing', state.comparingOriginal);
+    }
     renderOutputNote();
 
     // Changing the picture rules out copying the original stream.
@@ -3164,6 +3364,7 @@
     renderAuditTools();
     dom.auditFileName.textContent = (rep.mov_path || '').split(/[\\/]/).pop() || 'LivePhoto.mov';
     dom.auditScore.textContent = t('inspector.score', { score: rep.score });
+    renderAuditPairCards(rep);
 
     const metrics = [
       { label: t('audit.metricVerdict'), value: `canEnableSettlingEffect: ${pass ? 'YES' : 'NO'}` },
@@ -3211,6 +3412,61 @@
     dom.auditPassedList.innerHTML = passed.map(flagHtml).join('');
 
     dom.auditDumpPre.textContent = rep.apple_status_dump || '';
+  }
+
+  function renderAuditPairCards(rep) {
+    if (!dom.auditPairCards) return;
+    const stillName = rep.still_path ? rep.still_path.split(/[\\/]/).pop() : t('audit.unpaired');
+    const movName = (rep.mov_path || '').split(/[\\/]/).pop() || 'LivePhoto.mov';
+    const uuidMatched = Boolean(rep.mov_asset_id && rep.still_asset_id && rep.mov_asset_id === rep.still_asset_id);
+    const stillMeta = rep.still_asset_id
+      ? `${rep.still_asset_id.slice(0, 8)}…${uuidMatched ? ' · UUID ✓' : ''}`
+      : t('audit.unpaired');
+    const movMeta = `${rep.width}×${rep.height} · ${Number(rep.fps).toFixed(1)} fps · ${Number(rep.duration_sec).toFixed(2)}s`;
+
+    dom.auditPairCards.hidden = false;
+    dom.auditPairCards.innerHTML = `
+      <div class="audit-pair-card">
+        <div class="audit-pair-thumb" id="audit-still-thumb"></div>
+        <div class="audit-pair-body">
+          <span class="audit-pair-kind">${escapeHtml(t('audit.stillCard'))}</span>
+          <span class="audit-pair-name" title="${escapeHtml(rep.still_path || '')}">${escapeHtml(stillName)}</span>
+          <span class="audit-pair-meta mono">${escapeHtml(stillMeta)}</span>
+        </div>
+      </div>
+      <div class="audit-pair-card">
+        <div class="audit-pair-thumb" id="audit-mov-thumb"></div>
+        <div class="audit-pair-body">
+          <span class="audit-pair-kind">${escapeHtml(t('audit.videoCard'))}</span>
+          <span class="audit-pair-name" title="${escapeHtml(rep.mov_path || '')}">${escapeHtml(movName)}</span>
+          <span class="audit-pair-meta mono">${escapeHtml(movMeta)}</span>
+        </div>
+      </div>
+    `;
+
+    const reqId = ++state.auditThumbReqId;
+    if (rep.still_path) {
+      invokeCommand('get_history_thumbnail', { imagePath: rep.still_path })
+        .then((url) => {
+          if (reqId !== state.auditThumbReqId || !url) return;
+          const el = $('audit-still-thumb');
+          if (el) el.style.backgroundImage = `url('${url}')`;
+        })
+        .catch(() => {});
+    }
+    if (rep.mov_path) {
+      invokeCommand('extract_frame_preview', {
+        path: rep.mov_path,
+        timeSec: Number(rep.still_time_sec) || 0.2,
+        maxWidth: 160,
+      })
+        .then((res) => {
+          if (reqId !== state.auditThumbReqId || !res?.data_url) return;
+          const el = $('audit-mov-thumb');
+          if (el) el.style.backgroundImage = `url('${res.data_url}')`;
+        })
+        .catch(() => {});
+    }
   }
 
   async function convertIosLivePhotoToAndroidDialog() {
@@ -3623,6 +3879,7 @@
     dom.navBatchCount.textContent = String(items.length);
     dom.batchList.innerHTML = items.map((item) => {
       const warn = item.state === 'done' && !item.record.wallpaper_ready;
+      const dotClass = warn ? 'warn' : item.state;
       const button = (action, label) =>
         `<button class="btn-ghost btn-sm" type="button" data-batch="${action}" data-id="${item.id}">${escapeHtml(t(label))}</button>`;
       return `
@@ -3630,7 +3887,7 @@
           <div class="batch-thumb" ${item.thumbUrl ? `style="background-image:url('${escapeHtml(item.thumbUrl)}')"` : ''}></div>
           <div class="batch-copy">
             <div class="batch-name" title="${escapeHtml(item.path)}">${escapeHtml(item.name)}</div>
-            <div class="batch-state">${escapeHtml(batchItemText(item))}</div>
+            <div class="batch-state"><span class="batch-dot ${dotClass}" aria-hidden="true"></span><span>${escapeHtml(batchItemText(item))}</span></div>
           </div>
           ${item.state === 'failed' ? button('retry', 'batch.retry') : ''}
           ${item.state === 'working' ? '' : button('edit', 'library.openInStudio') + button('remove', 'batch.remove')}
@@ -3638,8 +3895,19 @@
     }).join('');
 
     const waiting = batch.count('waiting');
+    const doneCount = batch.count('done');
+    const failedCount = batch.count('failed');
     const unsaved = items.filter((item) => item.state === 'done' && !item.imported).length;
-    dom.batchSummary.textContent = t('batch.summary', { done: batch.count('done'), total: items.length });
+    dom.batchSummary.textContent = t('batch.summary', { done: doneCount, total: items.length });
+    if (dom.batchProgress && dom.batchProgressFill) {
+      const finished = doneCount + failedCount;
+      const showBar = items.length > 0 && (batch.running || finished > 0);
+      dom.batchProgress.hidden = !showBar;
+      if (showBar) {
+        const pct = Math.round((finished / Math.max(1, items.length)) * 100);
+        dom.batchProgressFill.style.width = `${pct}%`;
+      }
+    }
     dom.batchOptions.classList.toggle('is-disabled', batch.running);
     dom.batchMute.disabled = batch.running;
     dom.batchKeepInfo.disabled = batch.running;
@@ -4108,7 +4376,46 @@
     dom.toggleMute.addEventListener('change', () => {
       state.mute = dom.toggleMute.checked;
       discardLastResult();
+      renderWaveform();
     });
+
+    dom.btnSafeArea?.addEventListener('click', () => {
+      state.safeAreaGuides = !state.safeAreaGuides;
+      dom.btnSafeArea.setAttribute('aria-pressed', String(state.safeAreaGuides));
+      if (dom.lockscreenSafeArea) {
+        dom.lockscreenSafeArea.hidden = state.previewMode === 'original' || !state.safeAreaGuides;
+      }
+    });
+
+    const setCompareOriginal = (active) => {
+      if (state.comparingOriginal === active || !state.metadata) return;
+      state.comparingOriginal = active;
+      dom.btnCompareOriginal?.classList.toggle('comparing', active);
+      if (active) {
+        stopPreviewPlayback();
+        if (state.rawPreviewUrl) dom.previewImage.src = state.rawPreviewUrl;
+        dom.previewImage.style.cssText = '';
+        dom.previewImage.hidden = false;
+        dom.previewBackdrop.hidden = true;
+        dom.collageStage.hidden = true;
+      } else {
+        if (state.turnedPreviewUrl) {
+          dom.previewImage.src = state.turnedPreviewUrl;
+          dom.previewBackdrop.src = state.turnedPreviewUrl;
+        }
+        renderAdjust();
+        renderCollageUI();
+      }
+    };
+    dom.btnCompareOriginal?.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      dom.btnCompareOriginal.setPointerCapture?.(e.pointerId);
+      setCompareOriginal(true);
+    });
+    for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+      dom.btnCompareOriginal?.addEventListener(ev, () => setCompareOriginal(false));
+    }
+    window.addEventListener('resize', () => renderWaveform());
     dom.toggleKeepInfo.addEventListener('change', () => {
       state.keepInfo = dom.toggleKeepInfo.checked;
       discardLastResult();

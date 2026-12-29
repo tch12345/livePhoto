@@ -31,10 +31,16 @@
 .filmstrip {
   position: absolute;
   inset: 0;
-  display: flex;
   overflow: hidden;
   border-radius: inherit;
   pointer-events: none;
+}
+
+.filmstrip-inner {
+  display: flex;
+  height: 100%;
+  width: 100%;
+  transform-origin: left center;
 }
 
 .filmstrip img {
@@ -42,6 +48,37 @@
   min-width: 0;
   height: 100%;
   object-fit: cover;
+}
+
+.timeline-waveform {
+  display: block;
+  width: 100%;
+  height: 20px;
+  margin-top: 3px;
+  border-radius: 4px;
+  background: var(--surface-active);
+  pointer-events: none;
+}
+
+.timeline-waveform[hidden] {
+  display: none;
+}
+
+.timeline-ruler-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.timeline-zoom-btn {
+  padding: 1px 6px;
+  min-height: 20px;
+  font-size: 11px;
+}
+
+.timeline-zoom-btn.active {
+  color: var(--accent);
+  background: var(--accent-soft);
 }
 
 .filmstrip:not(:empty)::after {

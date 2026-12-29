@@ -601,3 +601,138 @@
 .curve-dot[hidden] {
   display: none;
 }
+
+/* Safe area guides button + overlay */
+#btn-safe-area[aria-pressed="true"] {
+  color: var(--accent);
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+}
+
+.lockscreen-safe-area {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 16px 14px 18px;
+}
+
+.lockscreen-safe-area[hidden] {
+  display: none;
+}
+
+.ls-safe-clock {
+  margin: 16px auto 0;
+  width: 78%;
+  height: 24%;
+  border-radius: 14px;
+  border: 1px dashed rgba(255, 214, 10, 0.72);
+  background: rgba(255, 214, 10, 0.08);
+}
+
+.ls-safe-widgets {
+  margin: 8px auto auto;
+  width: 82%;
+  height: 11%;
+  border-radius: 10px;
+  border: 1px dashed rgba(255, 255, 255, 0.55);
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.ls-safe-bottom {
+  width: 100%;
+  display: flex;
+  justify-content: space-between;
+  padding: 0 6px 6px;
+}
+
+.ls-safe-corner {
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  border: 1px dashed rgba(255, 255, 255, 0.65);
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.ipad-lockscreen-mode .ls-safe-bottom,
+.foldable-lockscreen-mode .ls-safe-bottom {
+  display: none;
+}
+
+/* Floating Hold-to-Compare Original Capsule */
+.stage-compare-pill {
+  position: absolute;
+  left: 12px;
+  bottom: 12px;
+  z-index: 6;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 11px;
+  border-radius: 999px;
+  border: 0.5px solid var(--border-strong);
+  background: var(--bg-elevated);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  color: var(--text-primary);
+  font-size: 11.5px;
+  font-weight: 500;
+  user-select: none;
+  -webkit-user-select: none;
+  box-shadow: var(--shadow-floating);
+  transition: background var(--duration-fast) var(--ease-out), border-color var(--duration-fast) var(--ease-out), color var(--duration-fast) var(--ease-out);
+}
+
+.stage-compare-pill[hidden] {
+  display: none;
+}
+
+.stage-compare-pill.comparing {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #FFFFFF;
+}
+
+/* Floating Hover-Frame PiP Preview */
+.timeline-hover-pip {
+  position: absolute;
+  right: 12px;
+  bottom: 12px;
+  z-index: 6;
+  width: 116px;
+  padding: 4px;
+  border-radius: 9px;
+  border: 0.5px solid var(--border-strong);
+  background: var(--bg-elevated);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  box-shadow: var(--shadow-floating);
+  pointer-events: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+}
+
+.timeline-hover-pip[hidden] {
+  display: none;
+}
+
+.timeline-hover-pip img {
+  width: 100%;
+  max-height: 110px;
+  border-radius: 5px;
+  object-fit: cover;
+  background: #0D0D0F;
+  display: block;
+}
+
+.timeline-hover-pip .mono {
+  font-size: 10.5px;
+  color: var(--text-secondary);
+  line-height: 1.2;
+}

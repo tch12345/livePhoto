@@ -33,6 +33,9 @@ I18n.register('en', 'English', {
   'preview.play': 'Play the Live Photo (Space)',
   'preview.alt': 'Main frame preview',
   'preview.loading': 'Loading…',
+  'preview.compareOriginal': 'Hold to Compare',
+  'preview.compareOriginalHint': 'Hold to view the unedited original frame',
+  'preview.safeArea': 'Safe area guides',
 
   // Timeline
   'timeline.start': 'Start',
@@ -58,6 +61,7 @@ I18n.register('en', 'English', {
   'timeline.pickPlay': 'Play and choose',
   'timeline.frameNext': 'One frame forward (→)',
   'timeline.framePrev': 'One frame back (←)',
+  'timeline.zoom': 'Zoom timeline',
 
   // Inspector
   'inspector.label': 'Details and compatibility',
@@ -581,6 +585,9 @@ I18n.register('en', 'English', {
   'audit.metricCopy': 'Picture compared with the source',
   'audit.copySame': 'Identical, byte for byte',
   'audit.copyDiffers': 'Not identical',
+  'audit.stillCard': 'Still Cover',
+  'audit.videoCard': 'Motion Video',
+  'audit.unpaired': 'Unpaired',
   'view.batch': 'Batch',
   'empty.moreWays': 'More Ways',
   'batch.chooseVideos': 'Several videos…',

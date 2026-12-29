@@ -466,3 +466,16 @@ fn blackbox_playback_shows_the_frames_in_the_new_order() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn blackbox_audio_waveform_reads_normalized_peaks() {
+    let Ok(video) = std::env::var("LP_BLACKBOX_VIDEO") else {
+        eprintln!("Skipping blackbox_audio_waveform_reads_normalized_peaks (LP_BLACKBOX_VIDEO not set)");
+        return;
+    };
+    let peaks = macos_bridge::audio_waveform(&video, 80).expect("waveform from real clip");
+    assert_eq!(peaks.len(), 80);
+    assert!(peaks.iter().all(|&p| (0.0..=1.0).contains(&p)), "peaks out of range: {peaks:?}");
+    let max_peak = peaks.iter().copied().fold(0.0f32, f32::max);
+    assert!(max_peak > 0.5, "expected audible peaks from test clip, max={max_peak}");
+}

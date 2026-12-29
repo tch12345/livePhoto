@@ -32,6 +32,7 @@ pub fn run() {
             commands::evaluate_wallpaper,
             commands::analyze_clip_motion,
             commands::find_best_moment,
+            commands::get_audio_waveform,
             commands::take_opened_files,
             updates::check_for_update,
             updates::open_download_page,

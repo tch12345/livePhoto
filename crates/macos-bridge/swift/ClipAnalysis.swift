@@ -311,3 +311,66 @@ private func writeMP4(_ asset: AVURLAsset, to outputURL: URL) throws {
         throw writer.error ?? BridgeFailure(code: "write_failed", detail: "Could not finish the MP4")
     }
 }
+
+/// Mono peak amplitude envelope across the full video duration, normalized to 0..1.
+/// Returns an empty list when the source has no audio track.
+@_cdecl("lp_audio_waveform")
+public func lp_audio_waveform(_ pathPtr: UnsafePointer<CChar>?, _ buckets: Int32) -> UnsafeMutablePointer<CChar> {
+    guard let pathPtr else { return jsonError("internal", "Null argument") }
+    let bucketCount = max(16, min(Int(buckets), 360))
+    let asset = AVURLAsset(url: URL(fileURLWithPath: String(cString: pathPtr)))
+    do {
+        let loaded = try loadAssetMetadata(asset)
+        guard let audioTrack = loaded.audioTrack, loaded.durationSec > 0 else {
+            return jsonSuccess([Float]())
+        }
+        let sampleRate = 8_000.0
+        let reader = try AVAssetReader(asset: asset)
+        let output = AVAssetReaderTrackOutput(track: audioTrack, outputSettings: [
+            AVFormatIDKey: kAudioFormatLinearPCM,
+            AVLinearPCMBitDepthKey: 16,
+            AVLinearPCMIsFloatKey: false,
+            AVLinearPCMIsBigEndianKey: false,
+            AVLinearPCMIsNonInterleaved: false,
+            AVSampleRateKey: sampleRate,
+            AVNumberOfChannelsKey: 1,
+        ])
+        output.alwaysCopiesSampleData = false
+        guard reader.canAdd(output) else { return jsonSuccess([Float]()) }
+        reader.add(output)
+        guard reader.startReading() else { return jsonSuccess([Float]()) }
+        var peaks = [Float](repeating: 0, count: bucketCount)
+        let duration = max(loaded.durationSec, 0.001)
+        var fallbackSampleIndex: Int64 = 0
+        while let sample = output.copyNextSampleBuffer() {
+            autoreleasepool {
+                guard let block = CMSampleBufferGetDataBuffer(sample) else { return }
+                let byteLen = CMBlockBufferGetDataLength(block)
+                let sampleCount = byteLen / MemoryLayout<Int16>.size
+                guard sampleCount > 0 else { return }
+                let pts = CMSampleBufferGetPresentationTimeStamp(sample)
+                let baseSec = pts.isNumeric ? max(0, pts.seconds) : Double(fallbackSampleIndex) / sampleRate
+                fallbackSampleIndex += Int64(sampleCount)
+                var pcm = [Int16](repeating: 0, count: sampleCount)
+                let status = pcm.withUnsafeMutableBytes { buf in
+                    CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: sampleCount * MemoryLayout<Int16>.size, destination: buf.baseAddress!)
+                }
+                guard status == kCMBlockBufferNoErr else { return }
+                for (i, value) in pcm.enumerated() {
+                    let t = baseSec + Double(i) / sampleRate
+                    let idx = min(bucketCount - 1, max(0, Int((t / duration) * Double(bucketCount))))
+                    let mag = Float(abs(Int32(value))) / 32768.0
+                    if mag > peaks[idx] { peaks[idx] = mag }
+                }
+            }
+        }
+        let maxPeak = peaks.max() ?? 0
+        if maxPeak > 0.001 {
+            let scale = max(maxPeak, 0.05)
+            for i in peaks.indices { peaks[i] = min(1.0, peaks[i] / scale) }
+        }
+        return jsonSuccess(peaks)
+    } catch {
+        return jsonError(error, fallback: "read_failed")
+    }
+}

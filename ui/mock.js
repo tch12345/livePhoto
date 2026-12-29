@@ -447,6 +447,14 @@ window.createMockBackend = (state) => {
         };
       case 'send_via_bluetooth':
         return { success: true, channel: 'bluetooth_android' };
+      case 'get_audio_waveform': {
+        const count = Math.max(16, Math.min(360, Number(args.buckets) || 140));
+        return Array.from({ length: count }, (_, i) => {
+          const t = i / count;
+          const wave = 0.25 + 0.45 * Math.abs(Math.sin(t * Math.PI * 7.5)) + 0.25 * Math.abs(Math.cos(t * Math.PI * 19));
+          return Math.min(1, Number(wave.toFixed(3)));
+        });
+      }
       default:
         throw new Error(`Unknown command: ${cmd}`);
     }

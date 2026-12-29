@@ -173,3 +173,71 @@
   align-items: center;
   gap: 8px;
 }
+
+/* Paired Still + Motion thumbnail cards */
+.audit-pair-cards {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.audit-pair-cards[hidden] {
+  display: none;
+}
+
+@media (max-width: 639px) {
+  .audit-pair-cards {
+    grid-template-columns: 1fr;
+  }
+}
+
+.audit-pair-card {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 0.5px solid var(--border);
+  background: var(--bg-secondary);
+  min-width: 0;
+}
+
+.audit-pair-thumb {
+  width: 46px;
+  height: 58px;
+  border-radius: 6px;
+  flex-shrink: 0;
+  background: var(--bg-tertiary) center / cover no-repeat;
+  border: 0.5px solid var(--border);
+}
+
+.audit-pair-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.audit-pair-kind {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.audit-pair-name {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.audit-pair-meta {
+  font-size: 11px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

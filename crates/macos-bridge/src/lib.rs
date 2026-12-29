@@ -67,6 +67,7 @@ extern "C" {
         output: *const c_char,
     ) -> *mut c_char;
     fn lp_scan_frames(path: *const c_char, seconds: f64, fps: f64, width: isize, height: isize) -> *mut c_char;
+    fn lp_audio_waveform(path: *const c_char, buckets: i32) -> *mut c_char;
     fn lp_copied_exactly(
         source: *const c_char,
         output: *const c_char,
@@ -284,6 +285,14 @@ pub fn scan_frames(video_path: &str) -> Result<Vec<ScannedFrame>, BridgeError> {
     unsafe {
         consume_c_json(|| lp_scan_frames(c_path.as_ptr(), SCAN_SECONDS, SCAN_FPS, width as isize, height as isize))
     }
+}
+
+/// Mono peak amplitude envelope across the full video duration (0..1), or empty when the source has no audio.
+pub fn audio_waveform(video_path: &str, buckets: usize) -> Result<Vec<f32>, BridgeError> {
+    let c_path = CString::new(video_path).map_err(|_| BridgeError::InvalidString)?;
+    let count = buckets.clamp(16, 360) as i32;
+    // SAFETY: c_path is valid for the duration of the FFI call.
+    unsafe { consume_c_json(|| lp_audio_waveform(c_path.as_ptr(), count)) }
 }
 
 #[derive(serde::Deserialize)]
