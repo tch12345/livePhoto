@@ -154,7 +154,7 @@ data class BridgeUiState(
             val effectivePlan = if (activeEdit.wakeFit != com.livephotostudio.bridge.domain.WakeFit.OFF && (activeEdit.wakeFit == com.livephotostudio.bridge.domain.WakeFit.WAKE || activeEdit.timeScale(sourceDurSec) > 1.005)) {
                 val outDurMs = (activeEdit.outputDuration(sourceDurSec) * 1000.0).toLong()
                 val outCoverMs = (activeEdit.outputCover(sourceDurSec, plan.keyframeOffsetSec) * 1000.0).toLong()
-                plan.copy(endMs = plan.startMs + outDurMs, keyframeMs = plan.startMs + outCoverMs)
+                plan.copy(clipDurationMs = outDurMs, keyframeMs = plan.startMs + outCoverMs)
             } else {
                 plan
             }

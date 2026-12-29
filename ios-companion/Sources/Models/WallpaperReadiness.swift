@@ -145,9 +145,14 @@ struct WallpaperReadinessReport: Equatable, Sendable {
     func addingCondense(speed: Double) -> WallpaperReadinessReport {
         let status: WallpaperCheckStatus = speed > 8.0 ? .fail : (speed > 4.0 ? .warn : .pass)
         let penalty = status == .fail ? 40 : (status == .warn ? 15 : 0)
+        let detail: String
+        switch status {
+        case .pass: detail = L10n.tr("check.condense.pass.detail")
+        case .warn: detail = L10n.tr("check.condense.warn.detail")
+        case .fail: detail = L10n.tr("check.condense.fail.detail")
+        }
         let item = WallpaperCheckItem(
-            id: .condense, status: status, title: L10n.tr("check.condense.title"),
-            detail: L10n.tr("check.condense.\(status.rawValue).detail")
+            id: .condense, status: status, title: L10n.tr("check.condense.title"), detail: detail
         )
         let nextScore = max(0, score - penalty)
         return WallpaperReadinessReport(

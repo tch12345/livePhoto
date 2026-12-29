@@ -386,7 +386,7 @@ internal fun MotionTools(
             SliderRow(
                 label = stringResource(R.string.fit_wake_target),
                 value = ((edit.clampedWakeTarget - ClipEdit.WAKE_DURATION_SEC).toFloat() / targetRange).coerceIn(0f, 1f),
-                text = String.format(Locale.US, "%.1fs", edit.clampedWakeTarget),
+                valueText = String.format(java.util.Locale.US, "%.1fs", edit.clampedWakeTarget),
                 enabled = enabled,
                 onChange = {
                     val next = ((ClipEdit.WAKE_DURATION_SEC + it * targetRange) * 10).roundToInt() / 10.0
