@@ -44,6 +44,7 @@ private struct Repairs: Decodable {
     struct Received: Decodable { let total, cover, fps, start, length, used_cover: Double }
     struct Small: Decodable { let width, height: Int; let enlarged: [Int]? }
     let moved, copied: Change
+    let score_penalty: [String: Int]
     let motion: [Motion]
     let received: [Received]
     let small: [Small]
@@ -127,6 +128,7 @@ private enum WallpaperRulesCheck {
             let motion = FrameMotion(changes: changes, fps: item.fps)
             expect(motion.repeated, item.repeated, "motion, \(item.name)")
             expect(motion.status.rawValue, item.status, "motion status, \(item.name)")
+            expect(FrameMotion.penalty(motion.status), repairs.score_penalty[item.status]!, "motion score, \(item.name)")
             expect(motion.smoothed?.status.rawValue, item.smoothed?.status, "smoothed status, \(item.name)")
             expect(abs((motion.smoothed?.fps ?? 0) - (item.smoothed?.fps ?? 0)) < 0.05, true, "smoothed fps, \(item.name)")
         }

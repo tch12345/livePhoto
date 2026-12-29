@@ -270,20 +270,25 @@ object VideoMotionPhotoCreator {
 
         try {
             // Repeated frames make the motion stutter, so an encoded clip leaves them out. A clip that cannot be measured is
-            // converted as it is, and the videos of a collage share one set of frame times.
-            val repeated = if (keepOriginal || edit.isCollage) {
-                emptyList()
+            // converted as it is.
+            fun measured(video: Uri, startMs: Long, endMs: Long) = try {
+                MotionMeter.measure(context, video, startMs * 1000L, endMs * 1000L) { ensureActive() }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+            val reading = measured(uri, plan.startMs, plan.endMs)
+            // The other videos of a collage play from their beginning.
+            val repeats = if (keepOriginal) {
+                listOf(emptyList())
             } else {
-                try {
-                    MotionMeter.measure(context, uri, plan.startMs * 1000L, plan.endMs * 1000L) { ensureActive() }.repeatedTimes
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                    emptyList()
+                listOf(reading?.repeatedTimes.orEmpty()) + edit.collageVideos.map {
+                    measured(Uri.parse(it.uriString), 0L, minOf(plan.clipDurationMs, it.durationMs))?.repeatedTimes.orEmpty()
                 }
             }
             val written = writtenVideo(videoInfo, edit, keepOriginal)
-            val isEncoded = needsEncoding(videoInfo, edit, keepOriginal, repeated.isNotEmpty(), plan.startMs)
+            val isEncoded = needsEncoding(videoInfo, edit, keepOriginal, repeats.any { it.isNotEmpty() }, plan.startMs)
             onStart(isEncoded)
             val rendered = if (isEncoded) {
                 EditRenderer.render(
@@ -293,7 +298,7 @@ object VideoMotionPhotoCreator {
                     edit = edit,
                     // An encoder needs even sides.
                     size = PixelSize(written.displayWidth / 2 * 2, written.displayHeight / 2 * 2),
-                    repeated = repeated,
+                    repeats = repeats,
                     output = tempMp4,
                     checkpoint = { ensureActive() },
                     onProgress = { onStepProgress(0.05f + 0.55f * it) },
@@ -365,7 +370,9 @@ object VideoMotionPhotoCreator {
                 bytes = motionPhotoBytes,
             )
 
-            val readiness = evaluateStudioReadiness(written, plan)
+            val readiness = evaluateStudioReadiness(written, plan).let { report ->
+                reading?.let { report.adding(it.motion, repaired = !keepOriginal) } ?: report
+            }
             // A small picture only moves on the Lock Screen when the motion is smoothed.
             val verdict = if (!edit.changesSpeed && isSmallVideo(videoInfo, edit)) MotionPassVerdict.FAIL else readiness.verdict
             val historyItem = RecentHistoryItem(

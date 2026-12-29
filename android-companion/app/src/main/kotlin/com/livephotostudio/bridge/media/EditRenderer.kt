@@ -18,6 +18,7 @@ import com.livephotostudio.bridge.domain.ClipEdit
 import com.livephotostudio.bridge.domain.PixelSize
 import com.livephotostudio.bridge.domain.StudioTrimPlan
 import com.livephotostudio.bridge.domain.StudioVideoInfo
+import com.livephotostudio.bridge.domain.evenlySpaced
 import com.livephotostudio.bridge.domain.planOutputFrames
 import java.io.ByteArrayOutputStream
 import java.io.Closeable
@@ -44,8 +45,8 @@ internal object EditRenderer {
         plan: StudioTrimPlan,
         edit: ClipEdit,
         size: PixelSize,
-        /** Times of the frames to leave out, in seconds from the start of the clip. */
-        repeated: List<Double>,
+        /** Times of the frames to leave out, in seconds from the start: one list for each video, the main one first. */
+        repeats: List<List<Double>>,
         output: File,
         checkpoint: () -> Unit,
         onProgress: (Float) -> Unit,
@@ -53,10 +54,12 @@ internal object EditRenderer {
         val startUs = plan.startMs * 1000
         val lengthUs = plan.clipDurationMs * 1000
         val length = lengthUs / 1e6
+        val repeated = repeats.first()
+        val meets = edit.isCollage && repeats.any { it.isNotEmpty() }
         val stored = frameTimesUs(context, Uri.parse(video.uriString), startUs, startUs + lengthUs)
             .associateBy { max(0L, it - startUs) / 1e6 }
         val frames = planOutputFrames(
-            stored.keys.toList(), length, plan.keyframeOffsetSec, edit.changesSpeed, video.fps, repeated,
+            stored.keys.toList(), length, plan.keyframeOffsetSec, edit.changesSpeed, video.fps, repeated, meets,
         )
         val used = stored.filterKeys { time -> repeated.none { abs(it - time) < 0.001 } }.values.toList()
         var coverJpeg: ByteArray? = null
@@ -81,7 +84,7 @@ internal object EditRenderer {
                 Source(
                     openFrames(
                         context, one, divider, gl.hasMipmaps, Handler(callbacks.looper), startUs,
-                        lengthUs, main = if (index == 0) used to frames.sources else null,
+                        lengthUs, main = if (index == 0) used to frames.sources else null, repeats.getOrElse(index) { emptyList() },
                     ).kept(),
                     // The main video ends together with the clip.
                     if (index == 0) Double.POSITIVE_INFINITY else max(0.1, one.durationMs / 1000.0),
@@ -125,6 +128,7 @@ internal object EditRenderer {
         startUs: Long,
         lengthUs: Long,
         main: Pair<List<Long>, List<Double>>?,
+        repeated: List<Double>,
     ): VideoFrames {
         val uri = Uri.parse(video.uriString)
         val width = max(1, video.displayWidth / divider)
@@ -133,7 +137,12 @@ internal object EditRenderer {
         return if (main != null) {
             VideoFrames(context, uri, startUs, startUs + lengthUs, width, height, turned, mipmaps, callbacks, main.first, main.second)
         } else {
-            VideoFrames(context, uri, 0L, minOf(lengthUs, video.durationMs * 1000), width, height, turned, mipmaps, callbacks)
+            val endUs = minOf(lengthUs, video.durationMs * 1000)
+            val stored = frameTimesUs(context, uri, 0L, endUs)
+            val used = stored.filter { time -> repeated.none { abs(it - time / 1e6) < 0.001 } }.ifEmpty { stored }
+            val times = used.map { it / 1e6 }
+            val shown = if (used.size < stored.size) evenlySpaced(times, times.first(), endUs / 1e6) else times
+            VideoFrames(context, uri, 0L, endUs, width, height, turned, mipmaps, callbacks, used, shown)
         }
     }
 

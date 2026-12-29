@@ -850,6 +850,7 @@ mod tests {
                 frozen_frames: 0,
                 jump_spikes: 0,
                 smoothed: None,
+                penalty: 0,
             }),
         });
         assert!(report.can_enable_settling, "{}", report.apple_status_dump);

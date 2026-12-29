@@ -238,7 +238,7 @@ pub fn convert_video_to_live_photo(
 
 /// Renders the framing and settling choices into a movie of the given size at `output_path`.
 /// The clip in that movie starts at 0; convert it with passthrough so it is encoded only once.
-/// `repeated_frames` (from `find_repeated_frames`) are left out.
+/// `repeated_frames` (from `find_repeated_frames`, one list for each video, the main one first) are left out.
 #[allow(clippy::too_many_arguments)]
 pub fn render_wallpaper_edit(
     video_path: &str,
@@ -248,7 +248,7 @@ pub fn render_wallpaper_edit(
     keyframe_sec: f64,
     edit: &ClipEdit,
     (width, height): (u32, u32),
-    repeated_frames: &[f64],
+    repeated_frames: &[Vec<f64>],
 ) -> Result<EditedClip, BridgeError> {
     let c_video = CString::new(video_path).map_err(|_| BridgeError::InvalidString)?;
     let c_out = CString::new(output_path).map_err(|_| BridgeError::InvalidString)?;

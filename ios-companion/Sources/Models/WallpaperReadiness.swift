@@ -130,7 +130,7 @@ struct WallpaperReadinessReport: Equatable, Sendable {
         }
         let item = WallpaperCheckItem(id: .motion, status: status, title: L10n.tr("check.motion.title"), detail: detail)
         return WallpaperReadinessReport(
-            ready: ready && status != .fail, score: score,
+            ready: ready && status != .fail, score: max(0, score - FrameMotion.penalty(status)),
             recommendedStartSec: recommendedStartSec, recommendedDurationSec: recommendedDurationSec,
             recommendedKeyframeSec: recommendedKeyframeSec,
             outputWidth: outputWidth, outputHeight: outputHeight, outputFPS: outputFPS, checks: checks + [item]

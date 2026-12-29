@@ -194,7 +194,7 @@ window.createMockBackend = (state) => {
       case 'evaluate_wallpaper':
         return mockEvaluateWallpaper(args.metadata, args.startSec, args.durationSec, args.keyframeSec, args.edited, args.framed, args.keepOriginal);
       case 'analyze_clip_motion':
-        return { status: 'warn', total_frames: 150, frozen_frames: 19, jump_spikes: 0, smoothed: { status: 'pass', fps: 54.4 } };
+        return { status: 'warn', total_frames: 150, frozen_frames: 19, jump_spikes: 0, penalty: 15, smoothed: { status: 'pass', penalty: 0, fps: 54.4 } };
       case 'extract_frame_preview':
         return {
           data_url: renderMockFrameDataUrl(args.timeSec ?? 0),

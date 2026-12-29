@@ -41,12 +41,17 @@ pub struct MotionAnalysis {
     /// What it becomes when repeated frames are left out. `None` when there is nothing to leave out.
     #[serde(default)]
     pub smoothed: Option<SmoothedMotion>,
+    /// What uneven motion takes off the readiness score.
+    #[serde(default)]
+    pub penalty: u8,
 }
 
 /// The motion after repeated frames are removed and the real ones are spaced evenly.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SmoothedMotion {
     pub status: CheckStatus,
+    #[serde(default)]
+    pub penalty: u8,
     pub fps: f64,
 }
 

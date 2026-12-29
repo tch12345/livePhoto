@@ -58,6 +58,7 @@ data class StudioReadinessReport(
     fun adding(motion: FrameMotion, repaired: Boolean): StudioReadinessReport {
         val status = motion.smoothed?.status.takeIf { repaired } ?: motion.status
         return copy(
+            score = maxOf(0, score - FrameMotion.penalty(status)),
             verdict = when {
                 status == StudioCheckStatus.FAIL -> MotionPassVerdict.FAIL
                 status == StudioCheckStatus.WARN && verdict == MotionPassVerdict.PASS -> MotionPassVerdict.CAUTION

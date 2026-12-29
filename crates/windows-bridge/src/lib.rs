@@ -638,10 +638,12 @@ struct Repair {
 
 impl Repair {
     /// `None` when nothing is left out.
-    fn new(times: &[f64], repeated: &[f64], wanted_cover: f64, length: f64) -> Option<Self> {
+    /// `loops` is for a video that starts again: its frame numbers go on counting.
+    fn new(times: &[f64], repeated: &[f64], wanted_cover: f64, length: f64, loops: bool) -> Option<Self> {
+        let number = if loops { format!("mod(n,{})", times.len()) } else { "n".to_string() };
         let left_out = |time: &f64| repeated.iter().any(|repeat| (repeat - time).abs() < 0.001);
         let numbers: Vec<String> =
-            (0..times.len()).filter(|&frame| left_out(&times[frame])).map(|frame| format!("eq(n,{frame})")).collect();
+            (0..times.len()).filter(|&frame| left_out(&times[frame])).map(|frame| format!("eq({number},{frame})")).collect();
         let kept: Vec<f64> = times.iter().copied().filter(|time| !left_out(time)).collect();
         if numbers.is_empty() || kept.is_empty() {
             return None;
@@ -718,7 +720,10 @@ fn collage_filter(
     duration: f64,
     cover: f64,
     edit: &ClipEdit,
+    repairs: &[Option<Repair>],
 ) -> String {
+    // The videos have different frame times once repeats are left out, so they meet at 60 fps.
+    let meets = repairs.iter().any(Option::is_some);
     let n = panel_count.clamp(2, 3) as u32;
     let columns = edit.collage_layout == CollageLayout::Columns;
     // Even sizes everywhere, because YUV420p needs them.
@@ -739,13 +744,17 @@ fn collage_filter(
             (true, false) => format!(",pad={pw}:{}:0:0:black", ph + gap),
         };
         let framing = edit.collage_panels.get(i as usize).copied().unwrap_or_default();
-        parts.push(format!("[{i}:v]format=yuv420p,{},setsar=1{divider}[p{i}]", panel_filter((pw, ph), framing)));
+        let even = repairs.get(i as usize).and_then(Option::as_ref).map(|repair| format!("{},", repair.filter)).unwrap_or_default();
+        let even = if meets { format!("{even}{},", blended(60)) } else { even };
+        parts.push(format!("[{i}:v]{even}format=yuv420p,{},setsar=1{divider}[p{i}]", panel_filter((pw, ph), framing)));
         stack_inputs.push_str(&format!("[p{i}]"));
     }
     let stack = if columns { "hstack" } else { "vstack" };
 
     let timing = if edit.changes_speed() {
         format!(",{},{}", settle_filter(duration, cover, edit.settle, edit.motion_curve), blended(60))
+    } else if meets {
+        ",fps=60".to_string()
     } else if let Some(target_fps) = livephoto_core::lock_screen_fps(source_fps) {
         format!(",fps={}", target_fps.round() as u32)
     } else {
@@ -770,7 +779,7 @@ pub fn render_wallpaper_edit(
     keyframe_sec: f64,
     edit: &ClipEdit,
     (width, height): (u32, u32),
-    repeated_frames: &[f64],
+    repeated_frames: &[Vec<f64>],
 ) -> Result<EditedClip, BridgeError> {
     let source = probe_video(video_path)?;
     let start = start_sec.max(0.0);
@@ -779,10 +788,9 @@ pub fn render_wallpaper_edit(
     let dur_str = format!("{length:.3}");
     let sanitized = edit.sanitized();
     let wanted_cover = (keyframe_sec - start).clamp(0.0, length);
-    let repair = if repeated_frames.is_empty() || !sanitized.collage_videos.is_empty() {
-        None
-    } else {
-        Repair::new(&clip_times(video_path, start, length)?, repeated_frames, wanted_cover, length)
+    let repair = match repeated_frames.first() {
+        Some(own) if !own.is_empty() => Repair::new(&clip_times(video_path, start, length)?, own, wanted_cover, length, false),
+        _ => None,
     };
     let source_fps = repair.as_ref().map_or(source.fps, |repair| repair.fps);
     // Slow down into a real frame, not a moment between two.
@@ -798,7 +806,17 @@ pub fn render_wallpaper_edit(
             }
         }
         let panel_count = 1 + sanitized.collage_videos.len();
-        let filter = collage_filter((width, height), panel_count, source.fps, length, cover, &sanitized);
+        let mut repairs = vec![repair];
+        for (index, extra) in sanitized.collage_videos.iter().enumerate() {
+            repairs.push(match repeated_frames.get(index + 1) {
+                Some(own) if !own.is_empty() => {
+                    let used = probe_video(extra)?.duration_sec.min(length);
+                    Repair::new(&clip_times(extra, 0.0, used)?, own, 0.0, used, true)
+                }
+                _ => None,
+            });
+        }
+        let filter = collage_filter((width, height), panel_count, source.fps, length, cover, &sanitized, &repairs);
         let mut args: Vec<String> = vec![
             "-y".into(),
             "-v".into(),
@@ -1266,12 +1284,12 @@ mod tests {
 
     #[test]
     fn collage_filter_builds_exact_even_triptych_panels() {
-        let f3 = collage_filter(ClipEdit::CANVAS, 3, 30.0, 2.4, 1.8, &ClipEdit::UNCHANGED);
+        let f3 = collage_filter(ClipEdit::CANVAS, 3, 30.0, 2.4, 1.8, &ClipEdit::UNCHANGED, &[]);
         assert!(f3.contains("scale=884:632:force_original_aspect_ratio=increase,crop=884:632"), "{f3}");
         assert!(f3.contains("pad=884:644:0:0:black"), "{f3}");
         assert!(f3.contains("[p0][p1][p2]vstack=inputs=3:shortest=1,scale=884:1920"), "{f3}");
 
-        let f2 = collage_filter(ClipEdit::CANVAS, 2, 30.0, 2.4, 1.8, &edit(1.0, true, 0.35));
+        let f2 = collage_filter(ClipEdit::CANVAS, 2, 30.0, 2.4, 1.8, &edit(1.0, true, 0.35), &[]);
         assert!(f2.contains("scale=884:954:force_original_aspect_ratio=increase,crop=884:954"), "{f2}");
         assert!(f2.contains("[p0][p1]vstack=inputs=2:shortest=1,scale=884:1920"), "{f2}");
         assert!(f2.contains("setpts=") && f2.contains("fps=60"), "{f2}");
@@ -1351,14 +1369,24 @@ mod tests {
     #[test]
     fn collage_columns_have_even_widths_and_a_divider() {
         let columns = ClipEdit { collage_layout: CollageLayout::Columns, ..ClipEdit::UNCHANGED };
-        let f3 = collage_filter(ClipEdit::CANVAS, 3, 30.0, 2.4, 1.8, &columns);
+        let f3 = collage_filter(ClipEdit::CANVAS, 3, 30.0, 2.4, 1.8, &columns, &[]);
         assert!(f3.contains("[1:v]format=yuv420p,scale=290:1920:force_original_aspect_ratio=increase,crop=290:1920:"), "{f3}");
         assert!(f3.contains("pad=296:1920:0:0:black"), "{f3}");
         assert!(f3.contains("crop=292:1920:"), "the last column takes the rest: {f3}");
         assert!(f3.contains("[p0][p1][p2]hstack=inputs=3:shortest=1,scale=884:1920"), "{f3}");
         assert!(!f3.contains("vstack"), "{f3}");
-        let f2 = collage_filter(ClipEdit::CANVAS, 2, 30.0, 2.4, 1.8, &columns);
+        let f2 = collage_filter(ClipEdit::CANVAS, 2, 30.0, 2.4, 1.8, &columns, &[]);
         assert!(f2.contains("crop=438:1920:") && f2.contains("pad=444:1920:") && f2.contains("crop=440:1920:"), "{f2}");
+    }
+
+    #[test]
+    fn repeats_are_left_out_of_each_video_of_a_collage() {
+        let times: Vec<f64> = (0..45).map(|frame| f64::from(frame) / 30.0).collect();
+        let repair = Repair::new(&times, &[times[5], times[10], times[15]], 0.0, 1.5, true);
+        let filter = collage_filter(ClipEdit::CANVAS, 2, 30.0, 2.4, 1.8, &ClipEdit::UNCHANGED, &[None, repair]);
+        assert!(filter.contains("[0:v]framerate=fps=60"), "{filter}");
+        assert!(filter.contains("[1:v]select='not(eq(mod(n,45),5)+eq(mod(n,45),10)+"), "{filter}");
+        assert!(filter.ends_with(",fps=60[out]"), "{filter}");
     }
 
     #[test]
@@ -1370,7 +1398,7 @@ mod tests {
                 ..ClipEdit::UNCHANGED
             };
             let panels: Vec<[u32; 4]> = serde_json::from_value(case["panels"].clone()).unwrap();
-            let filter = collage_filter(ClipEdit::CANVAS, panels.len(), 30.0, 2.4, 1.8, &edit);
+            let filter = collage_filter(ClipEdit::CANVAS, panels.len(), 30.0, 2.4, 1.8, &edit, &[]);
             for (part, [_, _, width, height]) in filter.split(';').zip(panels) {
                 assert!(part.contains(&format!(",crop={width}:{height}:")), "{case}: {part}");
             }
@@ -1387,7 +1415,7 @@ mod tests {
             ],
             ..ClipEdit::UNCHANGED
         };
-        let filter = collage_filter(ClipEdit::CANVAS, 3, 30.0, 2.4, 1.8, &framed);
+        let filter = collage_filter(ClipEdit::CANVAS, 3, 30.0, 2.4, 1.8, &framed, &[]);
         let panels: Vec<&str> = filter.split(';').collect();
         // Moving the picture right (+) moves the crop left (-), always inside the picture.
         assert!(panels[0].contains("scale=580:3840:force_original_aspect_ratio=increase,crop=290:1920:"), "{filter}");
@@ -1426,7 +1454,7 @@ mod tests {
         // 30 fps in which every fifth frame is a copy: 24 real pictures a second.
         let times: Vec<f64> = (0..75).map(|frame| f64::from(frame) / 30.0).collect();
         let repeated: Vec<f64> = times.iter().copied().skip(5).step_by(5).collect();
-        let repair = Repair::new(&times, &repeated, 1.9, 2.5).unwrap();
+        let repair = Repair::new(&times, &repeated, 1.9, 2.5, false).unwrap();
         assert!((repair.fps - 24.4).abs() < 1e-9, "{}", repair.fps);
         assert!((repair.cover - 1.9).abs() < 0.05, "{}", repair.cover);
         assert!(repair.filter.starts_with("select='not(eq(n,5)+eq(n,10)+"), "{}", repair.filter);
@@ -1435,7 +1463,7 @@ mod tests {
         // 15 pictures a second are too few and are filled up to 30 by mixing.
         let filter = edit_filter((1080, 1920), (1080, 1920), 15.2, 2.5, 1.8, &ClipEdit::UNCHANGED, Some(&repair));
         assert!(filter.contains("framerate=fps=30"), "{filter}");
-        assert!(Repair::new(&times, &[], 1.9, 2.5).is_none());
+        assert!(Repair::new(&times, &[], 1.9, 2.5, false).is_none());
     }
 
     #[test]
@@ -1544,7 +1572,7 @@ mod tests {
             let repeated = find_repeated_frames(&source, 0.5, 2.5).unwrap();
             let movie = dir.join("repaired.mov").to_string_lossy().into_owned();
             let change = ClipEdit { settle, ..ClipEdit::UNCHANGED };
-            let clip = render_wallpaper_edit(&source, &movie, 0.5, 2.5, 2.4, &change, (720, 1280), &repeated).unwrap();
+            let clip = render_wallpaper_edit(&source, &movie, 0.5, 2.5, 2.4, &change, (720, 1280), &[repeated]).unwrap();
             let made = probe_video(&movie).unwrap();
             assert!((made.fps - wanted).abs() < 1.0, "{name}: {} fps", made.fps);
             assert!((clip.duration_sec - 2.5).abs() < 0.06, "{name}: {} s", clip.duration_sec);
@@ -1553,6 +1581,15 @@ mod tests {
             let after = analyze_clip_motion(&movie, 0.0, 2.5).unwrap();
             assert!(after.frozen_frames <= 2, "{name}: {after:?}");
         }
+        // Inside a collage, for the main video and for one that is added.
+        let source = dir.join("24-30-0.mp4").to_string_lossy().into_owned();
+        let movie = dir.join("collage.mov").to_string_lossy().into_owned();
+        let collage = ClipEdit { collage_videos: vec![source.clone()], ..ClipEdit::UNCHANGED };
+        let repeats = [find_repeated_frames(&source, 0.0, 2.5).unwrap(), find_repeated_frames(&source, 0.0, 2.5).unwrap()];
+        let clip = render_wallpaper_edit(&source, &movie, 0.0, 2.5, 1.9, &collage, ClipEdit::CANVAS, &repeats).unwrap();
+        assert!((clip.duration_sec - 2.5).abs() < 0.06, "collage: {} s", clip.duration_sec);
+        let after = analyze_clip_motion(&movie, 0.0, 2.5).unwrap();
+        assert!(after.frozen_frames <= 2, "collage: {after:?}");
         let _ = fs::remove_dir_all(&dir);
     }
 

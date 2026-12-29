@@ -198,6 +198,7 @@ class OutputFrames(val times: List<Double>, val coverIndex: Int, val blended: Bo
  * @param frames times of the source frames, from 0, in order
  * @param wantedCover the chosen moment; the frame on screen at that moment becomes the cover
  * @param knownFps the frame rate of the video, 0 when it is not known
+ * @param meets the videos of a collage have different frame times once repeats are left out, so they meet at 60 fps
  * @param repeated times of the frames that only repeat the one before. They are left out, and the others are spaced evenly
  */
 fun planOutputFrames(
@@ -207,6 +208,7 @@ fun planOutputFrames(
     changesSpeed: Boolean,
     knownFps: Double = 0.0,
     repeated: List<Double> = emptyList(),
+    meets: Boolean = false,
 ): OutputFrames {
     val kept = frames.filter { frame -> repeated.none { abs(it - frame) < 0.001 } }
     val cover = kept.lastOrNull { it <= wantedCover + 0.001 } ?: kept.first()
@@ -214,7 +216,7 @@ fun planOutputFrames(
     val shown = if (isRepaired) evenlySpaced(kept, cover, duration) else frames
     val sourceFps = kept.size / duration
     val rate = when {
-        changesSpeed -> LockScreen.MAX_FPS
+        changesSpeed || meets -> LockScreen.MAX_FPS
         // A counted rate is not exact, so it gets some room.
         isRepaired || knownFps <= 0.0 -> when {
             sourceFps < LockScreen.MIN_FPS - 0.5 -> LockScreen.TARGET_FPS
@@ -229,7 +231,7 @@ fun planOutputFrames(
     val times = (0 until before).map { cover * it / before } +
         (0 until after).map { cover + (duration - cover) * it / after }
     // Filling up a slow video by repeating frames would stutter, so frames in between are mixed.
-    return OutputFrames(times, before, blended = changesSpeed || rate > sourceFps + 0.5, sources = shown)
+    return OutputFrames(times, before, blended = changesSpeed || meets || rate > sourceFps + 0.5, sources = shown)
 }
 
 /**

@@ -91,9 +91,16 @@ class FrameMotion(changes: List<FrameChange>, fps: Double) {
         }
     }
 
-    private companion object {
+    companion object {
+        /** What uneven motion takes off the readiness score, so that a warning never stands beside 100 points. */
+        fun penalty(status: StudioCheckStatus): Int = when (status) {
+            StudioCheckStatus.PASS -> 0
+            StudioCheckStatus.WARN -> 15
+            StudioCheckStatus.FAIL -> 40
+        }
+
         /** Long freezes and hard cuts are what Lock Screen motion handles badly. */
-        fun classify(changes: List<FrameChange>): Verdict {
+        private fun classify(changes: List<FrameChange>): Verdict {
             if (changes.isEmpty()) return Verdict(StudioCheckStatus.FAIL, 0, 0)
             var frozen = 0
             var run = 0
@@ -115,15 +122,15 @@ class FrameMotion(changes: List<FrameChange>, fps: Double) {
             return Verdict(status, frozen, jumps)
         }
 
-        const val NEIGHBOURS = 8
-        const val LONGEST_RUN = 5
-        const val FEWEST = 3
+        private const val NEIGHBOURS = 8
+        private const val LONGEST_RUN = 5
+        private const val FEWEST = 3
 
         /**
          * Frames that only repeat the one before, as when 24 or 54 pictures a second are stored as 60. Each is far more
          * alike than its neighbours are. A longer still moment belongs to the video and is kept.
          */
-        fun repeatedFrames(changes: List<FrameChange>): List<Int> {
+        private fun repeatedFrames(changes: List<FrameChange>): List<Int> {
             fun usual(values: List<Double>) = values.sorted()[values.size * 85 / 100]
             val window = 2 * NEIGHBOURS + 1
             val alike = changes.mapIndexed { index, change ->

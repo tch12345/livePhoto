@@ -46,6 +46,15 @@ struct FrameMotion: Equatable, Sendable {
         )
     }
 
+    /// What uneven motion takes off the readiness score, so that a warning never stands beside 100 points.
+    static func penalty(_ status: WallpaperCheckStatus) -> Int {
+        switch status {
+        case .pass: 0
+        case .warn: 15
+        case .fail: 40
+        }
+    }
+
     /// Long freezes and hard cuts are what Lock Screen motion handles badly.
     private static func classify(_ changes: [FrameChange]) -> (status: WallpaperCheckStatus, frozen: Int, jumps: Int) {
         guard !changes.isEmpty else { return (.fail, 0, 0) }

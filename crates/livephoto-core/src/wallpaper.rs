@@ -35,7 +35,7 @@ fn classify_motion(changes: &[FrameChange]) -> MotionAnalysis {
     const FROZEN: f64 = 0.15;
     if changes.is_empty() {
         return MotionAnalysis {
-            status: CheckStatus::Fail, total_frames: 1, frozen_frames: 0, jump_spikes: 0, smoothed: None,
+            status: CheckStatus::Fail, total_frames: 1, frozen_frames: 0, jump_spikes: 0, smoothed: None, penalty: 0,
         };
     }
     let (mut frozen, mut run, mut longest_run) = (0u32, 0u32, 0u32);
@@ -62,6 +62,7 @@ fn classify_motion(changes: &[FrameChange]) -> MotionAnalysis {
         frozen_frames: frozen,
         jump_spikes: jumps,
         smoothed: None,
+        penalty: 0,
     }
 }
 
@@ -129,12 +130,24 @@ pub fn analyze_motion(changes: &[FrameChange], fps: f64) -> (MotionAnalysis, Vec
             .map(|(_, change)| *change)
             .collect();
         let rate = fps * (real.len() + 1) as f64 / (changes.len() + 1) as f64;
+        let status = classify_motion(&real).status;
         analysis.smoothed = Some(SmoothedMotion {
-            status: classify_motion(&real).status,
+            status,
+            penalty: motion_penalty(status),
             fps: if rate < LOCK_SCREEN_MIN_FPS - FPS_MARGIN { LOCK_SCREEN_TARGET_FPS } else { rate.min(LOCK_SCREEN_MAX_FPS) },
         });
     }
+    analysis.penalty = motion_penalty(analysis.status);
     (analysis, repeated)
+}
+
+/// What uneven motion takes off the readiness score, so that a warning never stands beside 100 points.
+fn motion_penalty(status: CheckStatus) -> u8 {
+    match status {
+        CheckStatus::Pass => 0,
+        CheckStatus::Warn => 15,
+        CheckStatus::Fail => 40,
+    }
 }
 
 /// How a finished movie's average frame rate is judged. An iPhone's own Live Photos average below 24 fps
@@ -791,6 +804,7 @@ mod tests {
             let (motion, repeated) = analyze_motion(&changes, number(&case["fps"]));
             assert_eq!(serde_json::json!(repeated), case["repeated"], "{}", case["name"]);
             assert_eq!(serde_json::json!(motion.status), case["status"], "{}", case["name"]);
+            assert_eq!(serde_json::json!(motion.penalty), spec["score_penalty"][case["status"].as_str().unwrap()], "{}", case["name"]);
             assert_eq!(motion.smoothed.is_some(), !case["smoothed"].is_null(), "{}", case["name"]);
             if let Some(smoothed) = motion.smoothed {
                 assert_eq!(serde_json::json!(smoothed.status), case["smoothed"]["status"], "{}", case["name"]);

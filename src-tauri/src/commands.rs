@@ -7,7 +7,7 @@ use livephoto_core::{
     inspect_still_asset_id, lock_screen_fps, lock_screen_size, motion_size, received_clip, AppPaths, AppSettings,
     CacheSummary, ConnectedDevice, ClipEdit, ConversionRequest, ConversionResult, DeviceVideoItem,
     HistoryRecord, ImportOutcome, LiveAuditInput, LivePhotoAuditReport, MotionAnalysis,
-    PermissionStatus, PulledVideo, VideoMetadata, WallpaperReadiness, SMOOTH_STRENGTH,
+    CheckStatus, PermissionStatus, PulledVideo, VideoMetadata, WallpaperReadiness, SMOOTH_STRENGTH,
 };
 use serde::Serialize;
 use tauri::{AppHandle, Manager, State};
@@ -253,7 +253,7 @@ pub async fn send_via_bluetooth(
 }
 
 /// The change to make, the size of the finished picture, and repeated frames to leave out.
-type Render = (ClipEdit, (u32, u32), Vec<f64>);
+type Render = (ClipEdit, (u32, u32), Vec<Vec<f64>>);
 
 /// What must be rendered before the conversion, and at which size: the user's framing and settling,
 /// a smaller picture, a Lock-Screen-safe frame rate, or smoother motion. `None` leaves the video as it is.
@@ -262,9 +262,10 @@ fn needed_render(request: &ConversionRequest) -> Result<Option<Render>, CommandE
     let repeated = || {
         platform::find_repeated_frames(&request.video_path, request.start_sec, request.duration_sec).unwrap_or_default()
     };
+    // The other videos of a collage play from their beginning.
+    let repeated_in = |video: &String| platform::find_repeated_frames(video, 0.0, request.duration_sec).unwrap_or_default();
     if let Some(edit) = request.edit.as_ref().filter(|edit| edit.is_edited()) {
-        // The videos in a collage share one set of frame times.
-        let left_out = if edit.collage_videos.is_empty() { repeated() } else { Vec::new() };
+        let left_out = std::iter::once(repeated()).chain(edit.collage_videos.iter().map(repeated_in)).collect();
         let size = if edit.is_framed() {
             ClipEdit::CANVAS
         } else {
@@ -281,9 +282,21 @@ fn needed_render(request: &ConversionRequest) -> Result<Option<Render>, CommandE
     let left_out = repeated();
     if resized.is_some() || lock_screen_fps(source.fps).is_some() || !left_out.is_empty() {
         let size = resized.unwrap_or((source.width, source.height));
-        return Ok(Some((ClipEdit::UNCHANGED, size, left_out)));
+        return Ok(Some((ClipEdit::UNCHANGED, size, vec![left_out])));
     }
     Ok(None)
+}
+
+/// Whether the clip moves evenly enough, and what uneven motion takes off its score, as the page showed it.
+/// A clip that cannot be measured is not blamed for it.
+fn judge_motion(request: &ConversionRequest, mode: &str) -> (bool, u8) {
+    let Ok(motion) = platform::analyze_clip_motion(&request.video_path, request.start_sec, request.duration_sec) else {
+        return (true, 0);
+    };
+    match motion.smoothed.filter(|_| mode != "passthrough") {
+        Some(repaired) => (repaired.status != CheckStatus::Fail, repaired.penalty),
+        None => (motion.status != CheckStatus::Fail, motion.penalty),
+    }
 }
 
 /// Runs the Live Photo conversion, first rendering a changed or smaller movie if one is needed.
@@ -488,8 +501,9 @@ pub async fn convert_video(
         let output_readiness = output_meta.as_ref().map(|meta| {
             evaluate_wallpaper_readiness(meta, 0.0, result.duration_sec, result.keyframe_offset_sec)
         });
-        let wallpaper_ready = output_readiness.as_ref().map(|r| r.ready).unwrap_or(false);
-        let wallpaper_score = output_readiness.as_ref().map(|r| r.score);
+        let (motion_works, penalty) = judge_motion(&request, &result.mode);
+        let wallpaper_ready = motion_works && output_readiness.as_ref().map(|r| r.ready).unwrap_or(false);
+        let wallpaper_score = output_readiness.as_ref().map(|r| r.score.saturating_sub(penalty));
 
         let history_record = HistoryRecord {
             id: Uuid::new_v4().to_string(),
@@ -827,8 +841,9 @@ pub async fn convert_android_motion_photo_to_ios(
         let output_readiness = output_meta.as_ref().map(|m| {
             evaluate_wallpaper_readiness(m, 0.0, result.duration_sec, result.keyframe_offset_sec)
         });
-        let wallpaper_ready = output_readiness.as_ref().map(|r| r.ready).unwrap_or(false);
-        let wallpaper_score = output_readiness.as_ref().map(|r| r.score);
+        let (motion_works, penalty) = judge_motion(&request, &result.mode);
+        let wallpaper_ready = motion_works && output_readiness.as_ref().map(|r| r.ready).unwrap_or(false);
+        let wallpaper_score = output_readiness.as_ref().map(|r| r.score.saturating_sub(penalty));
 
         let history_record = HistoryRecord {
             id: Uuid::new_v4().to_string(),
@@ -1368,6 +1383,39 @@ mod tests {
             assert!((made.fps - 60.0).abs() < 1.0, "{name}: {} fps", made.fps);
             let report = audit(&made.pvt_path);
             assert!(report.can_enable_settling, "{name}: {}", report.apple_status_dump);
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A stuttering video must not stutter inside a collage either, and the smooth one beside it stays smooth.
+    // The clip is made with Swift. windows-bridge has the same test with FFmpeg.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn blackbox_a_collage_leaves_out_repeated_frames() {
+        let Ok(smooth) = std::env::var("LP_BLACKBOX_VIDEO") else {
+            eprintln!("Skipping blackbox_collage_repair (LP_BLACKBOX_VIDEO not set)");
+            return;
+        };
+        let dir = std::env::temp_dir().join(format!("lp-collage-repair-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let uneven = dir.join("uneven.mov").to_string_lossy().into_owned();
+        let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../.github/scripts/make-test-clip.swift");
+        assert!(std::process::Command::new("swift").args([script, &uneven, "5"]).status().unwrap().success());
+        for (name, main, other) in [("both", &uneven, &uneven), ("added", &smooth, &uneven)] {
+            let request = ConversionRequest {
+                video_path: main.clone(),
+                start_sec: 0.0,
+                duration_sec: 2.5,
+                keyframe_sec: 1.88,
+                lossless_passthrough: false,
+                output_dir: None,
+                edit: Some(ClipEdit { collage_videos: vec![other.clone()], ..ClipEdit::UNCHANGED }),
+            };
+            let made = convert_into_staging(&request, &dir.join(name)).unwrap();
+            assert!((made.fps - 60.0).abs() < 1.0 && (made.duration_sec - 2.5).abs() < 0.05, "{name}: {made:?}");
+            let after = platform::analyze_clip_motion(&made.video_path, 0.0, 2.5).unwrap();
+            assert!(after.frozen_frames <= 2 && after.status == CheckStatus::Pass, "{name}: {after:?}");
+            assert!(audit(&made.pvt_path).can_enable_settling, "{name}");
         }
         let _ = fs::remove_dir_all(&dir);
     }

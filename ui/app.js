@@ -1172,7 +1172,7 @@
   /** The motion after repeated frames are left out, or null when the export keeps them. */
   function smoothedMotion() {
     const encoded = !state.losslessPassthrough || isEdited();
-    return encoded && activeCollagePaths().length === 0 ? state.motion?.smoothed ?? null : null;
+    return encoded ? state.motion?.smoothed ?? null : null;
   }
 
   /** Frame rate of the video that will be exported. */
@@ -1219,11 +1219,13 @@
     if (!state.readiness || !state.metadata) return;
     const r = I18n.describeReadiness(state.readiness, state.metadata, state);
     const measured = state.motion && state.motion.total_frames > 0 ? state.motion : null;
-    const motion = measured && { ...measured, status: smoothedMotion()?.status ?? measured.status };
+    const judged = smoothedMotion() ?? measured;
+    const motion = measured && { ...measured, status: judged.status };
+    const score = Math.max(0, r.score - (measured ? judged.penalty : 0));
     const motionFailed = motion?.status === 'fail';
     // The shape ('aspect') belongs to the "Other screens" section and never counts as a problem.
     const hasWarn = r.checks.some((c) => c.id !== 'aspect' && c.status === 'warn') || motion?.status === 'warn';
-    const verdict = (!r.ready || motionFailed) ? 'fail' : (r.score < 85 || hasWarn) ? 'risk' : 'pass';
+    const verdict = (!r.ready || motionFailed) ? 'fail' : (score < 85 || hasWarn) ? 'risk' : 'pass';
     const title = verdict === 'fail' ? (r.warning || t('wallpaper.mayNotMove')) : t(`verdict.${verdict}`);
     const rows = lockScreenRows(r, motion);
     const problems = rows.filter((row) => row.status === 'warn' || row.status === 'fail');
@@ -1232,7 +1234,7 @@
     dom.verdict.className = `verdict ${verdict}`;
     dom.verdictIcon.innerHTML = checkIconSvg(verdict === 'risk' ? 'warn' : verdict);
     dom.verdictTitle.textContent = title;
-    dom.verdictScore.textContent = t('inspector.score', { score: r.score });
+    dom.verdictScore.textContent = t('inspector.score', { score });
     dom.verdictReason.hidden = r.ready;
     dom.verdictReason.textContent = r.ready ? '' : r.summary;
     dom.verdictProblems.hidden = problems.length === 0;

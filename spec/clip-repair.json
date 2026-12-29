@@ -8,6 +8,11 @@
     "mean": 0.03,
     "peak": 0.5
   },
+  "score_penalty": {
+    "pass": 0,
+    "warn": 15,
+    "fail": 40
+  },
   "motion": [
     {
       "name": "one repeat in ten",

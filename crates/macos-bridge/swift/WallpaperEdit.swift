@@ -291,18 +291,19 @@ private final class LoopingSource {
     private let loaded: LoadedAssetMetadata
     private var source: FrameSource
     private var round = 0
+    private let range: CMTimeRange
+    private let schedule: FrameSchedule?
 
-    init(url: URL) throws {
+    /// `repeated` frames are left out and the others spaced evenly over the part that is used.
+    init(url: URL, clipLength: Double, repeated: [Double]) throws {
         asset = AVURLAsset(url: url)
         loaded = try loadAssetMetadata(asset)
-        source = try Self.open(asset, loaded)
-    }
-
-    private static func open(_ asset: AVURLAsset, _ loaded: LoadedAssetMetadata) throws -> FrameSource {
-        try FrameSource(asset: asset, loaded: loaded, range: CMTimeRange(
-            start: .zero,
-            duration: CMTime(seconds: loaded.durationSec, preferredTimescale: 600)
-        ))
+        let used = min(loaded.durationSec, clipLength)
+        range = CMTimeRange(start: .zero, duration: CMTime(seconds: used, preferredTimescale: 600))
+        let frames = repeated.isEmpty ? [] : try frameTimes(of: loaded.videoTrack, in: asset, timeRange: range).map(\.start.seconds)
+        let kept = frames.filter { frame in !repeated.contains { abs($0 - frame) < 0.001 } }
+        schedule = kept.first.flatMap { kept.count < frames.count ? FrameSchedule(kept: kept, cover: $0, length: used) : nil }
+        source = try FrameSource(asset: asset, loaded: loaded, range: range, schedule: schedule)
     }
 
     func picture(at time: Double, blended: Bool, composer: FrameComposer) throws -> CIImage {
@@ -310,7 +311,7 @@ private final class LoopingSource {
         let wanted = Int(time / length)
         if wanted != round {
             try source.finish()
-            source = try Self.open(asset, loaded)
+            source = try FrameSource(asset: asset, loaded: loaded, range: range, schedule: schedule)
             round = wanted
         }
         return try source.picture(at: time - Double(wanted) * length, blended: blended, composer: composer)
@@ -350,7 +351,7 @@ private func renderEditedMovie(
     durationSec: Double,
     keyframeSec: Double,
     edit: WallpaperEdit,
-    repeatedFrames: [Double],
+    repeatedFrames: [[Double]],
     outputURL: URL
 ) throws -> EditPayload {
     func readFailure(_ reader: AVAssetReader?) -> BridgeFailure {
@@ -364,9 +365,8 @@ private func renderEditedMovie(
     )
     let frames = try frameTimes(of: loaded.videoTrack, in: asset, timeRange: range)
         .map { CMTimeSubtract($0.start, range.start).seconds }
-    let kept = repeatedFrames.isEmpty ? frames : frames.filter { frame in
-        !repeatedFrames.contains { abs($0 - frame) < 0.001 }
-    }
+    let ownRepeats = repeatedFrames.first ?? []
+    let kept = ownRepeats.isEmpty ? frames : frames.filter { frame in !ownRepeats.contains { abs($0 - frame) < 0.001 } }
     guard let firstFrame = kept.first else { throw readFailure(nil) }
 
     // The cover must be one real frame, never a blend of two.
@@ -379,12 +379,14 @@ private func renderEditedMovie(
     // Settling uses 60 fps; clips outside 24–60 fps are normalized to 30 or 60 fps for the Lock Screen.
     let settling = edit.settle > 0.001
     let sourceFps = schedule == nil ? Double(loaded.nominalFrameRate) : Double(kept.count) / length
-    let targetFps: Double? = settling
+    // The videos of a collage have different frame times once repeats are left out, so they meet at 60 fps.
+    let meets = !edit.collage.isEmpty && repeatedFrames.contains { !$0.isEmpty }
+    let targetFps: Double? = settling || meets
         ? 60.0
         : (sourceFps < (schedule == nil ? 24.0 : 23.5) ? 30.0 : (sourceFps > 60.5 ? 60.0 : nil))
     let encodeFps = targetFps ?? sourceFps
     // Filling up a slow video by repeating frames would stutter, so frames in between are mixed.
-    let blending = encodeFps > sourceFps + 0.5 || settling
+    let blending = encodeFps > sourceFps + 0.5 || settling || meets
     let curve = SettleCurve(duration: length, cover: cover, strength: edit.settle, curve: edit.motionCurve)
     var outputTimes = shownTimes
     var coverIndex = kept.firstIndex(of: cover) ?? 0
@@ -444,7 +446,10 @@ private func renderEditedMovie(
     writer.startSession(atSourceTime: range.start)
 
     let source = try FrameSource(asset: asset, loaded: loaded, range: range, schedule: schedule)
-    let extras = try edit.collage.map { try LoopingSource(url: $0) }
+    let extras = try edit.collage.enumerated().map { index, url in
+        let repeated = repeatedFrames.indices.contains(index + 1) ? repeatedFrames[index + 1] : []
+        return try LoopingSource(url: url, clipLength: length, repeated: repeated)
+    }
     let screen = CGRect(origin: .zero, size: edit.canvas)
     let composer = FrameComposer(edit: edit)
     let panels = extras.isEmpty ? [] : collagePanels(
@@ -563,7 +568,7 @@ public func lp_render_wallpaper_edit(
           let collagePathsJSON, let collagePanelsJSON, let repeatedFramesJSON,
           let collage = try? JSONDecoder().decode([String].self, from: Data(String(cString: collagePathsJSON).utf8)),
           let collagePanels = try? JSONDecoder().decode([PanelFraming].self, from: Data(String(cString: collagePanelsJSON).utf8)),
-          let repeatedFrames = try? JSONDecoder().decode([Double].self, from: Data(String(cString: repeatedFramesJSON).utf8)) else {
+          let repeatedFrames = try? JSONDecoder().decode([[Double]].self, from: Data(String(cString: repeatedFramesJSON).utf8)) else {
         return jsonError("internal", "Invalid argument")
     }
     if let missing = collage.first(where: { !FileManager.default.fileExists(atPath: $0) }) {

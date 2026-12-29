@@ -333,12 +333,10 @@ struct VideoStudioEngine: VideoStudioProcessing {
         let effectiveTargetFPS = losslessPassthrough ? nil : targetFPS
         let settling = edit.changesSpeed
         // Repeated frames make the motion stutter, so an encoded clip leaves them out. A clip that cannot be measured is
-        // converted as it is, and the videos of a collage share one set of frame times.
+        // converted as it is.
         var repeatedTimes: [Double] = []
-        if !losslessPassthrough, !edit.isCollage {
-            let reading = try? await MotionMeter.measure(url: url, startSec: clampedStart, durationSec: clampedDuration)
-            repeatedTimes = reading?.repeatedTimes ?? []
-        }
+        let reading = try? await MotionMeter.measure(url: url, startSec: clampedStart, durationSec: clampedDuration)
+        if !losslessPassthrough { repeatedTimes = reading?.repeatedTimes ?? [] }
         let needsCleanStartKeyframe = !losslessPassthrough && clampedStart > Self.latestCopiedStart
         let usePassthrough = meta.isPassthroughCompatible
             && effectiveResize == nil
@@ -349,7 +347,7 @@ struct VideoStudioEngine: VideoStudioProcessing {
 
         var collage: [CollageVideo] = []
         if edit.isCollage {
-            for url in collageVideos { collage.append(try await CollageVideo(url: url)) }
+            for url in collageVideos { collage.append(try await CollageVideo(url: url, clipLength: clampedDuration)) }
             guard collage.count == edit.panels.count - 1 else {
                 throw CompanionError.invalidMedia(L10n.tr("error.videoNotFound"))
             }
@@ -457,12 +455,13 @@ struct VideoStudioEngine: VideoStudioProcessing {
             rotationDegrees: 0,
             hasAudio: meta.hasAudio
         )
-        let report = WallpaperReadiness.evaluate(
+        var report = WallpaperReadiness.evaluate(
             meta: measuredMeta,
             startSec: 0,
             durationSec: verified.durationSec,
             keyframeSec: min(keyframeOffsetSec, verified.durationSec)
         )
+        if let motion = reading?.motion { report = report.adding(motion, repaired: !losslessPassthrough) }
         return PairedLivePhoto(
             assetId: assetId,
             photoURL: stagedCoverURL,
@@ -821,9 +820,12 @@ struct VideoStudioEngine: VideoStudioProcessing {
             sourceFPS = Double(kept.count) / clipLength
             if !settling { targetFPS = sourceFPS < 23.5 ? 30 : sourceFPS > 60.5 ? 60 : nil }
         }
+        // The videos of a collage have different frame times once repeats are left out, so they meet at 60 fps.
+        let meets = !collage.isEmpty && (schedule != nil || collage.contains { $0.schedule != nil })
+        if meets { targetFPS = 60 }
         let encodeFPS = targetFPS ?? sourceFPS
         // Filling up a slow video by repeating frames would stutter, so frames in between are mixed.
-        let blending = settling || encodeFPS > sourceFPS + 0.5
+        let blending = settling || meets || encodeFPS > sourceFPS + 0.5
         let curve = SettleCurve(duration: clipLength, cover: coverOffset, strength: edit.settle, curve: edit.curve)
 
         let outputOffsets: [Double]
@@ -1426,8 +1428,12 @@ private struct CollageVideo: @unchecked Sendable {
     let transform: CGAffineTransform
     let isHDR: Bool
     let duration: Double
+    /// The part of the video a clip can use; a shorter video starts again.
+    let range: CMTimeRange
+    /// Set when repeated frames are left out.
+    let schedule: FrameSchedule?
 
-    init(url: URL) async throws {
+    init(url: URL, clipLength: Double) async throws {
         let meta = try await VideoStudioEngine().probeVideo(url: url)
         asset = AVURLAsset(url: url)
         guard let track = try await asset.loadTracks(withMediaType: .video).first else {
@@ -1437,6 +1443,16 @@ private struct CollageVideo: @unchecked Sendable {
         transform = try await track.load(.preferredTransform)
         isHDR = meta.isHDR
         duration = meta.durationSec
+        let used = min(meta.durationSec, clipLength)
+        range = CMTimeRange(start: .zero, duration: CMTime(seconds: used, preferredTimescale: 600))
+        // A video that cannot be measured is used as it is.
+        if let reading = try? await MotionMeter.measure(url: url, startSec: 0, durationSec: used), !reading.motion.repeated.isEmpty {
+            let copies = Set(reading.motion.repeated)
+            let kept = reading.times.enumerated().filter { !copies.contains($0.offset) }.map(\.element)
+            schedule = FrameSchedule(kept: kept, cover: kept[0], length: used)
+        } else {
+            schedule = nil
+        }
     }
 }
 
@@ -1454,7 +1470,7 @@ private final class LoopingSource {
     private static func open(_ video: CollageVideo) throws -> FrameSource {
         try FrameSource(
             asset: video.asset, track: video.track, transform: video.transform, isHDR: video.isHDR,
-            range: CMTimeRange(start: .zero, duration: CMTime(seconds: video.duration, preferredTimescale: 600))
+            range: video.range, schedule: video.schedule
         )
     }
 

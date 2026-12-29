@@ -103,7 +103,7 @@ final class StudioViewModel: ObservableObject {
             keepOriginal: losslessPassthrough
         )
         guard let motion else { return report }
-        return report.adding(motion, repaired: !losslessPassthrough && !activeEdit.isCollage)
+        return report.adding(motion, repaired: !losslessPassthrough)
     }
 
     var autoAdjustPlan: AutoAdjustPlan? {

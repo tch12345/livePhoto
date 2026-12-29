@@ -80,7 +80,7 @@ data class BridgeUiState(
     /** Whether the photo gets a newly written video, or an exact copy. */
     val willEncode: Boolean
         get() {
-            val hasRepeats = !activeEdit.isCollage && studioMotion?.repeated?.isNotEmpty() == true
+            val hasRepeats = studioMotion?.repeated?.isNotEmpty() == true
             return studioVideo?.let { needsEncoding(it, activeEdit, studioKeepOriginal, hasRepeats, studioPlan?.startMs ?: 0L) } ?: false
         }
 
@@ -93,7 +93,7 @@ data class BridgeUiState(
             val video = studioVideo ?: return null
             val plan = studioPlan ?: return null
             val report = evaluateStudioReadiness(writtenVideo(video, activeEdit, studioKeepOriginal), plan)
-            return studioMotion?.let { report.adding(it, repaired = !studioKeepOriginal && !activeEdit.isCollage) } ?: report
+            return studioMotion?.let { report.adding(it, repaired = !studioKeepOriginal) } ?: report
         }
 }
 

@@ -40,6 +40,7 @@ class ClipRepairTest {
             assertEquals(case, list(case, "repeated"), motion.repeated)
             assertEquals(case, status(text(case, "status")), motion.status)
             assertEquals(changes.size + 1, motion.totalFrames)
+            assertEquals(case, text(spec, text(case, "status")).toInt(), FrameMotion.penalty(motion.status))
             if ("\"smoothed\":null" in case) {
                 assertNull(case, motion.smoothed)
             } else {
@@ -95,6 +96,11 @@ class ClipRepairTest {
         assertEquals(frames.times, frames.sources)
         val steps = frames.times.zipWithNext().map { (a, b) -> b - a }
         assertTrue("$steps", steps.all { it in 0.0180..0.0190 })
+
+        // In a collage every video has its own times, so they meet at 60 fps, and the main frame stays a real one.
+        val collage = planOutputFrames(source, 2.5, 1.9, false, 60.0, repeated, meets = true)
+        assertEquals(150.0, collage.times.size.toDouble(), 1.0)
+        assertTrue(collage.blended && collage.cover in collage.sources)
 
         // 12 pictures a second become 30, with mixed pictures between the real ones.
         val slow = planOutputFrames(source, 2.5, 1.9, false, 60.0, source.filterIndexed { index, _ -> index % 5 != 0 })
