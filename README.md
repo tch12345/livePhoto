@@ -14,6 +14,20 @@ Every platform ships with **feature parity** for core editing: framing (zoom, pa
 
 > Downloads: get the latest `.dmg`, `.exe` / `.msi`, `.ipa`, and `.apk` builds from [GitHub Releases](https://github.com/tch12345/livePhoto/releases).
 
+<p align="center">
+  <img src="docs/media/preview.gif" width="860" alt="LivePhoto Studio Animated Preview">
+</p>
+
+## Screenshots
+
+| Studio Timeline & 4K Lock Screen Check | iPhone Lock Screen Preview & Lock Fit |
+|---|---|
+| ![Studio Timeline](docs/media/studio-timeline.jpg) | ![iPhone Lock Screen Preview](docs/media/studio-lockscreen.jpg) |
+
+| 2D Motion Curve, Direction & Lock Fit | Framing Styles & Multi-Video Collage |
+|---|---|
+| ![Motion Curve & Lock Fit](docs/media/studio-motion.jpg) | ![Framing & Collage](docs/media/studio-collage.jpg) |
+
 ---
 
 ## 4 Standalone Apps

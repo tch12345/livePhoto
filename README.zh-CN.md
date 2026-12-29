@@ -14,6 +14,20 @@
 
 > 安装包下载：前往 [GitHub Releases](https://github.com/tch12345/livePhoto/releases) 获取最新版本的 `.dmg`、`.exe` / `.msi`、`.ipa` 与 `.apk`。
 
+<p align="center">
+  <img src="docs/media/preview.gif" width="860" alt="LivePhoto Studio 动态预览">
+</p>
+
+## 界面预览
+
+| 工作台时间轴与 4K 锁屏体检 | iPhone 锁屏预览与黄色唤醒窗 |
+|---|---|
+| ![工作台时间轴](docs/media/studio-timeline.jpg) | ![iPhone 锁屏预览](docs/media/studio-lockscreen.jpg) |
+
+| 2D 动态曲线、播放方向与锁屏浓缩 | 构图预设与多视频拼贴 |
+|---|---|
+| ![动态曲线与锁屏浓缩](docs/media/studio-motion.jpg) | ![构图与拼贴](docs/media/studio-collage.jpg) |
+
 ---
 
 ## 4 个独立软件一览
