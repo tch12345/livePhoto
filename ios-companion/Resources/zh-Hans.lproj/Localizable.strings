@@ -366,3 +366,8 @@
 "edit.redo" = "重做";
 "adjust.turn" = "旋转 90°";
 "adjust.mirror" = "左右翻转";
+"studio.preview.compareOriginal" = "对比原片";
+"studio.preview.safeArea" = "锁屏安全区辅助线";
+"studio.timeline.framePrev" = "上一帧";
+"studio.timeline.frameNext" = "下一帧";
+"studio.timeline.zoom" = "缩放时间轴";

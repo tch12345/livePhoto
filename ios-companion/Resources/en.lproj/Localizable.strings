@@ -366,3 +366,8 @@
 "edit.redo" = "Redo";
 "adjust.turn" = "Rotate 90°";
 "adjust.mirror" = "Flip Left to Right";
+"studio.preview.compareOriginal" = "Compare";
+"studio.preview.safeArea" = "Safe area guides";
+"studio.timeline.framePrev" = "Previous frame";
+"studio.timeline.frameNext" = "Next frame";
+"studio.timeline.zoom" = "Zoom timeline";

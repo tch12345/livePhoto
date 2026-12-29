@@ -123,10 +123,15 @@ struct BatchView: View {
                 Text(item.source.name)
                     .font(.subheadline.weight(.medium))
                     .lineLimit(1)
-                Text(stateText(item))
-                    .font(.caption)
-                    .foregroundStyle(stateColor(item))
-                    .lineLimit(3)
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(dotColor(item))
+                        .frame(width: 7, height: 7)
+                    Text(stateText(item))
+                        .font(.caption)
+                        .foregroundStyle(stateColor(item))
+                        .lineLimit(3)
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityElement(children: .combine)
@@ -170,11 +175,25 @@ struct BatchView: View {
         }
     }
 
+    private func dotColor(_ item: BatchQueue.Item) -> Color {
+        switch item.state {
+        case .waiting: return .secondary.opacity(0.5)
+        case .working: return .accentColor
+        case .failed: return .red
+        case .done: return item.finished?.wallpaperReady == true ? .green : .orange
+        }
+    }
+
     // MARK: - Main button
 
     /// One blue button: what comes next.
     private var bottomBar: some View {
-        VStack(spacing: 8) {
+        let finished = batch.count(.done) + batch.count(.failed)
+        return VStack(spacing: 8) {
+            if batch.isRunning || finished > 0 {
+                ProgressView(value: Double(finished), total: Double(max(1, batch.items.count)))
+                    .tint(.accentColor)
+            }
             if let error = batch.photosError {
                 Text(error).font(.caption).foregroundStyle(.red)
             } else if batch.addedCount > 0, !batch.isAddingToPhotos {

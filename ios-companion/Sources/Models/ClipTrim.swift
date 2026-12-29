@@ -80,11 +80,14 @@ struct ClipTrim {
     }
 
     /// The part of the video the trimmer shows: the clip fills a little under half of it, so both handles and
-    /// the bar between them stay easy to grab in a video of any length.
-    func closeUp(of span: Span) -> Span {
-        let width = min(total, span.length * 2.2)
-        let start = min(max((span.start + span.end - width) / 2, 0), total - width)
-        return Span(start: start, end: start + width)
+    /// the bar between them stay easy to grab in a video of any length. `zoom` narrows the window up to 4×.
+    func closeUp(of span: Span, zoom: Double = 1.0) -> Span {
+        let scale = max(1.0, min(zoom, 4.0))
+        let baseWidth = min(total, span.length * 2.2)
+        let width = max(span.length * 1.15, baseWidth / scale)
+        let clamped = min(total, width)
+        let start = min(max((span.start + span.end - clamped) / 2, 0), total - clamped)
+        return Span(start: start, end: start + clamped)
     }
 
     /// Whether the bar with the whole video is shown. It depends on the video only: a bar that comes and goes with the

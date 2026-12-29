@@ -9,6 +9,8 @@ struct ClipTrimmer: View {
     let coverSec: Double
     /// Pictures of the whole video, empty until the first one is read.
     let filmstrip: [UIImage]
+    /// Normalized mono audio peaks (0...1), empty when silent or muted.
+    let waveform: [Float]
     let isIdeal: Bool
     let onChange: (ClipTrim.Span, ClipTrim.Part) -> Void
     /// True while a finger holds the trimmer, so the page can stop scrolling.
@@ -24,11 +26,12 @@ struct ClipTrimmer: View {
     @GestureState private var hold: Hold?
     @GestureState private var isScrubbing = false
     @State private var ticks = FrameTicks()
+    @State private var zoomLevel: Double = 1.0
 
     private let handleWidth: CGFloat = 14
 
     private var view: ClipTrim.Span {
-        guard let hold else { return trim.closeUp(of: span) }
+        guard let hold else { return trim.closeUp(of: span, zoom: zoomLevel) }
         return ClipTrim.following(span, in: hold.view)
     }
 
@@ -37,6 +40,7 @@ struct ClipTrimmer: View {
             range
             strip
             if trim.hasOverview { wholeVideo }
+            if !waveform.isEmpty { waveformStrip }
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 8) {
                     edge(.start, L10n.tr("studio.timeline.start"))
@@ -81,6 +85,20 @@ struct ClipTrimmer: View {
             .minimumScaleFactor(0.7)
             .frame(maxWidth: .infinity)
             .accessibilityHidden(true)
+            if trim.hasOverview {
+                Button {
+                    zoomLevel = zoomLevel == 1 ? 2 : (zoomLevel == 2 ? 4 : 1)
+                } label: {
+                    Text("\(Int(zoomLevel))×")
+                        .font(.caption.monospacedDigit().weight(.semibold))
+                        .frame(minWidth: 36, minHeight: 44)
+                        .background(zoomLevel > 1 ? Color.accentColor.opacity(0.18) : Color(uiColor: .tertiarySystemGroupedBackground))
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(Color.accentColor)
+                .accessibilityLabel(L10n.tr("studio.timeline.zoom"))
+            }
             nudgeButton(.window, 1, L10n.tr("studio.timeline.clipA11y"))
         }
     }
@@ -192,6 +210,33 @@ struct ClipTrimmer: View {
         }
         .frame(height: 44)
         .accessibilityHidden(true) // the strip above moves the same clip
+    }
+
+    private var waveformStrip: some View {
+        let inset = ClipTrim.reach
+        return Canvas { context, size in
+            let width = max(1, size.width - inset * 2)
+            let count = waveform.count
+            guard count > 0, trim.total > 0 else { return }
+            let step = width / CGFloat(count)
+            let barWidth = max(1.5, step * 0.6)
+            for (index, amp) in waveform.enumerated() {
+                let t = (Double(index) + 0.5) / Double(count) * trim.total
+                let inClip = t >= span.start && t <= span.end
+                let h = max(2, CGFloat(amp) * (size.height - 4))
+                let x = inset + CGFloat(index) * step + (step - barWidth) / 2
+                let rect = CGRect(x: x, y: (size.height - h) / 2, width: barWidth, height: h)
+                let color = inClip ? Color.accentColor.opacity(0.82) : Color.secondary.opacity(0.32)
+                context.fill(Path(roundedRect: rect, cornerRadius: barWidth / 2), with: .color(color))
+            }
+            let coverX = inset + width * CGFloat(coverSec / trim.total)
+            context.fill(
+                Path(CGRect(x: coverX - 0.75, y: 1, width: 1.5, height: size.height - 2)),
+                with: .color(Color(uiColor: .systemYellow).opacity(0.9))
+            )
+        }
+        .frame(height: 18)
+        .accessibilityHidden(true)
     }
 
     // MARK: - Buttons

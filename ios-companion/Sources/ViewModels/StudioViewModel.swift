@@ -49,6 +49,8 @@ final class StudioViewModel: ObservableObject {
     /// Pictures of the whole video. A place without its own picture yet shows the one before it.
     var filmstrip: [UIImage] { sourceFilmstrip.map(turned) }
     @Published private var sourceFilmstrip: [UIImage] = []
+    /// Normalized mono audio peaks across the whole video (0...1), empty when silent.
+    @Published private(set) var waveform: [Float] = []
     @Published var tool: StudioTool = .timeline
     /// Small videos start with a motion curve, because the Lock Screen refuses most of them without one.
     @Published private(set) var edit = ClipEdit()
@@ -64,6 +66,8 @@ final class StudioViewModel: ObservableObject {
     /// What the search found, shown beside its button.
     @Published private(set) var momentNote: String?
     var previewImage: UIImage? { sourceImage.map(turned) }
+    var rawPreviewImage: UIImage? { sourceImage }
+    var isVisuallyEdited: Bool { !losslessPassthrough && (edit.isFramed || edit.isTurned) }
     @Published private var sourceImage: UIImage?
     @Published var isProbing: Bool = false
     @Published var isUpdatingPreview: Bool = false
@@ -90,6 +94,7 @@ final class StudioViewModel: ObservableObject {
     private var previewTask: Task<Void, Never>?
     private var motionTask: Task<Void, Never>?
     private var filmstripTask: Task<Void, Never>?
+    private var waveformTask: Task<Void, Never>?
     private var momentTask: Task<Void, Never>?
     /// When the frames of the measured clip are shown, and which of them only repeat the one before.
     private var clipFrames: (start: Double, length: Double, times: [Double], repeated: [Double])?
@@ -724,7 +729,9 @@ final class StudioViewModel: ObservableObject {
 
     private func clearFilmstrip() {
         filmstripTask?.cancel()
+        waveformTask?.cancel()
         sourceFilmstrip = []
+        waveform = []
     }
 
     /// Starts after the first preview, so the page never waits for it.
@@ -737,6 +744,20 @@ final class StudioViewModel: ObservableObject {
                 self.sourceFilmstrip = earlier.enumerated().map { $0.offset < index ? $0.element : picture }
             }
         }
+        if meta.hasAudio {
+            waveformTask = Task(priority: .utility) { [weak self] in
+                let peaks = await AudioWaveform.read(meta.url, durationSec: meta.durationSec)
+                guard !Task.isCancelled, let self, self.metadata?.url == meta.url else { return }
+                self.waveform = peaks
+            }
+        }
+    }
+
+    func stepMainFrame(by frames: Int) {
+        guard let meta = metadata else { return }
+        let step = Double(frames) / max(1, meta.fps)
+        let next = min(max(keyframeSec + step, startSec), startSec + durationSec)
+        updateKeyframe(next)
     }
 
     // MARK: - Live Preview

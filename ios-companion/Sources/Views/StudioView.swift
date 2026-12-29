@@ -14,6 +14,8 @@ struct StudioView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isShowingFullscreen = false
+    @State private var showSafeAreaGuides = false
+    @GestureState private var isComparingOriginal = false
     /// The page must not scroll away under a finger that is trimming.
     @State private var isHoldingTimeline = false
 
@@ -324,6 +326,19 @@ struct StudioView: View {
                 }
                 .pickerStyle(.segmented)
 
+                if viewModel.previewMode == .lockScreen {
+                    Button {
+                        showSafeAreaGuides.toggle()
+                    } label: {
+                        Image(systemName: "rectangle.dashed")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(showSafeAreaGuides ? Color.accentColor : Color.secondary)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel(L10n.tr("studio.preview.safeArea"))
+                }
+
                 Button {
                     isShowingFullscreen = true
                 } label: {
@@ -348,6 +363,7 @@ struct StudioView: View {
                             viewModel: viewModel,
                             player: viewModel.player,
                             isAdjustable: viewModel.tool == .framing && !viewModel.losslessPassthrough,
+                            showingOriginal: isComparingOriginal,
                             onHold: hold
                         )
                     } else {
@@ -362,6 +378,7 @@ struct StudioView: View {
 
                     if viewModel.previewMode == .lockScreen {
                         lockScreenClockOverlay
+                        if showSafeAreaGuides { lockScreenSafeAreaOverlay }
                     }
 
                     if viewModel.isUpdatingPreview || viewModel.isPreparingPlayback {
@@ -396,6 +413,22 @@ struct StudioView: View {
                 )
                 .padding(.vertical, 10)
                 .padding(.horizontal, 12)
+            }
+            .overlay(alignment: .bottomLeading) {
+                if viewModel.isVisuallyEdited {
+                    Label(L10n.tr("studio.preview.compareOriginal"), systemImage: "rectangle.lefthalf.inset.filled")
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(isComparingOriginal ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.ultraThinMaterial))
+                        .foregroundStyle(isComparingOriginal ? Color.white : Color.primary)
+                        .clipShape(Capsule())
+                        .padding(10)
+                        .highPriorityGesture(
+                            DragGesture(minimumDistance: 0)
+                                .updating($isComparingOriginal) { _, active, _ in active = true }
+                        )
+                }
             }
             .frame(maxWidth: .infinity)
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: viewModel.previewMode)
@@ -469,6 +502,49 @@ struct StudioView: View {
         .accessibilityHidden(true)
     }
 
+    private var lockScreenSafeAreaOverlay: some View {
+        GeometryReader { geo in
+            VStack(spacing: 0) {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(Color.yellow.opacity(0.08))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(Color.yellow.opacity(0.75), style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                    )
+                    .frame(width: geo.size.width * 0.78, height: geo.size.height * 0.22)
+                    .padding(.top, geo.size.height * 0.09)
+
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .fill(Color.white.opacity(0.06))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            .strokeBorder(Color.white.opacity(0.55), style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                    )
+                    .frame(width: geo.size.width * 0.82, height: geo.size.height * 0.11)
+                    .padding(.top, 8)
+
+                Spacer()
+
+                HStack {
+                    Circle()
+                        .fill(Color.white.opacity(0.08))
+                        .overlay(Circle().strokeBorder(Color.white.opacity(0.65), style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
+                        .frame(width: 40, height: 40)
+                    Spacer()
+                    Circle()
+                        .fill(Color.white.opacity(0.08))
+                        .overlay(Circle().strokeBorder(Color.white.opacity(0.65), style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
+                        .frame(width: 40, height: 40)
+                }
+                .padding(.horizontal, 24)
+                .padding(.bottom, 26)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
     private func fullscreenInspectSheet(meta: StudioVideoMetadata) -> some View {
         ZStack {
             Color.black.ignoresSafeArea()
@@ -518,6 +594,7 @@ struct StudioView: View {
 
                     if viewModel.previewMode == .lockScreen {
                         lockScreenClockOverlay
+                        if showSafeAreaGuides { lockScreenSafeAreaOverlay }
                     }
                 }
                 .aspectRatio(
@@ -620,6 +697,7 @@ struct StudioView: View {
                 span: ClipTrim.Span(start: viewModel.startSec, end: viewModel.startSec + viewModel.durationSec),
                 coverSec: viewModel.keyframeSec,
                 filmstrip: viewModel.filmstrip,
+                waveform: viewModel.removesSound ? [] : viewModel.waveform,
                 isIdeal: viewModel.isDurationIdeal,
                 onChange: { viewModel.updateRange($0, moving: $1) },
                 onHold: holdTimeline
@@ -627,15 +705,35 @@ struct StudioView: View {
 
             if viewModel.canFindMoment { momentRow }
 
-            // 2. Cover Frame slider
+            // 2. Cover Frame slider with single-frame step buttons
             VStack(alignment: .leading, spacing: 4) {
-                HStack {
+                HStack(spacing: 6) {
                     Text(L10n.tr("studio.timeline.cover"))
                         .font(.subheadline.weight(.medium))
                     Spacer()
+                    Button { viewModel.stepMainFrame(by: -1) } label: {
+                        Image(systemName: "chevron.left")
+                            .font(.caption.weight(.bold))
+                            .frame(width: 32, height: 28)
+                            .background(Color(uiColor: .tertiarySystemGroupedBackground))
+                            .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(Color.accentColor)
+                    .accessibilityLabel(L10n.tr("studio.timeline.framePrev"))
                     Text("\(formatTime(viewModel.keyframeSec)) (+\(String(format: "%.2fs", max(0, viewModel.keyframeSec - viewModel.startSec))))")
                         .font(.system(.subheadline, design: .monospaced).weight(.semibold))
                         .foregroundStyle(.secondary)
+                    Button { viewModel.stepMainFrame(by: 1) } label: {
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.bold))
+                            .frame(width: 32, height: 28)
+                            .background(Color(uiColor: .tertiarySystemGroupedBackground))
+                            .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(Color.accentColor)
+                    .accessibilityLabel(L10n.tr("studio.timeline.frameNext"))
                 }
                 Slider(
                     value: Binding(

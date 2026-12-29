@@ -8,6 +8,8 @@ struct StudioStage: View {
     @ObservedObject var player: StudioPlayer
     /// Lets a finger move and resize the picture.
     var isAdjustable = false
+    /// When held, instantaneously shows the unedited raw frame without framing, rotation or collage.
+    var showingOriginal = false
     var onHold: (Bool) -> Void = { _ in }
 
     @GestureState private var isDragging = false
@@ -16,7 +18,9 @@ struct StudioStage: View {
     @State private var pinchStart: Framing?
 
     var body: some View {
-        if viewModel.previewMode == .original {
+        if showingOriginal {
+            originalRaw
+        } else if viewModel.previewMode == .original {
             original
         } else {
             GeometryReader { geo in
@@ -45,6 +49,15 @@ struct StudioStage: View {
             }
             .onDisappear { onHold(false) }
         }
+    }
+
+    private var originalRaw: some View {
+        Color.clear.overlay {
+            if let image = viewModel.rawPreviewImage {
+                Image(uiImage: image).resizable().aspectRatio(contentMode: .fit)
+            }
+        }
+        .clipped()
     }
 
     private var original: some View {
