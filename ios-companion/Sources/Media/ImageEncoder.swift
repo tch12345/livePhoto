@@ -49,6 +49,25 @@ enum ImageEncoder {
             }
         }
 
+        // Android galleries sort by these dates. With the old ones, a photo that was just sent is hidden between old ones.
+        // Only the copy changes; the Live Photo on this iPhone keeps its date.
+        let now = Date()
+        let format = DateFormatter()
+        format.locale = Locale(identifier: "en_US_POSIX")
+        format.dateFormat = "yyyy:MM:dd HH:mm:ss"
+        let date = format.string(from: now)
+        format.dateFormat = "xxx"
+        let offset = format.string(from: now)
+        var exif = cleanProps[kCGImagePropertyExifDictionary as String] as? [String: Any] ?? [:]
+        for key in [kCGImagePropertyExifDateTimeOriginal, kCGImagePropertyExifDateTimeDigitized] { exif[key as String] = date }
+        for key in [kCGImagePropertyExifOffsetTime, kCGImagePropertyExifOffsetTimeOriginal, kCGImagePropertyExifOffsetTimeDigitized] {
+            exif[key as String] = offset
+        }
+        var tiff = cleanProps[kCGImagePropertyTIFFDictionary as String] as? [String: Any] ?? [:]
+        tiff[kCGImagePropertyTIFFDateTime as String] = date
+        cleanProps[kCGImagePropertyExifDictionary as String] = exif
+        cleanProps[kCGImagePropertyTIFFDictionary as String] = tiff
+
         CGImageDestinationAddImage(dest, cgImage, cleanProps as CFDictionary)
         guard CGImageDestinationFinalize(dest), mutableData.length >= 4 else {
             throw CompanionError.writeFailed("Could not finalize JPEG cover photo")

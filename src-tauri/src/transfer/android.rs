@@ -2,7 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use livephoto_core::{build_android_motion_photo, verify_android_motion_photo};
+use livephoto_core::{build_android_motion_photo, set_jpeg_dates_to_now, verify_android_motion_photo};
 use uuid::Uuid;
 
 use super::{file_name_or, AndroidMotionExport, AndroidPushResult, IcloudCopyResult, PlatformInfo};
@@ -247,7 +247,8 @@ pub fn build_android_motion_photo_bytes(
     video_path: &Path,
     keyframe_offset_sec: f64,
 ) -> Result<Vec<u8>, CommandError> {
-    let jpeg = prepare_jpeg_bytes(image_path)?;
+    let mut jpeg = prepare_jpeg_bytes(image_path)?;
+    set_jpeg_dates_to_now(&mut jpeg);
     let mp4 = prepare_mp4_bytes(video_path)?;
     build_android_motion_photo(&jpeg, &mp4, keyframe_offset_sec)
         .map_err(|e| CommandError::new("transfer_failed", e.to_string()))

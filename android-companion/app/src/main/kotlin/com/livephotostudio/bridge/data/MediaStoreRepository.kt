@@ -8,6 +8,7 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.provider.OpenableColumns
+import com.livephotostudio.bridge.codec.JpegDates
 import com.livephotostudio.bridge.codec.MotionPhotoCodec
 import com.livephotostudio.bridge.codec.MotionPhotoInfo
 import com.livephotostudio.bridge.domain.MediaRepository
@@ -147,6 +148,8 @@ class MediaStoreRepository(
         if (!sourceFile.isFile || sourceFile.length() <= 0L) {
             throw IOException("Downloaded file is empty")
         }
+        // The app's own temporary copy, never a file of the user.
+        JpegDates.setToNow(sourceFile)
 
         val motionInfo = if (sourceFile.length() <= MAX_INSPECT_BYTES) {
             MotionPhotoCodec.inspectOrNull(sourceFile.readBytes())

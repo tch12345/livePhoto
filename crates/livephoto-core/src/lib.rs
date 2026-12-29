@@ -10,7 +10,7 @@ pub use live_audit::{
 };
 pub use models::*;
 pub use motion_photo::{
-    build_android_motion_photo, extract_android_motion_photo, verify_android_motion_photo,
+    build_android_motion_photo, extract_android_motion_photo, set_jpeg_dates_to_now, verify_android_motion_photo,
     ExtractedMotionPhoto, MotionPhotoError, MotionPhotoInfo,
 };
 pub use storage::{AppPaths, HistoryStore, SettingsStore, StorageError};

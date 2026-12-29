@@ -167,6 +167,65 @@ pub fn build_android_motion_photo(
     Ok(out)
 }
 
+/// Sets the dates inside a JPEG to `date` (`yyyy:MM:dd HH:mm:ss`) and `offset` (`+08:00`). Galleries sort by them, so a
+/// photo that was just sent would otherwise be hidden between old ones. Without such dates a gallery uses the time of
+/// the file, which is right already. Every value keeps its length, so nothing moves inside the file.
+pub fn set_jpeg_dates(jpeg: &mut [u8], date: &str, offset: &str) {
+    let Some(tiff) = exif_start(jpeg) else { return };
+    let little = jpeg.get(tiff..tiff + 2) == Some(b"II");
+    let read = |jpeg: &[u8], at: usize, size: usize| -> Option<usize> {
+        let bytes = jpeg.get(at..at.checked_add(size)?)?;
+        let add = |sum: usize, byte: &u8| sum << 8 | usize::from(*byte);
+        Some(if little { bytes.iter().rev().fold(0, add) } else { bytes.iter().fold(0, add) })
+    };
+    let mut directories: Vec<usize> = read(jpeg, tiff + 4, 4).into_iter().collect();
+    let mut visited = 0;
+    while visited < directories.len() && visited < 4 {
+        let start = tiff + directories[visited];
+        visited += 1;
+        for entry in 0..read(jpeg, start, 2).unwrap_or(0) {
+            let at = start + 2 + entry * 12;
+            let (Some(tag), Some(count), Some(value)) = (read(jpeg, at, 2), read(jpeg, at + 4, 4), read(jpeg, at + 8, 4)) else { break };
+            let text = match tag {
+                0x8769 => {
+                    directories.push(value);
+                    continue;
+                }
+                0x0132 | 0x9003 | 0x9004 => date,
+                0x9010..=0x9012 => offset,
+                _ => continue,
+            };
+            if count == text.len() + 1 {
+                if let Some(place) = jpeg.get_mut(tiff + value..tiff + value + text.len()) {
+                    place.copy_from_slice(text.as_bytes());
+                }
+            }
+        }
+    }
+}
+
+/// [`set_jpeg_dates`] with the time it is now.
+pub fn set_jpeg_dates_to_now(jpeg: &mut [u8]) {
+    let now = chrono::Local::now();
+    set_jpeg_dates(jpeg, &now.format("%Y:%m:%d %H:%M:%S").to_string(), &now.format("%:z").to_string());
+}
+
+/// Where the TIFF data of the EXIF segment begins.
+fn exif_start(jpeg: &[u8]) -> Option<usize> {
+    let mut at = 2;
+    while jpeg.get(at) == Some(&0xFF) {
+        let (marker, high, low) = (*jpeg.get(at + 1)?, *jpeg.get(at + 2)?, *jpeg.get(at + 3)?);
+        if marker == 0xDA {
+            return None;
+        }
+        if marker == 0xE1 && jpeg.get(at + 4..at + 10) == Some(b"Exif\0\0") {
+            return Some(at + 10);
+        }
+        at += 2 + usize::from(u16::from_be_bytes([high, low]));
+    }
+    None
+}
+
 fn strip_existing_xmp_and_find_insert(jpeg: &[u8], xmp_header: &[u8]) -> (Vec<u8>, usize) {
     let mut out = Vec::with_capacity(jpeg.len());
     out.extend_from_slice(&jpeg[..2]); // SOI (FF D8)
@@ -487,6 +546,49 @@ fn extract_xml_attr<'a>(xml: &'a str, attr: &str) -> Option<&'a str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A JPEG whose EXIF holds a date, an original date and its time zone.
+    fn dated_jpeg(little: bool) -> Vec<u8> {
+        let short = |v: u16| if little { v.to_le_bytes() } else { v.to_be_bytes() };
+        let long = |v: u32| if little { v.to_le_bytes() } else { v.to_be_bytes() };
+        let mut tiff: Vec<u8> = if little { b"II".to_vec() } else { b"MM".to_vec() };
+        tiff.extend(short(42));
+        tiff.extend(long(8));
+        let entry = |tag: u16, kind: u16, count: u32, value: u32| [&short(tag)[..], &short(kind), &long(count), &long(value)].concat();
+        tiff.extend(short(2));
+        tiff.extend(entry(0x0132, 2, 20, 68));
+        tiff.extend(entry(0x8769, 4, 1, 38));
+        tiff.extend(long(0));
+        tiff.extend(short(2));
+        tiff.extend(entry(0x9003, 2, 20, 88));
+        tiff.extend(entry(0x9011, 2, 7, 108));
+        tiff.extend(long(0));
+        tiff.extend(b"2019:05:04 03:02:01\x002019:05:04 03:02:01\0+01:00\0");
+        let mut jpeg = vec![0xFF, 0xD8, 0xFF, 0xE1];
+        jpeg.extend((tiff.len() as u16 + 8).to_be_bytes());
+        jpeg.extend(b"Exif\0\0");
+        jpeg.extend(tiff);
+        jpeg.extend([0xFF, 0xD9]);
+        jpeg
+    }
+
+    #[test]
+    fn a_sent_photo_gets_the_date_it_was_sent() {
+        for little in [true, false] {
+            let mut jpeg = dated_jpeg(little);
+            let length = jpeg.len();
+            set_jpeg_dates(&mut jpeg, "2026:12:28 17:00:00", "+08:00");
+            let text = String::from_utf8_lossy(&jpeg);
+            assert_eq!(text.matches("2026:12:28 17:00:00").count(), 2, "{text}");
+            assert!(text.contains("+08:00") && !text.contains("2019") && !text.contains("+01:00"), "{text}");
+            assert_eq!(jpeg.len(), length);
+        }
+        // Damaged or missing EXIF changes nothing.
+        let whole = dated_jpeg(true);
+        for length in 0..whole.len() {
+            set_jpeg_dates(&mut whole[..length].to_vec(), "2026:12:28 17:00:00", "+08:00");
+        }
+    }
 
     #[test]
     fn builds_and_verifies_android_motion_photo_xmp_v2_and_v1() {
