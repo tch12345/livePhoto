@@ -109,5 +109,5 @@ Update this list when the user confirms something.
   a real HDR recording as a wallpaper, HDR on Android devices, and the Windows filters until the Windows job in CI has passed.
 - The Live Photo check in the iPhone app with the real photo picker, and the photo check on a real Android device.
 - Whether a shaky clip will pass: more clips must be judged on an iPhone before the app warns about it. Never guess a limit.
-- The Windows app: its metadata passes the Mac analyzer, but its FFmpeg steps and the app itself have not been run.
+- The Windows app: core conversion has been confirmed by the user on a real Windows PC; the newest `Lock Fit` (`All`/`Wake`) filters have not yet been run on Windows.
 - The DMG is signed ad hoc, not notarized, and built for Apple Silicon only.

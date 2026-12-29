@@ -10,7 +10,7 @@ A **fully standalone, 4-platform (No PC Required)** Live Photo & Motion Photo st
 
 Every platform ships with **feature parity** for core editing: framing (zoom, pan, blurred/black backdrop), 2–3 video collages (rows or columns with per-panel framing), motion curves, playback direction (`Forward`, `Reverse`, `Bounce`), optional **Lock Fit** wake-window condensation, repeated-frame smoothing, audio waveforms, timeline zoom, safe-area guides, and batch conversion.
 
-> **Verification note:** Core conversion, Lock Screen metadata, resolution/bitrate limits (including the 10 MB `frc-tmp` cap), and repeated-frame repair are verified on macOS and real iPhone 17 Pro Max hardware. The newest `Lock Fit` (`All` / `Wake` 24 fps condensation) passes all Mac-side 10-flag Apple audit tests and is pending real-iPhone Lock Screen verification; Android editing/transfer and the Windows FFmpeg runtime have not yet been tested on physical hardware.
+> **Verification note:** Core conversion, Lock Screen metadata, resolution/bitrate limits (including the 10 MB `frc-tmp` cap), and repeated-frame repair are verified on macOS, Windows PC, and real iPhone 17 Pro Max hardware. The newest `Lock Fit` (`All` / `Wake` 24 fps condensation) passes all Mac-side 10-flag Apple audit tests and is pending real-iPhone Lock Screen verification; Android on-device editing/transfer has not yet been tested on physical hardware.
 
 > Downloads: get the latest `.dmg`, `.exe` / `.msi`, `.ipa`, and `.apk` builds from [GitHub Releases](https://github.com/tch12345/livePhoto/releases).
 
