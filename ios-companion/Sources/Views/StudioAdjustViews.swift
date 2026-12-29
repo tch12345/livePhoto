@@ -179,6 +179,8 @@ struct StudioMotionView: View {
     @ObservedObject var player: StudioPlayer
     let onHold: (Bool) -> Void
 
+    @GestureState private var isDraggingGraph = false
+
     private var choice: Binding<MotionCurve?> {
         Binding(
             get: { viewModel.edit.changesSpeed ? viewModel.edit.curve : nil },
@@ -286,34 +288,96 @@ struct StudioMotionView: View {
         .opacity(viewModel.edit.isCollage ? 0.45 : 1)
     }
 
-    /// Time runs to the right, the shown moment of the video upwards. The gold line is the main frame.
+    /// Interactive 2D motion curve: drag X to move the main frame, Y to bend curve strength.
     private var graph: some View {
-        Canvas { context, size in
-            let curve = viewModel.settleCurve
-            let inset = 8.0
-            let area = CGRect(origin: .zero, size: size).insetBy(dx: inset, dy: inset)
-            func point(_ time: Double) -> CGPoint {
-                CGPoint(
-                    x: area.minX + area.width * time / curve.duration,
-                    y: area.maxY - area.height * curve.sourceTime(time) / curve.duration
-                )
+        let curve = viewModel.settleCurve
+        let dur = max(0.1, curve.duration)
+        let offset = max(0.0, min(curve.cover, dur))
+        let xRatio = offset / dur
+        let settle = max(0.0, min(viewModel.edit.settle, ClipEdit.maxSettle))
+        let yRatio = settle / ClipEdit.maxSettle
+        let fps = max(1.0, viewModel.metadata?.fps ?? 30.0)
+        let safeRatio = max(0.12, min(0.85, 14.0 / (fps * dur)))
+        let inSafe = offset * fps >= 13.5
+
+        return GeometryReader { geo in
+            let inset: CGFloat = 12
+            let innerW = max(1, geo.size.width - inset * 2)
+            let innerH = max(1, geo.size.height - inset * 2)
+            let handleX = inset + CGFloat(xRatio) * innerW
+            let handleY = inset + CGFloat(1.0 - yRatio) * innerH
+            let safeX = inset + CGFloat(safeRatio) * innerW
+
+            ZStack(alignment: .topLeading) {
+                Canvas { context, size in
+                    let area = CGRect(origin: .zero, size: size).insetBy(dx: inset, dy: inset)
+                    // Subtle 4x4 reference grid
+                    for step in 1..<4 {
+                        let gx = area.minX + area.width * CGFloat(step) / 4
+                        let gy = area.minY + area.height * CGFloat(step) / 4
+                        context.stroke(Path { $0.move(to: CGPoint(x: gx, y: area.minY)); $0.addLine(to: CGPoint(x: gx, y: area.maxY)) },
+                                       with: .color(.primary.opacity(0.07)), lineWidth: 1)
+                        context.stroke(Path { $0.move(to: CGPoint(x: area.minX, y: gy)); $0.addLine(to: CGPoint(x: area.maxX, y: gy)) },
+                                       with: .color(.primary.opacity(0.07)), lineWidth: 1)
+                    }
+                    // Green safe lead-in area (>= 14 frames before main frame)
+                    let safeRect = CGRect(x: safeX, y: area.minY, width: max(0, area.maxX - safeX), height: area.height)
+                    context.fill(Path(safeRect), with: .color(Color.green.opacity(0.14)))
+                    context.stroke(Path { $0.move(to: CGPoint(x: safeX, y: area.minY)); $0.addLine(to: CGPoint(x: safeX, y: area.maxY)) },
+                                   with: .color(Color.green.opacity(0.5)), style: StrokeStyle(lineWidth: 1.2, dash: [4, 3]))
+                    // Crosshairs at handle
+                    context.stroke(Path { $0.move(to: CGPoint(x: handleX, y: area.minY)); $0.addLine(to: CGPoint(x: handleX, y: area.maxY)) },
+                                   with: .color(.accentColor.opacity(0.45)), style: StrokeStyle(lineWidth: 1.2, dash: [3, 3]))
+                    context.stroke(Path { $0.move(to: CGPoint(x: area.minX, y: handleY)); $0.addLine(to: CGPoint(x: area.maxX, y: handleY)) },
+                                   with: .color(.accentColor.opacity(0.35)), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
+
+                    func point(_ time: Double) -> CGPoint {
+                        CGPoint(
+                            x: area.minX + area.width * time / dur,
+                            y: area.maxY - area.height * curve.sourceTime(time) / dur
+                        )
+                    }
+                    context.stroke(Path { path in
+                        path.move(to: point(0))
+                        for step in 1...60 { path.addLine(to: point(dur * Double(step) / 60)) }
+                    }, with: .color(.accentColor), style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+
+                    if let time = player.clipTime {
+                        let dot = point(min(time, dur))
+                        context.fill(Path(ellipseIn: CGRect(x: dot.x - 5, y: dot.y - 5, width: 10, height: 10)), with: .color(.accentColor))
+                        context.stroke(Path(ellipseIn: CGRect(x: dot.x - 5, y: dot.y - 5, width: 10, height: 10)), with: .color(.white), lineWidth: 1.5)
+                    }
+                }
+
+                // Draggable handle puck (X = main frame, Y = curve strength)
+                Circle()
+                    .fill(inSafe ? Color.green : Color.orange)
+                    .frame(width: 22, height: 22)
+                    .overlay(Circle().stroke(Color.white, lineWidth: 2.5))
+                    .shadow(color: .black.opacity(0.28), radius: 3, y: 1)
+                    .position(x: handleX, y: handleY)
             }
-            let cover = point(curve.cover)
-            context.stroke(Path { $0.move(to: CGPoint(x: cover.x, y: area.minY)); $0.addLine(to: CGPoint(x: cover.x, y: area.maxY)) },
-                           with: .color(Color(uiColor: .systemYellow)), style: StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
-            context.stroke(Path { path in
-                path.move(to: point(0))
-                for step in 1...60 { path.addLine(to: point(curve.duration * Double(step) / 60)) }
-            }, with: .color(.accentColor), style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
-            if let time = player.clipTime {
-                let dot = point(min(time, curve.duration))
-                context.fill(Path(ellipseIn: CGRect(x: dot.x - 6, y: dot.y - 6, width: 12, height: 12)), with: .color(.accentColor))
-                context.stroke(Path(ellipseIn: CGRect(x: dot.x - 6, y: dot.y - 6, width: 12, height: 12)), with: .color(.white), lineWidth: 2)
-            }
+            .contentShape(Rectangle())
+            .highPriorityGesture(
+                DragGesture(minimumDistance: 0)
+                    .updating($isDraggingGraph) { _, state, _ in state = true }
+                    .onChanged { value in
+                        let nx = max(0.0, min(1.0, Double((value.location.x - inset) / innerW)))
+                        let ny = max(0.0, min(1.0, 1.0 - Double((value.location.y - inset) / innerH)))
+                        let rawSettle = (ny * ClipEdit.maxSettle * 20).rounded() / 20
+                        let nextSettle = rawSettle < 0.04 ? 0.0 : min(ClipEdit.maxSettle, max(0.0, rawSettle))
+                        viewModel.setSettle(nextSettle)
+                        viewModel.updateKeyframe(viewModel.startSec + nx * dur)
+                    }
+                    .onEnded { _ in
+                        viewModel.replayMotion()
+                    }
+            )
         }
-        .frame(height: 96)
+        .frame(height: 140)
         .background(Color(uiColor: .tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .accessibilityHidden(true)
+        .onChange(of: isDraggingGraph) { onHold($0) }
+        .onDisappear { onHold(false) }
     }
 }
 

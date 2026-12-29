@@ -6,6 +6,8 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -33,12 +35,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -323,7 +327,21 @@ internal fun MotionTools(
             enabled = enabled,
         )
 
-        MotionGraph(state.activeEdit, plan, moment)
+        MotionGraph(
+            edit = state.activeEdit,
+            plan = plan,
+            fps = state.studioVideo?.fps ?: 30.0,
+            moment = moment,
+            enabled = enabled,
+            onDrag = { nextStrength, nextKeyMs ->
+                onEvent(BridgeUiEvent.StudioEditChanged(edit.copy(strength = nextStrength)))
+                onEvent(BridgeUiEvent.StudioKeyframeChanged(nextKeyMs))
+            },
+            onHold = { held ->
+                onHold(held)
+                if (!held && state.studioPlayback == null) onEvent(BridgeUiEvent.StudioReplay)
+            },
+        )
 
         SliderRow(
             stringResource(R.string.adjust_strength),
@@ -401,24 +419,101 @@ internal fun MotionTools(
     }
 }
 
-/** Time runs to the right, the shown moment of the video upwards. The yellow line is the main frame. */
+/** Interactive 2D motion curve: drag X to move the main frame, Y to bend curve strength. */
 @Composable
-private fun MotionGraph(edit: ClipEdit, plan: StudioTrimPlan, moment: PlayedMoment?) {
+private fun MotionGraph(
+    edit: ClipEdit,
+    plan: StudioTrimPlan,
+    fps: Double,
+    moment: PlayedMoment?,
+    enabled: Boolean,
+    onDrag: (Double, Long) -> Unit,
+    onHold: (Boolean) -> Unit,
+) {
     val colors = App.colors
-    Canvas(Modifier.fillMaxWidth().height(96.dp).background(colors.well, RoundedCornerShape(12.dp))) {
-        val inset = 8.dp.toPx()
-        val width = size.width - inset * 2
-        val height = size.height - inset * 2
-        val length = plan.clipDurationMs / 1000.0
-        val cover = plan.keyframeOffsetSec
+    val length = (plan.clipDurationMs / 1000.0).coerceAtLeast(0.1)
+    val cover = plan.keyframeOffsetSec.coerceIn(0.0, length)
+    val safeRatio = (14.0 / (fps.coerceAtLeast(1.0) * length)).coerceIn(0.12, 0.85)
+    val inSafe = cover * fps.coerceAtLeast(1.0) >= 13.5
+    val strength = edit.strength.coerceIn(0.0, ClipEdit.MAX_STRENGTH)
+
+    Canvas(
+        Modifier
+            .fillMaxWidth()
+            .height(140.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(colors.well)
+            .pointerInput(enabled, plan.startMs, plan.clipDurationMs) {
+                if (!enabled) return@pointerInput
+                val insetPx = 12.dp.toPx()
+                fun applyOffset(pos: Offset) {
+                    val innerW = (size.width - insetPx * 2f).coerceAtLeast(1f)
+                    val innerH = (size.height - insetPx * 2f).coerceAtLeast(1f)
+                    val nx = ((pos.x - insetPx) / innerW).coerceIn(0f, 1f).toDouble()
+                    val ny = (1f - (pos.y - insetPx) / innerH).coerceIn(0f, 1f).toDouble()
+                    val rawStrength = (ny * ClipEdit.MAX_STRENGTH * 20).roundToInt() / 20.0
+                    val nextStrength = if (rawStrength < 0.04) 0.0 else rawStrength.coerceIn(0.0, ClipEdit.MAX_STRENGTH)
+                    val nextKeyMs = plan.startMs + (nx * plan.clipDurationMs).toLong()
+                    onDrag(nextStrength, nextKeyMs)
+                }
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    down.consume()
+                    onHold(true)
+                    applyOffset(down.position)
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull() ?: break
+                            if (!change.pressed) break
+                            change.consume()
+                            applyOffset(change.position)
+                        }
+                    } finally {
+                        onHold(false)
+                    }
+                }
+            },
+    ) {
+        val inset = 12.dp.toPx()
+        val width = (size.width - inset * 2).coerceAtLeast(1f)
+        val height = (size.height - inset * 2).coerceAtLeast(1f)
+        val safeX = inset + width * safeRatio.toFloat()
+        val handleX = inset + width * (cover / length).toFloat()
+        val handleY = inset + height * (1.0 - strength / ClipEdit.MAX_STRENGTH).toFloat()
+
+        // Green safe lead-in region (>= 14 frames before main frame)
+        drawRect(
+            color = colors.green.copy(alpha = 0.14f),
+            topLeft = Offset(safeX, inset),
+            size = Size((inset + width - safeX).coerceAtLeast(0f), height),
+        )
+        drawLine(
+            colors.green.copy(alpha = 0.5f),
+            Offset(safeX, inset),
+            Offset(safeX, inset + height),
+            1.2.dp.toPx(),
+            pathEffect = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 3.dp.toPx())),
+        )
+        // Crosshairs
+        drawLine(
+            colors.accent.copy(alpha = 0.45f),
+            Offset(handleX, inset),
+            Offset(handleX, inset + height),
+            1.2.dp.toPx(),
+            pathEffect = PathEffect.dashPathEffect(floatArrayOf(3.dp.toPx(), 3.dp.toPx())),
+        )
+        drawLine(
+            colors.accent.copy(alpha = 0.35f),
+            Offset(inset, handleY),
+            Offset(inset + width, handleY),
+            1.dp.toPx(),
+            pathEffect = PathEffect.dashPathEffect(floatArrayOf(3.dp.toPx(), 3.dp.toPx())),
+        )
+
         fun point(time: Double) = Offset(
             inset + width * (time / length).toFloat(),
             inset + height * (1 - edit.direction.sourceMoment(edit.sourceTime(length, cover, time), length) / length).toFloat(),
-        )
-        val x = point(cover).x
-        drawLine(
-            colors.yellow, Offset(x, inset), Offset(x, inset + height), 1.5.dp.toPx(),
-            pathEffect = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 3.dp.toPx())),
         )
         val way = Path().apply {
             point(0.0).let { moveTo(it.x, it.y) }
@@ -427,8 +522,12 @@ private fun MotionGraph(edit: ClipEdit, plan: StudioTrimPlan, moment: PlayedMome
         drawPath(way, colors.accent, style = Stroke(2.5.dp.toPx(), cap = StrokeCap.Round))
         if (moment != null) {
             val dot = point(moment.time.coerceAtMost(length))
-            drawCircle(colors.accent, 6.dp.toPx(), dot)
-            drawCircle(Color.White, 6.dp.toPx(), dot, style = Stroke(2.dp.toPx()))
+            drawCircle(colors.accent, 5.dp.toPx(), dot)
+            drawCircle(Color.White, 5.dp.toPx(), dot, style = Stroke(1.5.dp.toPx()))
         }
+        // Draggable handle puck
+        val handleCenter = Offset(handleX, handleY)
+        drawCircle(if (inSafe) colors.green else colors.yellow, 11.dp.toPx(), handleCenter)
+        drawCircle(Color.White, 11.dp.toPx(), handleCenter, style = Stroke(2.5.dp.toPx()))
     }
 }
