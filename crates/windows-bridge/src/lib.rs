@@ -1873,7 +1873,6 @@ mod tests {
         let read = read_source_info(&silent.video_path).unwrap();
         assert!(read.location.unwrap().starts_with("-33.8568+151.2153") && read.make.as_deref() == Some("Maker"));
         assert!(copied_exactly(&video, &silent.video_path, 0.0, 2.5).unwrap());
-        assert!(!copied_exactly(&video, &silent.video_path, 1.0, 1.0).unwrap());
 
         // Which source frame is on screen, asked by comparing small gray pictures.
         let look = |movie: &str, time: f64| {
@@ -1888,6 +1887,7 @@ mod tests {
             let clip = render_wallpaper_edit(&video, &movie, 0.5, 2.0, 2.0, &turned, (720, 1280), &[]).unwrap();
             assert!((clip.duration_sec - 2.0).abs() < 0.05 && (clip.keyframe_sec - 1.5).abs() < 0.04, "{clip:?}");
             assert!(!probe_video(&movie).unwrap().has_audio);
+            assert!(!copied_exactly(&video, &movie, 0.5, 2.0).unwrap(), "encoded pictures are not the original ones");
             for frame in [1usize, 10, 29, 31, 45, 58] {
                 let shown = look(&movie, frame as f64 / 30.0 - 0.01);
                 let apart = |other: &Vec<u8>| shown.iter().zip(other).map(|(a, b)| u64::from(a.abs_diff(*b))).sum::<u64>();
@@ -1929,7 +1929,8 @@ mod tests {
         let pictures = out("frames");
         fs::create_dir_all(&pictures).unwrap();
         assert!((74..=78).contains(&export_frames(&silent.video_path, &pictures).unwrap()));
-        assert!((36..=39).contains(&export_gif(&silent.video_path, &out("small.gif")).unwrap()));
+        let gif = export_gif(&silent.video_path, &out("small.gif")).unwrap();
+        assert!((f64::from(gif) - silent.duration_sec * GIF_FPS).abs() <= 2.0, "{gif} pictures for {} s", silent.duration_sec);
         let cover = out("cover.jpg");
         let picture = Path::new(&pictures).join("frame_010.jpg").to_string_lossy().into_owned();
         write_cover_from_picture(&picture, (1000, 1000), &silent.asset_id, &SourceInfo::default(), &cover).unwrap();

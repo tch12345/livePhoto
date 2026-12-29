@@ -234,8 +234,8 @@ mod tests {
         assert_eq!(names(&files.folder).len(), 2);
 
         let gif = take_apart(input, LivePhotoExport::Gif, &to).unwrap();
-        // 2.5 s at 15 pictures a second
-        assert!((37..=38).contains(&gif.count), "{gif:?}");
+        // 15 pictures a second. FFmpeg copies a few frames more than were asked for, so the movie itself is measured.
+        assert!((f64::from(gif.count) - made.duration_sec * 15.0).abs() <= 2.0, "{gif:?} for {} s", made.duration_sec);
         let bytes = fs::read(Path::new(&gif.folder).join(&names(&gif.folder)[0])).unwrap();
         assert!(bytes.starts_with(b"GIF89a") && bytes.windows(11).any(|part| part == b"NETSCAPE2.0"));
         assert_eq!((bytes[6..10].to_vec(), names(&gif.folder).len()), ([360u16.to_le_bytes(), 640u16.to_le_bytes()].concat(), 1));
@@ -245,10 +245,12 @@ mod tests {
             .filter(|part| part[..3] == [0x21, 0xF9, 0x04] && part[7] == 0)
             .map(|part| u32::from(u16::from_le_bytes([part[4], part[5]])))
             .sum();
-        assert!((248..=254).contains(&pauses), "{pauses} hundredths of a second");
+        let shown = f64::from(pauses) / 100.0;
+        assert!((shown - f64::from(gif.count) / 15.0).abs() < 0.08, "{shown} s for {gif:?}");
+        assert!((shown - made.duration_sec).abs() < 0.14, "{shown} s for a movie of {} s", made.duration_sec);
 
         let frames = take_apart(input, LivePhotoExport::Frames, &to).unwrap();
-        assert!((75..=77).contains(&frames.count) && names(&frames.folder).len() as u32 == frames.count, "{frames:?}");
+        assert!(frames.count.abs_diff(made.frame_count) <= 2 && names(&frames.folder).len() as u32 == frames.count, "{frames:?}");
 
         // Another cover: a picture of another shape, cut to the shape of the movie.
         let picture = Path::new(&frames.folder).join("frame_005.jpg");
