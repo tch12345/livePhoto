@@ -119,7 +119,11 @@ test('translates the wallpaper report and names unknown checks', () => {
 test('every key the app uses exists, and no UI text bypasses the library', () => {
   const { catalogs } = load();
   const html = fs.readFileSync(new URL('../index.html', dir), 'utf8');
-  const app = ['../app.js', '../mock.js'].map((file) => fs.readFileSync(new URL(file, dir), 'utf8')).join('\n');
+  const moduleFiles = walkFiles(new URL('../modules/', dir), '.js');
+  const app = [
+    ...['../app.js', '../mock.js'].map((file) => new URL(file, dir)),
+    ...moduleFiles,
+  ].map((file) => fs.readFileSync(file, 'utf8')).join('\n');
   const used = [
     ...[...html.matchAll(/data-i18n(?:-[a-z-]+)?="([^"]+)"/g)].map((m) => m[1]),
     ...[...app.matchAll(/'([a-z]+\.[A-Za-z_]+)'/g)].map((m) => m[1]).filter((k) => k.split('.')[0] in groups(catalogs.en)),
@@ -273,8 +277,10 @@ test('Android values/strings.xml and values-zh-rCN/strings.xml match and every R
 });
 
 // Quiet by default: a screen shows one short line per thing, and the long explanation sits behind "?".
-const uiText = ['index.html', 'app.js', 'mock.js', 'quiet.js', 'i18n/i18n.js']
-  .map((f) => fs.readFileSync(new URL(`../ui/${f}`, import.meta.url), 'utf8')).join('\n');
+const uiText = [
+  ...['index.html', 'app.js', 'mock.js', 'quiet.js', 'i18n/i18n.js'].map((f) => new URL(`../ui/${f}`, import.meta.url)),
+  ...walkFiles(new URL('../ui/modules/', import.meta.url), '.js'),
+].map((f) => fs.readFileSync(f, 'utf8')).join('\n');
 const helpKeys = new Set([...uiText.matchAll(/data-help="([A-Za-z]+\.[^"$]+)"/g)].map((m) => m[1]).filter((key) => key !== 'some.key')); // an example in quiet.js
 const isTooLong = (code, text) => text.length > (code === 'zh-CN' ? 48 : 96);
 

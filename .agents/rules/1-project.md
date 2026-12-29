@@ -12,7 +12,7 @@ native Mac feel in English and Simplified Chinese.
 
 | Path                                          | Job                                                                                                                             |
 | --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| `ui/index.html`, `app.js`, `styles/` | The whole interface. Plain JS, no framework, no build step, no npm. The order of the stylesheets in `index.html` matters |
+| `ui/index.html`, `modules/`, `app.js`, `styles/` | The whole interface. Plain JS, no framework, no build step, no npm. `modules/` holds feature modules on `window.LP`, `app.js` wires events and boots. The order of stylesheets and scripts in `index.html` matters |
 | `ui/mock.js` | Demo data, used only when the page is opened in a browser |
 | `ui/batch.js`, `ui/undo.js` | The list of several videos, and the steps of Undo and Redo. Both know nothing about the page and are tested with Node |
 | `ui/quiet.js` | `?` help tips, "More" menus and sections that open by themselves. Styles in `styles/quiet.css`; `styles/responsive.css` is loaded last |
