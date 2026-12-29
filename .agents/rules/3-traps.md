@@ -47,6 +47,9 @@ Each of these cost time once. Do not undo the fixes.
 | **Cover in other colours than the movie** | The iPhone app took the cover from a BT.2020 source as it was, but encoded the movie in Rec. 709. The iPhone refused all of them ("Interpolation is gated (brightness)"). The cover of an encoded movie must come from the same decoded frame, in the same colours |
 | **Received Android photos were copied as they were** | A phone's own photo looks different from its video (brightness, crop), so iOS refused it ("gated (brightness)"), and shaky or long videos failed too. Every received photo was still marked "wallpaper ready". `LivePhotoAssembler` now uses `makePair` of the Studio with a frame of the video as the photo; the switch "Fit for Lock Screen" turns that off. Judged on an iPhone, 28 December 2026: old code 3 of 5 refused, new code 5 of 5 passed. Never write a second converter for a new way in |
 | **Metadata on a finer clock than the frames** | The iPhone app wrote `live-photo-info` at 60000 units a second and the frames at 600. A difference of 1/60000 s gave `settlingEffectMetadataIntegrityFailure`. Round both to the 600 clock first |
+| **A sent photo lands between old ones on Android** | Galleries sort by the EXIF date, and the copy kept the old date of the source. Every way to Android sets the dates to now, in the copy only: `set_jpeg_dates_to_now` (Mac, Windows), `encodeFullResJPEG` (iPhone), `JpegDates.kt` (when Android saves). A new way needs it too |
+| **Score 100 beside a warning** | Uneven motion was added to the checks but not to the score. `score_penalty` in `spec/clip-repair.json` is the same for all apps |
+| **HDR encoded without a conversion** | The Windows app looked washed out. The usual tone mapping (hable, mobius) is much brighter than macOS. `to_sdr` in `crates/windows-bridge` and the shader in `GlFrames.kt` copy the curves measured from macOS: HLG light to the power of 0.402, PQ as a share of 205 nits to the power of 0.51 with softer highlights |
 
 ## Lock Screen metadata
 Apple does not document this. It was worked out on 24 December 2026 from Apple's own analyzer in macOS 27.3,
@@ -81,6 +84,9 @@ Update this list when the user confirms something.
 - Framing, collage and motion on a real Android device: only the drawing and timing were checked, on a Mac with fake codecs.
 - Dragging and pinching the picture in the iPhone app.
 - AirDrop to an iPhone, and import into Photos.
-- HDR video: passthrough keeps it, but the re-encoding path reads 8-bit frames and has not been checked.
+- HDR: on the Mac and in the iPhone code a generated HLG clip keeps its brightness, and cover and movie match (28 December 2026). Not checked:
+  a real HDR recording as a wallpaper, HDR on Android devices, and the Windows filters until the Windows job in CI has passed.
+- The Live Photo check in the iPhone app with the real photo picker, and the photo check on a real Android device.
+- Whether a shaky clip will pass: more clips must be judged on an iPhone before the app warns about it. Never guess a limit.
 - The Windows app: its metadata passes the Mac analyzer, but its FFmpeg steps and the app itself have not been run.
 - The DMG is signed ad hoc, not notarized, and built for Apple Silicon only.

@@ -29,7 +29,7 @@ native Mac feel in English and Simplified Chinese.
 | `packaging/`                                | `build-dmg.sh`, `build-windows.ps1`, `build-ios-ipa.sh`, `build-android-apk.sh`, `generate-icon.swift`, `Info.plist`, `*.lproj` permission text |
 | `spec/wallpaper-rules.json` | The Lock Screen limits and example clips. Rust, iPhone, Android and `ui/mock.js` are tested against it. On Android a kept original that is too large only warns |
 | `spec/adjustments.json` | Exact results of framing, collage and motion curves. Rust, iPhone and Android are tested against it |
-| `spec/clip-repair.json` | Expected results for repeated frames, received Android videos and small videos. Rust, iPhone and Android are tested against it (Android: all but `received`) |
+| `spec/clip-repair.json` | Score penalty for uneven motion and expected results for repeated frames, received Android videos and small videos. Rust, iPhone and Android are tested against it (Android: all but `received`) |
 | `tests/i18n.test.mjs`, `tests/qr.test.mjs`  | Language, text, error code, and QR SVG tests |
 | `.github/`                                  | CI, DMG build, test clip generator                                                                                              |
 
@@ -57,7 +57,7 @@ Each video has its own zoom and position (`PanelFraming`), as a share of its pan
   low fps to 30 fps and >60 fps to 60 fps), unless the user turns on "Keep original video". `needed_render` in `commands.rs` decides.
 - Repeated frames (54 or 24 pictures a second stored as 60) are left out and the real ones spaced evenly around the cover, which
   stays in place. `analyze_motion` finds them, `FrameSchedule` in `WallpaperEdit.swift` spaces them. "Keep original video" turns it off.
-  The Mac, Windows (`Repair` in `crates/windows-bridge`), iPhone (`FrameMotion.swift`, `MotionMeter.swift`) and Android apps (the same names in Kotlin) do this. A collage keeps its repeats.
+  The Mac, Windows (`Repair` in `crates/windows-bridge`), iPhone (`FrameMotion.swift`, `MotionMeter.swift`) and Android apps (the same names in Kotlin) do this. In a collage each video is repaired by itself and they meet at 60 fps, because their frame times differ.
 - A curve without framing keeps the video's own shape (`motion_size`); only framing or a collage makes a clip phone-shaped (`ClipEdit::is_framed`).
   Videos below 960 pixels start with a curve and are enlarged with one. A received Android photo is cut and slowed the same way (`received_clip`).
 - `offset` is a share of the phone screen, positive is right and down. `zoom` 1 fills the screen.
@@ -79,6 +79,10 @@ The desktop, iPhone and Android apps have the same framing, collage and motion c
   same videos are encoded or enlarged as on the iPhone; all others, or with "Keep original video", are copied.
   Its screens copy the iPhone design: change both together.
 - "Keep original video" on the iPhone switches all adjustments off.
+
+### Checking a finished Live Photo
+The desktop has the Check page (`live_audit.rs`). The iPhone has the same rules in a shorter form (`LivePhotoChecker.swift`, `evaluateFinished`),
+opened from Recent. Android checks a moving photo as the iPhone would see it (`checkFinishedPhoto`). All only read the photo.
 
 ## Contracts between layers
 
