@@ -96,6 +96,8 @@ if (Get-Command cargo-tauri -ErrorAction SilentlyContinue) {
     Write-Host "==> Tauri CLI not found, building portable app with bundled FFmpeg..."
     Invoke-Checked cargo @("build", "--locked", "--release", "-p", "livephoto-studio")
     Copy-Item "target\release\livephoto-studio.exe" (Join-Path $DistDir "LivePhoto Studio.exe")
+    # The command line, for scripts
+    Copy-Item "target\release\livephoto.exe" (Join-Path $DistDir "livephoto.exe")
     $PortableBin = Join-Path $DistDir "binaries"
     New-Item -ItemType Directory -Force -Path $PortableBin | Out-Null
     Copy-Item $FfmpegExe $PortableBin -Force

@@ -23,6 +23,8 @@ pub struct AppState {
     pub transfer: Arc<Mutex<Option<TransferSession>>>,
     /// Active LAN HTTP server for receiving videos/photos from a phone over Wi-Fi.
     pub upload: Arc<Mutex<Option<UploadSession>>>,
+    /// Files opened from Finder or Explorer that the page has not asked for yet.
+    pub opened: Arc<Mutex<Vec<String>>>,
 }
 
 impl AppState {
@@ -39,6 +41,7 @@ impl AppState {
             open_video: Arc::default(),
             transfer: Arc::default(),
             upload: Arc::default(),
+            opened: Arc::default(),
         })
     }
 }

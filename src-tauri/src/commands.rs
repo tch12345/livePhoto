@@ -220,6 +220,12 @@ pub async fn analyze_clip_motion(
     .map_err(CommandError::internal)?
 }
 
+/// The files opened from Finder or Explorer since the page last asked.
+#[tauri::command]
+pub fn take_opened_files(state: State<'_, AppState>) -> Result<Vec<String>, CommandError> {
+    Ok(std::mem::take(&mut *state.opened.lock().map_err(CommandError::internal)?))
+}
+
 /// Suggests a clip and a cover from the first minute of the video. `None` when it is too short to choose.
 #[tauri::command]
 pub async fn find_best_moment(path: String) -> Result<Option<BestMoment>, CommandError> {

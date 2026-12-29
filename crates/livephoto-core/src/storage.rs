@@ -355,6 +355,10 @@ impl SettingsStore {
         self.change(|settings| settings.folder_name = naming)
     }
 
+    pub fn set_check_updates(&self, enabled: bool) -> Result<AppSettings, StorageError> {
+        self.change(|settings| settings.check_updates = enabled)
+    }
+
     fn change(&self, apply: impl FnOnce(&mut AppSettings)) -> Result<AppSettings, StorageError> {
         let mut settings = match self.load() {
             Err(StorageError::SettingsDamaged { .. }) => AppSettings::default(),

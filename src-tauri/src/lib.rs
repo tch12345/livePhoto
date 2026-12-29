@@ -1,11 +1,16 @@
+mod cli;
 mod commands;
 mod error;
 mod live_tools;
 mod platform;
 mod state;
 mod transfer;
+mod updates;
 
 use state::AppState;
+use tauri::{Emitter, Manager};
+
+pub use cli::run as run_command_line;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -27,6 +32,10 @@ pub fn run() {
             commands::evaluate_wallpaper,
             commands::analyze_clip_motion,
             commands::find_best_moment,
+            commands::take_opened_files,
+            updates::check_for_update,
+            updates::open_download_page,
+            updates::set_check_updates,
             commands::preview_playback,
             commands::audit_live_photo,
             commands::extract_frame_preview,
@@ -67,6 +76,31 @@ pub fn run() {
             commands::get_cache_summary,
             commands::clear_cache,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running LivePhoto Studio");
+        .setup(|app| {
+            // Windows hands over a file as an argument.
+            add_opened(app.handle(), std::env::args().skip(1).filter(|path| std::path::Path::new(path).exists()).collect());
+            platform::offer_finder_service();
+            Ok(())
+        })
+        .build(tauri::generate_context!())
+        .expect("error while running LivePhoto Studio")
+        .run(|_app, _event| {
+            // "Open With", the Finder service, or a file dropped on the Dock icon
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Opened { urls } = _event {
+                let paths = urls.iter().filter_map(|url| url.to_file_path().ok());
+                add_opened(_app, paths.map(|path| path.to_string_lossy().into_owned()).collect());
+            }
+        });
+}
+
+/// Keeps the files until the page asks, because it may still be loading.
+fn add_opened(app: &tauri::AppHandle, paths: Vec<String>) {
+    if paths.is_empty() {
+        return;
+    }
+    if let Ok(mut opened) = app.state::<AppState>().opened.lock() {
+        opened.extend(paths);
+    }
+    let _ = app.emit("opened-files", ());
 }

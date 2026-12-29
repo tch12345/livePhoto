@@ -378,6 +378,9 @@ pub struct AppSettings {
     pub export_dir: Option<String>,
     #[serde(default)]
     pub folder_name: FolderName,
+    /// Ask for a newer version when the app starts. Off until the user turns it on, because it goes over the Internet.
+    #[serde(default)]
+    pub check_updates: bool,
 }
 
 /// How the folder of a new Live Photo is named. A number is added when the name is taken.
@@ -395,7 +398,7 @@ pub enum FolderName {
 
 impl Default for AppSettings {
     fn default() -> Self {
-        Self { schema_version: 1, export_dir: None, folder_name: FolderName::default() }
+        Self { schema_version: 1, export_dir: None, folder_name: FolderName::default(), check_updates: false }
     }
 }
 

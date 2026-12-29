@@ -55,6 +55,7 @@ extern "C" {
         info_json: *const c_char,
     ) -> *mut c_char;
     fn lp_source_info(path: *const c_char) -> *mut c_char;
+    fn lp_offer_finder_service();
     fn lp_export_gif(video: *const c_char, output: *const c_char, fps: f64, longest_side: f64) -> *mut c_char;
     fn lp_export_frames(video: *const c_char, folder: *const c_char) -> *mut c_char;
     fn lp_write_cover_from_picture(
@@ -293,6 +294,12 @@ struct WrittenFiles {
 /// Picture formats that can become a cover, and the format a cover is written in.
 pub const PICTURE_TYPES: &[&str] = &["heic", "heif", "jpg", "jpeg", "png", "tif", "tiff"];
 pub const COVER_TYPE: &str = "heic";
+
+/// Lets Finder show "Create Live Photo" for videos.
+pub fn offer_finder_service() {
+    // SAFETY: takes nothing and only schedules work on the main thread.
+    unsafe { lp_offer_finder_service() }
+}
 
 /// Writes a repeating GIF and returns how many pictures it has.
 pub fn export_gif(video_path: &str, output_path: &str) -> Result<u32, BridgeError> {

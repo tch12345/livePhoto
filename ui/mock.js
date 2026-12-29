@@ -394,6 +394,15 @@ window.createMockBackend = (state) => {
       case 'pick_export_dir':
         mockStore.settings.export_dir = '/Users/demo/Desktop/Live Photos';
         return mockStore.settings.export_dir;
+      case 'take_opened_files':
+        return [];
+      case 'check_for_update':
+        return { current: '0.8.0', newer: null };
+      case 'open_download_page':
+        return null;
+      case 'set_check_updates':
+        mockStore.settings.check_updates = args.enabled;
+        return null;
       case 'set_folder_name':
         mockStore.settings.folder_name = args.naming;
         return { ...mockStore.settings };

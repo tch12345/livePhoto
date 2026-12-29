@@ -1,3 +1,4 @@
+import AppKit
 import AVFoundation
 import CoreImage
 import Foundation
@@ -152,4 +153,22 @@ public func lp_write_cover_from_picture(
     CGImageDestinationAddImage(heic, image, coverProperties(assetIdentifier: String(cString: assetIdPtr), info: .decode(infoPtr)))
     guard CGImageDestinationFinalize(heic) else { return jsonError("write_failed", "Could not write the HEIC file") }
     return jsonSuccess(FilesPayload(count: 1))
+}
+
+/// Answers "Create Live Photo" in the menu of a video in Finder (NSServices in Info.plist).
+private final class FinderService: NSObject {
+    static let shared = FinderService()
+
+    @objc func createLivePhoto(_ pasteboard: NSPasteboard, userData: String, error: AutoreleasingUnsafeMutablePointer<NSString>) {
+        let files = pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
+        guard !files.isEmpty else { return }
+        NSApp.activate(ignoringOtherApps: true)
+        // The same way in as "Open With".
+        NSApp.delegate?.application?(NSApp, open: files)
+    }
+}
+
+@_cdecl("lp_offer_finder_service")
+public func lp_offer_finder_service() {
+    DispatchQueue.main.async { NSApplication.shared.servicesProvider = FinderService.shared }
 }

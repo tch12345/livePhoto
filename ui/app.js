@@ -79,6 +79,7 @@
     auditLoading: false,
     toolRunning: false,
     filmstripId: 0,
+    newerVersion: null,
     edit: { ...NO_EDIT },
     isConverting: false,
     isFindingMoment: false,
@@ -157,6 +158,8 @@
     btnBatchPhotos: $('btn-batch-photos'),
     btnBatchRun: $('btn-batch-run'),
     folderNameSelect: $('folder-name-select'),
+    toggleUpdates: $('toggle-updates'),
+    btnCheckUpdate: $('btn-check-update'),
     btnEmptyIosToAndroid: $('btn-empty-ios-to-android'),
     btnEmptyAndroidToIos: $('btn-empty-android-to-ios'),
     studioWorkspace: $('studio-workspace'),
@@ -3662,7 +3665,43 @@
     renderBatch();
   }
 
+  /** `quiet` is for the check at the start: only a newer version is worth a message. */
+  async function checkForUpdate({ quiet }) {
+    dom.btnCheckUpdate.disabled = true;
+    try {
+      const { newer, current } = await invokeCommand('check_for_update');
+      state.newerVersion = newer;
+      if (newer) showToast(t('updates.found', { version: newer }), 'info');
+      else if (!quiet) showToast(t('updates.newest', { version: current }), 'success');
+    } catch (err) {
+      if (!quiet) showToast(describeError(err), 'error');
+    } finally {
+      dom.btnCheckUpdate.disabled = false;
+      renderSettings();
+    }
+  }
+
+  async function checkAtStart() {
+    if (!isTauri()) return;
+    try {
+      const { check_updates: wanted } = await invokeCommand('get_settings');
+      if (wanted) await checkForUpdate({ quiet: true });
+    } catch (err) {
+      console.error(err); // Settings shows what is wrong when it is opened
+    }
+  }
+
+  /** Files from Finder or Explorer. Some may have arrived before the page was ready. */
+  async function openFromSystem() {
+    const paths = await invokeCommand('take_opened_files');
+    if (paths.length > 0) openDropped(paths);
+  }
+
   async function setupDragAndDrop() {
+    if (isTauri()) {
+      await window.__TAURI__.event.listen('opened-files', openFromSystem);
+      await openFromSystem();
+    }
     // Tauri v2 native window drag-drop events
     if (window.__TAURI__?.event?.listen) {
       try {
@@ -3751,6 +3790,12 @@
     dom.btnOpenExport.disabled = !settings;
     dom.btnResetExport.hidden = !settings?.export_dir;
     dom.folderNameSelect.value = settings?.folder_name ?? 'name_first';
+    dom.toggleUpdates.checked = Boolean(settings?.check_updates);
+    dom.btnCheckUpdate.textContent = state.newerVersion ? t('updates.open', { version: state.newerVersion }) : t('updates.check');
+    dom.settingsCacheTotal.textContent = size(cache?.total_bytes);
+    dom.settingsCacheImports.textContent = size(cache?.imports_bytes);
+    dom.settingsCacheStaging.textContent = size(cache?.staging_bytes);
+    dom.btnClearCache.disabled = state.isClearingCache || !cache?.file_count;
   }
 
   async function chooseExportFolder() {
@@ -3930,6 +3975,19 @@
       if (button.dataset.batch === 'retry') batch.retry(id);
       else if (button.dataset.batch === 'remove') batch.remove(id);
       else loadVideoPath(batch.items.find((item) => item.id === id).path);
+    });
+    dom.toggleUpdates.addEventListener('change', async () => {
+      try {
+        await invokeCommand('set_check_updates', { enabled: dom.toggleUpdates.checked });
+        state.settings = { ...state.settings, check_updates: dom.toggleUpdates.checked };
+      } catch (err) {
+        renderSettings();
+        showToast(t('error.saveSettings', { error: describeError(err) }), 'error');
+      }
+    });
+    dom.btnCheckUpdate.addEventListener('click', () => {
+      if (state.newerVersion) invokeCommand('open_download_page').catch((err) => showToast(describeError(err), 'error'));
+      else checkForUpdate({ quiet: false });
     });
     dom.folderNameSelect.addEventListener('change', async () => {
       try {
@@ -4302,7 +4360,8 @@
     setupTimelineInteractions();
     setupAdjustInteractions();
     setupMotionXYPad();
-    setupDragAndDrop();
+    setupDragAndDrop().catch(console.error);
+    checkAtStart();
     setupKeyboardShortcuts();
     renderPlatformUI();
     updateLockScreenClock();

@@ -1124,6 +1124,9 @@ pub fn write_high_res_cover(
 pub const PICTURE_TYPES: &[&str] = &["jpg", "jpeg", "png"];
 pub const COVER_TYPE: &str = "jpg";
 
+/// Only Finder has this. Explorer opens a video through "Open with".
+pub fn offer_finder_service() {}
+
 /// Writes a repeating GIF and returns how many pictures it has.
 pub fn export_gif(video_path: &str, output_path: &str) -> Result<u32, BridgeError> {
     let filter = format!(
