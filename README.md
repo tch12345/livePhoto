@@ -148,5 +148,8 @@ We gratefully acknowledge the following open-source projects, technical articles
 ---
 
 ## License
-- Main project source code is licensed under the **MIT License**.
-- FFmpeg 9.1 bundled inside the Windows installer is licensed under **GPLv3**; see [`docs/archive/windows-ffmpeg-bundling.md`](docs/archive/windows-ffmpeg-bundling.md) for source and compliance details.
+- This project is licensed under **CC BY-NC-SA 4.0 (Attribution-NonCommercial-ShareAlike 4.0)** — see [`LICENSE`](LICENSE).
+  - **Free for personal & non-commercial use**;
+  - **ShareAlike**: any modified or derivative work must remain open-source under the same license with attribution;
+  - **NonCommercial**: commercial use, reselling, or closed-source monetization is prohibited without written permission from the author.
+- FFmpeg 9.1 bundled inside the Windows installer as a separate executable remains licensed under **GPLv3**; see [`docs/archive/windows-ffmpeg-bundling.md`](docs/archive/windows-ffmpeg-bundling.md) for source and compliance details.
