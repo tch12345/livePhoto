@@ -4,6 +4,7 @@ mod quicktime_meta;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Mutex;
 
 use livephoto_core::{
     ClipEdit, CollageLayout, ConversionResult, DeviceVideoItem, EditedClip, ImportOutcome,
@@ -228,6 +229,49 @@ fn parse_fraction(s: &str) -> Option<f64> {
     }
 }
 
+/// Filters that make an HDR video fit for ordinary colours, nothing for others. Without them the colours look washed out.
+/// The curves were measured from macOS on 16 grey steps (28 December 2026): HLG light goes to the power of 0.402; PQ light
+/// is a share of 205 nits with softer highlights, to the power of 0.51. FFmpeg has no such curves, so the light is stored
+/// with gamma 2.2 in 16 bits and a table does the rest.
+fn to_sdr(path: &str) -> String {
+    match color_transfer(path).as_deref() {
+        Some("arib-std-b67") => sdr_filter(1000, "pow(val/maxval,0.8844)"),
+        Some("smpte2084") => {
+            let light = "pow(val/maxval,2.2)*10000/205";
+            sdr_filter(10_000, &format!("pow(if(lt({light},0.4),{light},1-0.6*exp((0.4-{light})/0.6)),0.51)"))
+        }
+        _ => String::new(),
+    }
+}
+
+fn sdr_filter(brightest: u32, curve: &str) -> String {
+    format!(
+        "zscale=t=linear:npl={brightest},format=gbrpf32le,zscale=p=bt709:t=bt470m,format=gbrp16le,\
+         lutrgb=r='maxval*{curve}':g='maxval*{curve}':b='maxval*{curve}',\
+         setparams=color_trc=bt709,zscale=m=bt709:r=limited,format=yuv420p,"
+    )
+}
+
+fn color_transfer(path: &str) -> Option<String> {
+    let args = ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=color_transfer", "-of", "default=nk=1:nw=1", path];
+    let found = run_command_checked("ffprobe", &args, "probe_failed").ok()?;
+    Some(String::from_utf8_lossy(&found).lines().next()?.trim().to_string())
+}
+
+/// [`to_sdr`] for the preview. The last answer is kept, because scrubbing asks for many frames of one video.
+fn preview_to_sdr(path: &str) -> String {
+    static LAST: Mutex<Option<(String, String)>> = Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    match last.as_ref() {
+        Some((known, filter)) if known == path => filter.clone(),
+        _ => {
+            let filter = to_sdr(path);
+            *last = Some((path.to_string(), filter.clone()));
+            filter
+        }
+    }
+}
+
 pub fn extract_frame_preview(
     path: &str,
     time_sec: f64,
@@ -235,9 +279,9 @@ pub fn extract_frame_preview(
 ) -> Result<FramePreview, BridgeError> {
     let t = format!("{:.3}", time_sec.max(0.0));
     let scale = if max_width > 0 {
-        format!("scale='min({max_width},iw)':-2")
+        format!("{}scale='min({max_width},iw)':-2", preview_to_sdr(path))
     } else {
-        "null".to_string()
+        format!("{}null", preview_to_sdr(path))
     };
 
     let bytes = run_command_checked(
@@ -539,6 +583,8 @@ pub fn convert_video_to_live_photo(
             &format!("{seek:.4}"),
             "-i",
             movie_str,
+            "-vf",
+            &format!("{}null", to_sdr(movie_str)),
             "-frames:v",
             "1",
             "-q:v",
@@ -816,7 +862,10 @@ pub fn render_wallpaper_edit(
                 _ => None,
             });
         }
-        let filter = collage_filter((width, height), panel_count, source.fps, length, cover, &sanitized, &repairs);
+        let mut filter = collage_filter((width, height), panel_count, source.fps, length, cover, &sanitized, &repairs);
+        for (index, video) in std::iter::once(video_path).chain(sanitized.collage_videos.iter().map(String::as_str)).enumerate() {
+            filter = filter.replace(&format!("[{index}:v]"), &format!("[{index}:v]{}", to_sdr(video)));
+        }
         let mut args: Vec<String> = vec![
             "-y".into(),
             "-v".into(),
@@ -872,7 +921,8 @@ pub fn render_wallpaper_edit(
             cover,
             &sanitized,
             repair.as_ref(),
-        );
+        )
+        .replace("[0:v]", &format!("[0:v]{}", to_sdr(video_path)));
 
         run_command_checked(
             "ffmpeg",
@@ -940,7 +990,8 @@ pub fn write_high_res_cover(
     if let Some(clip_edit) = edit {
         let canvas = livephoto_core::high_res_cover_canvas(source.width, source.height);
         let static_edit = ClipEdit { settle: 0.0, ..clip_edit.sanitized() };
-        let filter = edit_filter((source.width, source.height), canvas, 30.0, 1.0, 0.5, &static_edit, None);
+        let filter = edit_filter((source.width, source.height), canvas, 30.0, 1.0, 0.5, &static_edit, None)
+            .replace("[0:v]", &format!("[0:v]{}", to_sdr(source_video_path)));
         run_command_checked(
             "ffmpeg",
             &[
@@ -974,6 +1025,8 @@ pub fn write_high_res_cover(
                 &seek,
                 "-i",
                 source_video_path,
+                "-vf",
+                &format!("{}null", to_sdr(source_video_path)),
                 "-frames:v",
                 "1",
                 "-q:v",
@@ -1590,6 +1643,55 @@ mod tests {
         assert!((clip.duration_sec - 2.5).abs() < 0.06, "collage: {} s", clip.duration_sec);
         let after = analyze_clip_motion(&movie, 0.0, 2.5).unwrap();
         assert!(after.frozen_frames <= 2, "collage: {after:?}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// HDR must come out as bright as on the Mac, in the movie, the cover and the preview.
+    #[test]
+    fn blackbox_ffmpeg_hdr_is_as_bright_as_on_the_mac() {
+        if std::env::var_os("LP_BLACKBOX_VIDEO").is_none()
+            || hidden_command(find_tool("ffmpeg")).arg("-version").output().is_err()
+        {
+            eprintln!("Skipping blackbox_ffmpeg_hdr (LP_BLACKBOX_VIDEO not set or FFmpeg not installed)");
+            return;
+        }
+        // What the Mac app writes for 16 grey steps from black to the brightest HLG white.
+        const MAC: [i32; 16] = [0, 9, 22, 32, 42, 52, 62, 72, 83, 95, 110, 129, 152, 180, 214, 255];
+        let dir = std::env::temp_dir().join(format!("lp-ffmpeg-hdr-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = |name: &str| dir.join(name).to_string_lossy().into_owned();
+        let source = path("hdr.mov");
+        run_command_checked("ffmpeg", &["-y", "-v", "error", "-f", "lavfi", "-i",
+            "color=black:size=720x1280:rate=30:duration=3,format=yuv420p10le,geq=lum='64+876*floor(Y/80)/15':cb=512:cr=512,\
+             setparams=range=tv:color_primaries=bt2020:color_trc=arib-std-b67:colorspace=bt2020nc",
+            "-c:v", "libx265", "-crf", "10", "-tag:v", "hvc1", "-color_primaries", "bt2020", "-color_trc", "arib-std-b67",
+            "-colorspace", "bt2020nc", "-x265-params", "colorprim=bt2020:transfer=arib-std-b67:colormatrix=bt2020nc", &source],
+            "write_failed").unwrap();
+        assert!(probe_video(&source).unwrap().is_hdr);
+
+        let check = |name: &str, picture: &str| {
+            let greys = run_command_checked("ffmpeg", &["-v", "error", "-i", picture, "-frames:v", "1", "-vf",
+                "scale=720:1280,format=rgb24", "-f", "rawvideo", "-"], "frame_failed").unwrap();
+            for (step, wanted) in MAC.iter().enumerate() {
+                let green = i32::from(greys[((step * 80 + 40) * 720 + 360) * 3 + 1]);
+                assert!((green - wanted).abs() <= 6, "{name}, step {step}: {green} instead of {wanted}");
+            }
+        };
+        let movie = path("sdr.mov");
+        let edit = ClipEdit { settle: 0.5, ..ClipEdit::UNCHANGED };
+        let clip = render_wallpaper_edit(&source, &movie, 0.0, 2.5, 1.5, &edit, (720, 1280), &[]).unwrap();
+        assert!(!probe_video(&movie).unwrap().is_hdr);
+        check("movie", &movie);
+        let made = convert_video_to_live_photo(&movie, &path("out"), 0.0, clip.duration_sec, clip.keyframe_sec, true).unwrap();
+        check("cover", &made.image_path);
+        write_high_res_cover(&source, 1.5, &made.asset_id, None, &made.image_path, &made.pvt_path).unwrap();
+        check("large cover", &made.image_path);
+        assert!(extract_frame_preview(&source, 1.0, 360).unwrap().data_url.len() > 1000);
+
+        // A collage takes the same way for each of its videos.
+        let collage = ClipEdit { collage_videos: vec![source.clone()], ..ClipEdit::UNCHANGED };
+        render_wallpaper_edit(&source, &movie, 0.0, 2.5, 1.5, &collage, ClipEdit::CANVAS, &[]).unwrap();
+        assert!(!probe_video(&movie).unwrap().is_hdr);
         let _ = fs::remove_dir_all(&dir);
     }
 

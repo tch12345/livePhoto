@@ -1387,6 +1387,42 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    /// HDR is written as an ordinary video. The movie and the cover must show the same colours, or iOS refuses the pair.
+    // The clip is made with Swift. windows-bridge has the same test with FFmpeg.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn blackbox_hdr_keeps_its_brightness() {
+        if std::env::var("LP_BLACKBOX_VIDEO").is_err() {
+            eprintln!("Skipping blackbox_hdr (LP_BLACKBOX_VIDEO not set)");
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("lp-hdr-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("hdr.mov").to_string_lossy().into_owned();
+        let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../.github/scripts/make-hdr-clip.swift");
+        assert!(std::process::Command::new("swift").args([script, &source]).status().unwrap().success());
+        assert!(platform::probe_video(&source).unwrap().is_hdr);
+        for (name, zoom) in [("motion", 1.0), ("framed", 1.2)] {
+            let request = ConversionRequest {
+                video_path: source.clone(),
+                start_sec: 0.0,
+                duration_sec: 2.5,
+                keyframe_sec: 1.5,
+                lossless_passthrough: false,
+                output_dir: None,
+                edit: Some(ClipEdit { settle: SMOOTH_STRENGTH, zoom, ..ClipEdit::UNCHANGED }),
+            };
+            let made = convert_into_staging(&request, &dir.join(name)).unwrap();
+            assert!(!platform::probe_video(&made.video_path).unwrap().is_hdr, "{name}");
+            if let Ok(out) = std::env::var("LP_HDR_OUT") {
+                fs::copy(&made.video_path, format!("{out}/{name}.mov")).unwrap();
+                fs::copy(&made.image_path, format!("{out}/{name}.heic")).unwrap();
+                println!("{name} main frame {}", made.keyframe_offset_sec);
+            }
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     /// A stuttering video must not stutter inside a collage either, and the smooth one beside it stays smooth.
     // The clip is made with Swift. windows-bridge has the same test with FFmpeg.
     #[cfg(target_os = "macos")]

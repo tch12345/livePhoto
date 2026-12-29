@@ -379,13 +379,13 @@ internal object GlShaders {
             vec3 high = (exp((v - 0.55991073) / 0.17883277) + 0.28466892) / 12.0;
             vec3 scene = mix(low, high, step(0.5, v));
             float y = dot(scene, vec3(0.2627, 0.6780, 0.0593));
-            return scene * pow(max(y, 0.0001), 0.2) * 1000.0 / 203.0;
+            return scene * pow(max(y, 0.0001), 0.2);
         }
 
         vec3 pq(vec3 v) {
             vec3 p = pow(v, vec3(1.0 / 78.84375));
             vec3 n = max(p - 0.8359375, 0.0) / (18.8515625 - 18.6875 * p);
-            return pow(n, vec3(1.0 / 0.1593017578125)) * 10000.0 / 203.0;
+            return pow(n, vec3(1.0 / 0.1593017578125)) * 10000.0 / 205.0;
         }
 
         void main() {
@@ -395,9 +395,9 @@ internal object GlShaders {
                 vec3 light = transfer == 1 ? hlg(color) : pq(color);
                 light = mat3(1.6605, -0.1246, -0.0182, -0.5876, 1.1329, -0.1006, -0.0728, -0.0083, 1.1187) * light;
                 light = max(light, 0.0);
-                float peak = max(max(light.r, light.g), max(light.b, 0.0001));
-                float calm = peak < 0.6 ? peak : 1.0 - 0.4 * exp((0.6 - peak) / 0.4);
-                color = pow(light * calm / peak, vec3(1.0 / 2.2));
+                // The curves of macOS, measured on 16 grey steps. The Windows app has the same ones (to_sdr).
+                vec3 soft = mix(light, 1.0 - 0.6 * exp((0.4 - light) / 0.6), step(0.4, light));
+                color = transfer == 1 ? pow(min(light, 1.0), vec3(0.402)) : pow(soft, vec3(0.51));
             }
             gl_FragColor = vec4(color, 1.0);
         }
