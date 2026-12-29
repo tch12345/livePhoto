@@ -14,26 +14,30 @@ object BrightnessGrid {
      * Every pixel counts: with fewer samples, compression noise hides some of the repeated frames.
      * [readRow] fills an array with the brightness of one row. Returns null for a picture smaller than the grid.
      */
-    fun of(width: Int, height: Int, readRow: (Int, ByteArray) -> Unit): FloatArray? {
-        if (width < COLUMNS || height < ROWS) return null
+    fun of(width: Int, height: Int, readRow: (Int, ByteArray) -> Unit): FloatArray? =
+        if (width < COLUMNS || height < ROWS) null else shrunk(width, height, COLUMNS, ROWS, readRow)
+
+    /** The average brightness in [columns] by [rows] blocks. A smaller picture repeats some of its pixels. */
+    fun shrunk(width: Int, height: Int, columns: Int, rows: Int, readRow: (Int, ByteArray) -> Unit): FloatArray {
         val line = ByteArray(width)
-        val sums = LongArray(COLUMNS)
-        val grid = FloatArray(COLUMNS * ROWS)
-        for (row in 0 until ROWS) {
-            val top = row * height / ROWS
-            val bottom = (row + 1) * height / ROWS
+        val lefts = IntArray(columns) { it * width / columns }
+        val rights = IntArray(columns) { maxOf(lefts[it] + 1, (it + 1) * width / columns) }
+        val sums = LongArray(columns)
+        val grid = FloatArray(columns * rows)
+        for (row in 0 until rows) {
+            val top = row * height / rows
+            val bottom = maxOf(top + 1, (row + 1) * height / rows)
             sums.fill(0)
             for (y in top until bottom) {
                 readRow(y, line)
-                for (column in 0 until COLUMNS) {
+                for (column in 0 until columns) {
                     var sum = 0
-                    for (x in column * width / COLUMNS until (column + 1) * width / COLUMNS) sum += line[x].toInt() and 0xff
+                    for (x in lefts[column] until rights[column]) sum += line[x].toInt() and 0xff
                     sums[column] += sum.toLong()
                 }
             }
-            for (column in 0 until COLUMNS) {
-                val across = (column + 1) * width / COLUMNS - column * width / COLUMNS
-                grid[row * COLUMNS + column] = sums[column].toFloat() / ((bottom - top) * across)
+            for (column in 0 until columns) {
+                grid[row * columns + column] = sums[column].toFloat() / ((bottom - top) * (rights[column] - lefts[column]))
             }
         }
         return grid

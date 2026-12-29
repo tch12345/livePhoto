@@ -49,7 +49,9 @@ import com.livephotostudio.bridge.domain.TransferProtocol
 import com.livephotostudio.bridge.domain.fixedTrimWindow
 import com.livephotostudio.bridge.domain.formatSecondsMs
 import com.livephotostudio.bridge.domain.leadInFrames
+import com.livephotostudio.bridge.ui.BridgeUiEvent
 import com.livephotostudio.bridge.ui.BridgeUiState
+import com.livephotostudio.bridge.ui.batch.batchSummary
 import com.livephotostudio.bridge.ui.components.AppCard
 import com.livephotostudio.bridge.ui.components.AppSwitch
 import com.livephotostudio.bridge.ui.components.FoldOut
@@ -209,15 +211,12 @@ private fun checkText(
     }
 }
 
+/** How the photo is written. A switch for something the video does not have is left out. */
 @Composable
-internal fun OutputModeCard(state: BridgeUiState, onChange: (Boolean) -> Unit) = AppCard {
-    val title = stringResource(R.string.keep_title)
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
-            Text(title, style = Type.subheadline.weight(FontWeight.Medium), modifier = Modifier.weight(1f, fill = false))
-            HelpTip(R.string.keep_help)
-        }
-        AppSwitch(state.studioKeepOriginal, onChange, title, enabled = !state.isCreating)
+internal fun OutputCard(state: BridgeUiState, video: StudioVideoInfo, onEvent: (BridgeUiEvent) -> Unit) = AppCard {
+    val enabled = !state.isCreating
+    SwitchRow(R.string.keep_title, R.string.keep_help, state.studioKeepOriginal, enabled) {
+        onEvent(BridgeUiEvent.StudioKeepOriginalChanged(it))
     }
     Text(
         stringResource(if (state.willEncode) R.string.keep_encoded else R.string.keep_copied),
@@ -225,6 +224,34 @@ internal fun OutputModeCard(state: BridgeUiState, onChange: (Boolean) -> Unit) =
         color = App.colors.secondary,
     )
     if (state.isTooSmall) Text(stringResource(R.string.keep_small), style = Type.caption, color = App.colors.orange)
+    if (video.hasAudio) {
+        SwitchRow(R.string.sound_title, R.string.sound_help, state.studioRemoveSound || state.cannotHaveSound, enabled && !state.cannotHaveSound) {
+            onEvent(BridgeUiEvent.StudioRemoveSoundChanged(it))
+        }
+    }
+    if (!video.source.isEmpty) {
+        SwitchRow(R.string.info_title, R.string.info_help, state.studioKeepInfo, enabled) {
+            onEvent(BridgeUiEvent.StudioKeepInfoChanged(it))
+        }
+        // What was found, because a video often names only one of them.
+        Text(
+            listOfNotNull(video.source.place?.let { stringResource(R.string.info_place) }, video.source.camera).joinToString(" · "),
+            style = Type.caption,
+            color = App.colors.secondary,
+        )
+    }
+}
+
+@Composable
+internal fun SwitchRow(titleRes: Int, helpRes: Int, checked: Boolean, enabled: Boolean, onChange: (Boolean) -> Unit) {
+    val title = stringResource(titleRes)
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+            Text(title, style = Type.subheadline.weight(FontWeight.Medium), modifier = Modifier.weight(1f, fill = false))
+            HelpTip(helpRes)
+        }
+        AppSwitch(checked, onChange, title, enabled = enabled)
+    }
 }
 
 @Composable
@@ -273,7 +300,7 @@ internal fun ResultCard(
 
 /** The verdict and the Create button. It stays at the lower edge, so both are always in view. */
 @Composable
-internal fun CreateBar(state: BridgeUiState, onCreate: () -> Unit) = Box(
+internal fun CreateBar(state: BridgeUiState, onOpenBatch: () -> Unit, onCreate: () -> Unit) = Box(
     Modifier.fillMaxWidth().background(App.colors.card),
     contentAlignment = Alignment.Center,
 ) {
@@ -314,9 +341,14 @@ internal fun CreateBar(state: BridgeUiState, onCreate: () -> Unit) = Box(
                     )
                 }
             }
+            if (state.isBatchRunning) {
+                // The encoder is busy, so this video has to wait.
+                PillButton(batchSummary(state), onOpenBatch, Modifier.fillMaxWidth(), height = 50.dp, textStyle = Type.headline)
+                return@Column
+            }
             PillButton(
                 stringResource(R.string.create_button), onCreate, Modifier.fillMaxWidth(),
-                style = PillStyle.PRIMARY, height = 50.dp, textStyle = Type.headline, enabled = !state.isProbing,
+                style = PillStyle.PRIMARY, height = 50.dp, textStyle = Type.headline, enabled = !state.isProbing && !state.isBatchSaving,
             )
         }
     }

@@ -2,14 +2,10 @@ package com.livephotostudio.bridge.media
 
 import android.content.Context
 import android.graphics.Bitmap
-import android.net.Uri
-import android.os.Handler
-import android.os.HandlerThread
 import com.livephotostudio.bridge.domain.StudioVideoInfo
-import java.io.Closeable
+import com.livephotostudio.bridge.domain.previewPlaces
 import kotlin.math.exp
 import kotlin.math.max
-import kotlin.math.min
 import kotlin.math.roundToInt
 
 /** Small frames of a video for the preview, ready to be drawn at any speed. Times are seconds from its start. */
@@ -28,62 +24,32 @@ internal object PreviewLoader {
     /** More frames than this a second cannot be seen in a small preview. */
     private const val SHORTEST_STEP = 1 / 31.0
 
+    /** [stored] are the times of frames in the file, and [shown] which of them is shown when, up to the main frame. */
     fun load(
         context: Context,
         video: StudioVideoInfo,
-        startUs: Long,
-        endUs: Long,
+        stored: List<Long>,
+        shown: List<Pair<Int, Double>>,
         longSide: Int,
         withBackdrops: Boolean,
         checkpoint: () -> Unit,
     ): PreviewClip {
-        val callbacks = HandlerThread("studio-preview").apply { start() }
-        val open = ArrayList<Closeable>()
-        fun <T : Closeable> T.kept(): T = also { open += it }
-        try {
-            val gl = GlContext(null).kept()
-            val shrink = min(1.0, longSide.toDouble() / max(video.displayWidth, video.displayHeight))
-            val divider = if (shrink <= 0.5) 2 else 1
-            val source = VideoFrames(
-                context, Uri.parse(video.uriString), startUs, endUs,
-                width = max(1, video.displayWidth / divider),
-                height = max(1, video.displayHeight / divider),
-                rotationDegrees = video.normalizedRotation,
-                mipmaps = gl.hasMipmaps,
-                callbacks = Handler(callbacks.looper),
-            ).kept()
-            val small = GlPicture(
-                max(1, (video.displayWidth * shrink).roundToInt()),
-                max(1, (video.displayHeight * shrink).roundToInt()),
-            ).kept()
-            val mixer = GlProgram(GlShaders.MIX).kept()
-
-            val times = ArrayList<Double>()
-            val frames = ArrayList<Bitmap>()
-            val backdrops = ArrayList<Bitmap>()
-            source.times.forEachIndexed { index, time ->
-                checkpoint()
-                val shown = source.show(time, blended = false)
-                // The last one is the main frame, so it is always kept.
-                if (times.isNotEmpty() && time - times.last() < SHORTEST_STEP && index != source.times.lastIndex) return@forEachIndexed
-                small.drawInto(clear = false) {
-                    mixer.use()
-                    mixer.picture("first", 0, shown.first.texture)
-                    mixer.picture("second", 1, shown.first.texture)
-                    mixer.set("share", 0f)
-                    mixer.set("light", 1f)
-                    mixer.fill(FrameComposer.whole(small), small.width, small.height)
-                }
-                val picture = small.toBitmap()
-                times += time
-                frames += picture
-                if (withBackdrops) backdrops += blurredBackdrop(picture)
-            }
-            return PreviewClip(times, frames, backdrops)
-        } finally {
-            open.asReversed().forEach { runCatching { it.close() } }
-            callbacks.quitSafely()
+        // Pictures this small can all stay in memory, so each is decoded once, forwards, whatever the direction.
+        val places = previewPlaces(shown.map { it.second }, SHORTEST_STEP).map { shown[it] }
+        val needed = places.map { it.first }.distinct().sorted()
+        val pictures = HashMap<Int, Bitmap>()
+        val backdrops = HashMap<Int, Bitmap>()
+        PictureReader.read(
+            context, video, needed.map { stored[it] }, longSide, mustBeComplete = false, checkpoint = checkpoint,
+        ) { place, picture ->
+            pictures[needed[place]] = picture
+            if (withBackdrops) backdrops[needed[place]] = blurredBackdrop(picture)
         }
+        return PreviewClip(
+            places.map { it.second },
+            places.map { pictures.getValue(it.first) },
+            if (withBackdrops) places.map { backdrops.getValue(it.first) } else emptyList(),
+        )
     }
 }
 

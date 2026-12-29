@@ -12,6 +12,8 @@
     <!-- Studio: start -->
     <string name="studio_close">关闭视频</string>
     <string name="studio_change">更换视频</string>
+    <string name="edit_undo">撤销</string>
+    <string name="edit_redo">重做</string>
     <string name="menu_photos">从相册选择</string>
     <string name="menu_files">从“文件”打开</string>
     <string name="empty_title">制作动态照片</string>
@@ -67,6 +69,8 @@
     <string name="adjust_size">大小</string>
     <string name="adjust_fill">铺满屏幕</string>
     <string name="adjust_fit">显示完整画面</string>
+    <string name="adjust_turn">旋转 90°</string>
+    <string name="adjust_mirror">左右翻转</string>
     <string name="adjust_background">背景</string>
     <string name="adjust_blur">模糊</string>
     <string name="adjust_black">黑色</string>
@@ -75,6 +79,11 @@
     <string name="curve_fast_start">先快后慢</string>
     <string name="curve_fast_end">先慢后快</string>
     <string name="curve_smooth">平滑 S 形</string>
+    <string name="playback_title">播放方向</string>
+    <string name="playback_forward">正放</string>
+    <string name="playback_reverse">倒放</string>
+    <string name="playback_bounce">来回</string>
+    <string name="playback_help">倒放会从后往前播放片段。来回会先播放前半段，再倒回来。两者都会编码一次，并且没有声音。拼贴始终正放。</string>
     <string name="collage_stacked">上下横排</string>
     <string name="collage_side_by_side">左右竖排</string>
     <string name="collage_add">添加视频</string>
@@ -127,6 +136,11 @@
     <string name="keep_encoded">将编码一次以适配 iPhone 锁屏</string>
     <string name="keep_copied">原样复制，画质无损</string>
     <string name="keep_small">视频较小：在 iPhone 锁屏上可能无法播放动态</string>
+    <string name="sound_title">去除声音</string>
+    <string name="sound_help">生成的动态照片没有声音，画面不变。倒放或来回播放的片段始终没有声音。</string>
+    <string name="info_title">保留地点和相机</string>
+    <string name="info_help">打开：照片沿用视频的地点和相机。关闭：两者都不写入。日期始终使用今天，新照片就不会埋在旧照片里。安卓可能会对应用隐藏视频的地点。</string>
+    <string name="info_place">地点</string>
     <string name="create_button">生成动态照片</string>
     <string name="create_copying">正在复制视频…</string>
     <string name="create_encoding">正在编码视频…</string>
@@ -146,6 +160,40 @@
     <string name="studio_error_create">无法生成动态照片：%1$s</string>
     <string name="studio_error_preview">无法播放预览。</string>
 
+    <!-- 工作台：最佳片段 -->
+    <string name="best_moment">寻找最佳片段</string>
+    <string name="best_moment_searching">正在查找…</string>
+    <string name="best_moment_hint">在前一分钟内寻找动作流畅、主画面清晰的片段。</string>
+    <string name="best_moment_found">片段已从 %1$s 秒开始</string>
+    <string name="best_moment_none">视频太短，没有可选片段</string>
+
+    <!-- 多个视频 -->
+    <string name="batch_title">批量</string>
+    <string name="batch_close">关闭</string>
+    <string name="batch_choose">多个视频…</string>
+    <string name="batch_help">每个视频按推荐片段生成一张动态照片。想自己选择时刻或取景，请在工作台打开。完成的照片会暂存在 App 中，直到添加到相册。转换时请保持 App 打开。</string>
+    <string name="batch_summary">已完成 %1$d/%2$d</string>
+    <string name="batch_waiting">等待中</string>
+    <string name="batch_working">正在转换…</string>
+    <plurals name="batch_convert_all">
+        <item quantity="other">转换 %1$d 个视频</item>
+    </plurals>
+    <string name="batch_stop">停止</string>
+    <string name="batch_stopping">完成当前视频后停止…</string>
+    <string name="batch_retry">重试</string>
+    <string name="batch_edit">在工作台打开</string>
+    <string name="batch_remove">移除</string>
+    <string name="batch_clear">清空列表</string>
+    <string name="batch_remove_question">这张照片还没有添加到相册，要移除吗？</string>
+    <string name="batch_clear_question">要清空整个列表吗？</string>
+    <string name="batch_clear_unsaved_question">要清空列表并删除尚未添加到相册的照片吗？</string>
+    <string name="batch_add">添加视频…</string>
+    <string name="batch_save_all">全部添加到相册</string>
+    <plurals name="batch_saved">
+        <item quantity="other">已将 %1$d 张动态照片添加到相册</item>
+    </plurals>
+    <string name="batch_save_failed">无法添加到相册：%1$s</string>
+
     <!-- Recent -->
     <string name="recent_count">共 %1$d 条记录</string>
     <string name="recent_clear">清空</string>
@@ -160,7 +208,24 @@
     <string name="recent_source_received">已接收</string>
     <string name="recent_not_iphone">在 iPhone 锁屏上可能不会动</string>
     <string name="recent_not_samsung">在三星相册中可能不会动</string>
-    <string name="recent_share_a11y">用二维码发送 %1$s</string>
+    <string name="recent_more_a11y">%1$s 的更多操作</string>
+    <string name="tools_files">存储照片和视频</string>
+    <string name="tools_gif">存储 GIF</string>
+    <string name="tools_frames">存储所有画面</string>
+    <string name="tools_cover">更换封面…</string>
+    <string name="tools_cover_picker">选择其他图片</string>
+    <string name="tools_cover_note">如果封面与视频差别较大，iPhone 锁屏可能不会播放动态。</string>
+    <string name="tools_cover_save">另存为新照片</string>
+    <string name="tools_working">正在处理…</string>
+    <string name="tools_share">分享</string>
+    <string name="tools_close">关闭</string>
+    <string name="tools_error">无法完成：%1$s</string>
+    <string name="tools_done_files">照片和视频已存储</string>
+    <string name="tools_done_gif">GIF 已存储</string>
+    <plurals name="tools_done_frames">
+        <item quantity="other">已存储 %1$d 张图片</item>
+    </plurals>
+    <string name="tools_done_cover">已另存为新的动态照片</string>
     <string name="error_open_gallery">相册无法打开这张照片。</string>
 
     <!-- Transfer -->

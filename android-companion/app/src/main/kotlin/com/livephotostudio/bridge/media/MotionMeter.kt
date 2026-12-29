@@ -11,11 +11,15 @@ import android.os.SystemClock
 import com.livephotostudio.bridge.domain.BrightnessGrid
 import com.livephotostudio.bridge.domain.FrameChange
 import com.livephotostudio.bridge.domain.FrameMotion
+import com.livephotostudio.bridge.domain.FrameScan
+import com.livephotostudio.bridge.domain.ScannedFrame
+import com.livephotostudio.bridge.domain.bestMoment
 import java.io.IOException
 import kotlin.math.abs
 import kotlin.math.max
+import kotlin.math.min
 
-/** Measures how much every frame of a clip differs from the one before it. */
+/** Decodes frames to measure them, without drawing them. */
 internal object MotionMeter {
     /** [times] are seconds from the start of the clip, as in [EditRenderer]. */
     class Reading(val motion: FrameMotion, times: List<Double>) {
@@ -24,17 +28,57 @@ internal object MotionMeter {
 
     /** Blocks. [checkpoint] throws when the work was cancelled. */
     fun measure(context: Context, uri: Uri, startUs: Long, endUs: Long, checkpoint: () -> Unit): Reading {
+        val changes = ArrayList<FrameChange>()
+        var previous: FloatArray? = null
+        val stored = forEachPicture(context, uri, startUs, endUs, checkpoint) { _, _, picture ->
+            val grid = BrightnessGrid.of(picture.cropRect.width(), picture.cropRect.height(), rows(picture))
+                ?: throw IOException("The picture is too small to measure")
+            previous?.let { changes += BrightnessGrid.change(it, grid) }
+            previous = grid
+        }
+        val times = stored.map { max(0L, it - startUs) / 1e6 }
+        val fps = changes.size / max(0.001, times.last() - times.first())
+        return Reading(FrameMotion(changes, fps), times)
+    }
+
+    /** Looks quickly through the beginning of a video, for [bestMoment]. Blocks, and stops through [checkpoint]. */
+    fun scan(context: Context, uri: Uri, durationMs: Long, checkpoint: () -> Unit): List<ScannedFrame> {
+        val scan = FrameScan()
+        val endUs = min(durationMs * 1000L, (FrameScan.SECONDS * 1e6).toLong())
+        forEachPicture(context, uri, 0L, endUs, checkpoint, wanted = { scan.wants(it / 1e6) }) { timeUs, isFullRange, picture ->
+            val gray = BrightnessGrid.shrunk(
+                picture.cropRect.width(), picture.cropRect.height(), FrameScan.COLUMNS, FrameScan.ROWS, rows(picture),
+            )
+            // Video usually stores black as 16 and white as 235. The other apps measure with 0 to 255.
+            if (!isFullRange) for (index in gray.indices) gray[index] = ((gray[index] - 16) * 255 / 219).coerceIn(0f, 255f)
+            scan.add(timeUs / 1e6, gray)
+        }
+        return scan.frames
+    }
+
+    /**
+     * Decodes a part of a video in order and hands out the [wanted] pictures with their stored time (µs), and whether
+     * their brightness uses all values of 0-255. Returns the times of all frames.
+     */
+    private fun forEachPicture(
+        context: Context,
+        uri: Uri,
+        startUs: Long,
+        endUs: Long,
+        checkpoint: () -> Unit,
+        wanted: (Long) -> Boolean = { true },
+        use: (Long, Boolean, Image) -> Unit,
+    ): List<Long> {
         val stored = frameTimesUs(context, uri, startUs, endUs)
         val (extractor, format) = openTrack(context, uri, "video/") ?: throw IOException("No video track found")
         var decoder: MediaCodec? = null
         try {
             format.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible)
+            val isFullRange = format.number(MediaFormat.KEY_COLOR_RANGE) == MediaFormat.COLOR_RANGE_FULL
             val codec = startDecoder(format, surface = null).also { decoder = it }
             extractor.seekTo(stored.first(), MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
 
             val info = MediaCodec.BufferInfo()
-            val changes = ArrayList<FrameChange>()
-            var previous: FloatArray? = null
             var read = 0
             var inputDone = false
             var movedAt = SystemClock.elapsedRealtime()
@@ -48,20 +92,17 @@ internal object MotionMeter {
                 }
                 movedAt = SystemClock.elapsedRealtime()
                 if (info.size > 0 && abs(stored[read] - info.presentationTimeUs) <= 500) {
-                    val picture = codec.getOutputImage(buffer) ?: throw IOException("The decoded picture cannot be read")
-                    val grid = grid(picture) ?: throw IOException("The picture is too small to measure")
-                    previous?.let { changes += BrightnessGrid.change(it, grid) }
-                    previous = grid
+                    if (wanted(stored[read])) {
+                        val picture = codec.getOutputImage(buffer) ?: throw IOException("The decoded picture cannot be read")
+                        use(stored[read], isFullRange, picture)
+                    }
                     read += 1
                 }
                 codec.releaseOutputBuffer(buffer, false)
                 if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) break
             }
             if (read < stored.size) throw IOException("The video could not be read completely")
-
-            val times = stored.map { max(0L, it - startUs) / 1e6 }
-            val fps = changes.size / max(0.001, times.last() - times.first())
-            return Reading(FrameMotion(changes, fps), times)
+            return stored
         } finally {
             runCatching { decoder?.stop() }
             decoder?.release()
@@ -69,7 +110,8 @@ internal object MotionMeter {
         }
     }
 
-    private fun grid(picture: Image): FloatArray? {
+    /** Reads the brightness of one row of a picture. */
+    private fun rows(picture: Image): (Int, ByteArray) -> Unit {
         val area = picture.cropRect
         val plane = picture.planes[0]
         val pixels = plane.buffer
@@ -77,7 +119,7 @@ internal object MotionMeter {
         val start = pixels.position()
         // Pictures with 10 bits use two bytes for each value, and the second one holds the upper 8 bits.
         val wide = ByteArray(if (step > 1) area.width() * step else 0)
-        return BrightnessGrid.of(area.width(), area.height()) { y, line ->
+        return { y, line ->
             pixels.position(start + (area.top + y) * plane.rowStride + area.left * step)
             if (step == 1) {
                 pixels.get(line, 0, line.size)

@@ -10,14 +10,18 @@ import android.media.MediaMuxer
 import android.net.Uri
 import android.os.Build
 import android.provider.OpenableColumns
+import com.livephotostudio.bridge.codec.CameraNames
 import com.livephotostudio.bridge.codec.MotionPhotoCodec
+import com.livephotostudio.bridge.codec.PhotoExif
 import com.livephotostudio.bridge.data.RecentHistoryStore
 import com.livephotostudio.bridge.domain.ClipEdit
 import com.livephotostudio.bridge.domain.MediaRepository
 import com.livephotostudio.bridge.domain.MotionPassVerdict
 import com.livephotostudio.bridge.domain.PixelSize
+import com.livephotostudio.bridge.domain.Playback
 import com.livephotostudio.bridge.domain.RecentHistoryItem
 import com.livephotostudio.bridge.domain.RecentItemSource
+import com.livephotostudio.bridge.domain.SourceInfo
 import com.livephotostudio.bridge.domain.StudioCreatedResult
 import com.livephotostudio.bridge.domain.StudioTrimPlan
 import com.livephotostudio.bridge.domain.StudioVideoInfo
@@ -26,6 +30,7 @@ import com.livephotostudio.bridge.domain.averageRate
 import com.livephotostudio.bridge.domain.evaluateStudioReadiness
 import com.livephotostudio.bridge.domain.isSmallVideo
 import com.livephotostudio.bridge.domain.needsEncoding
+import com.livephotostudio.bridge.domain.parsePlace
 import com.livephotostudio.bridge.domain.writtenVideo
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -39,6 +44,20 @@ import java.nio.ByteBuffer
 import java.util.Locale
 import java.util.UUID
 import kotlin.math.roundToLong
+
+/** A finished moving photo in [file], not saved yet, with what was read back from it. */
+class MadePhoto(
+    val file: File,
+    val sourceName: String,
+    val width: Int,
+    val height: Int,
+    val durationMs: Long,
+    val videoBytes: Int,
+    val keyframeOffsetMs: Long,
+    val score: Int,
+    val verdict: MotionPassVerdict,
+    val isEncoded: Boolean,
+)
 
 /**
  * On-device lossless Video -> Android Motion Photo creator powered purely by Android SDK
@@ -60,27 +79,8 @@ object VideoMotionPhotoCreator {
     suspend fun probeVideo(context: Context, uri: Uri): StudioVideoInfo =
         withContext(Dispatchers.IO) {
             val resolver = context.contentResolver
-            var displayName = "video_${System.currentTimeMillis()}.mp4"
-            var fileSizeBytes = -1L
-
-            resolver.query(
-                uri,
-                arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
-                null,
-                null,
-                null,
-            )?.use { cursor ->
-                if (cursor.moveToFirst()) {
-                    val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                    val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
-                    if (nameIdx >= 0 && !cursor.isNull(nameIdx)) {
-                        displayName = cursor.getString(nameIdx)
-                    }
-                    if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
-                        fileSizeBytes = cursor.getLong(sizeIdx)
-                    }
-                }
-            }
+            val (displayName, listedSize) = nameAndSize(context, uri)
+            var fileSizeBytes = listedSize
 
             if (fileSizeBytes < 0L) {
                 fileSizeBytes = runCatching {
@@ -127,7 +127,27 @@ object VideoMotionPhotoCreator {
             }
         }
 
-    /** Adds the frame rate, codec, HDR and sound. A file that does not say them can still be used. */
+    /** The name of a video without reading it. */
+    suspend fun videoName(context: Context, uri: Uri): String = withContext(Dispatchers.IO) {
+        TransferProtocol.sanitizeFilename(runCatching { nameAndSize(context, uri).first }.getOrDefault(""), "video.mp4")
+    }
+
+    /** The size is -1 when it is not known. */
+    private fun nameAndSize(context: Context, uri: Uri): Pair<String, Long> {
+        var name = "video_${System.currentTimeMillis()}.mp4"
+        var size = -1L
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                if (nameIdx >= 0 && !cursor.isNull(nameIdx)) name = cursor.getString(nameIdx)
+                if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) size = cursor.getLong(sizeIdx)
+            }
+        }
+        return name to size
+    }
+
+    /** Adds the frame rate, codec, HDR, sound, place and camera. A file that does not say them can still be used. */
     private fun StudioVideoInfo.withStreamFacts(
         context: Context,
         uri: Uri,
@@ -145,6 +165,7 @@ object VideoMotionPhotoCreator {
             }
         }.getOrNull()
         val transfer = format?.takeIf { it.containsKey(MediaFormat.KEY_COLOR_TRANSFER) }?.getInteger(MediaFormat.KEY_COLOR_TRANSFER)
+        val (make, model) = readParts(context, uri, CameraNames::find) ?: (null to null)
         return copy(
             fps = rate,
             codec = when (val mime = format?.getString(MediaFormat.KEY_MIME)) {
@@ -154,6 +175,10 @@ object VideoMotionPhotoCreator {
             },
             isHdr = transfer == MediaFormat.COLOR_TRANSFER_ST2084 || transfer == MediaFormat.COLOR_TRANSFER_HLG,
             hasAudio = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO) == "yes",
+            // Android hides the place of a gallery video from apps without the permission for it. Then it stays unknown.
+            source = SourceInfo(
+                parsePlace(retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_LOCATION)), make, model,
+            ),
         )
     }
 
@@ -180,32 +205,8 @@ object VideoMotionPhotoCreator {
         val retriever = MediaMetadataRetriever()
         try {
             retriever.setDataSource(context, uri)
-            if (maxDimension > 0 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
-                retriever.getScaledFrameAtTime(
-                    safeTimeUs,
-                    MediaMetadataRetriever.OPTION_CLOSEST,
-                    maxDimension,
-                    maxDimension,
-                ) ?: retriever.getScaledFrameAtTime(
-                    safeTimeUs,
-                    MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
-                    maxDimension,
-                    maxDimension,
-                )
-            } else {
-                val frame = retriever.getFrameAtTime(
-                    safeTimeUs,
-                    MediaMetadataRetriever.OPTION_CLOSEST,
-                ) ?: retriever.getFrameAtTime(
-                    safeTimeUs,
-                    MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
-                )
-                if (frame != null && maxDimension > 0) {
-                    scaleBitmapIfNeeded(frame, maxDimension)
-                } else {
-                    frame
-                }
-            }
+            retriever.smallFrame(safeTimeUs, MediaMetadataRetriever.OPTION_CLOSEST, maxDimension)
+                ?: retriever.smallFrame(safeTimeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, maxDimension)
         } catch (_: Exception) {
             null
         } finally {
@@ -248,25 +249,27 @@ object VideoMotionPhotoCreator {
     /**
      * Losslessly trims the selected video window into a clean ISO MP4, extracts a full-resolution
      * JPEG cover frame, packages both via [MotionPhotoCodec.build] (Samsung SEFT + Google XMP),
-     * re-verifies the output bytes, saves to Android Gallery, and records a local copy in history.
+     * and re-verifies the bytes before it writes them to [output]. Nothing is left there when it fails.
      * A clip with changes, or one the iPhone Lock Screen could not move well ([needsEncoding]), is encoded once by
-     * [EditRenderer]. [keepOriginal] always copies.
+     * [EditRenderer]. [keepOriginal] always copies. [removeSound] and [keepInfo] (place and camera) apply to both ways.
+     * A clip that plays in reverse or bounces has no sound.
      */
-    suspend fun createMotionPhoto(
+    suspend fun makePhoto(
         context: Context,
         uri: Uri,
         videoInfo: StudioVideoInfo,
         plan: StudioTrimPlan,
-        mediaRepository: MediaRepository,
-        historyStore: RecentHistoryStore,
+        output: File,
         edit: ClipEdit = ClipEdit(),
         keepOriginal: Boolean = false,
+        removeSound: Boolean = false,
+        keepInfo: Boolean = true,
         onStart: (Boolean) -> Unit = {},
         onStepProgress: (Float) -> Unit = {},
-    ): StudioCreatedResult = withContext(Dispatchers.IO) {
+    ): MadePhoto = withContext(Dispatchers.IO) {
         val stagingDir = File(context.cacheDir, "studio-staging").apply { mkdirs() }
         val tempMp4 = File.createTempFile("studio-clip-", ".mp4", stagingDir)
-        val tempMotion = File.createTempFile("studio-motion-", ".jpg", stagingDir)
+        var isWritten = false
 
         try {
             // Repeated frames make the motion stutter, so an encoded clip leaves them out. A clip that cannot be measured is
@@ -289,6 +292,8 @@ object VideoMotionPhotoCreator {
             }
             val written = writtenVideo(videoInfo, edit, keepOriginal)
             val isEncoded = needsEncoding(videoInfo, edit, keepOriginal, repeats.any { it.isNotEmpty() }, plan.startMs)
+            // Sound does not fit a picture that runs backwards.
+            val isSilent = removeSound || (isEncoded && edit.direction != Playback.FORWARD)
             onStart(isEncoded)
             val rendered = if (isEncoded) {
                 EditRenderer.render(
@@ -299,6 +304,7 @@ object VideoMotionPhotoCreator {
                     // An encoder needs even sides.
                     size = PixelSize(written.displayWidth / 2 * 2, written.displayHeight / 2 * 2),
                     repeats = repeats,
+                    removeSound = isSilent,
                     output = tempMp4,
                     checkpoint = { ensureActive() },
                     onProgress = { onStepProgress(0.05f + 0.55f * it) },
@@ -316,6 +322,7 @@ object VideoMotionPhotoCreator {
                     startUs = plan.startMs * 1000L,
                     endUs = plan.endMs * 1000L,
                     rotationDegrees = videoInfo.normalizedRotation,
+                    removeSound = removeSound,
                     outputFile = tempMp4,
                 )
             }
@@ -328,11 +335,18 @@ object VideoMotionPhotoCreator {
             if (!MotionPhotoCodec.looksLikeIsoVideo(mp4Bytes)) {
                 throw IOException("Trimmed MP4 is missing a valid ISO ftyp header")
             }
+            if (isSilent) {
+                openTrack(context, Uri.fromFile(tempMp4), "audio/")?.let { (extractor, _) ->
+                    extractor.release()
+                    throw IOException("The new video still has sound")
+                }
+            }
 
             onStepProgress(0.65f)
             val keyframeUs = plan.keyframeMs * 1000L
             // The cover of an edited clip is the very picture that was written into the movie.
-            val jpegBytes = rendered?.coverJpeg ?: extractCoverJpegBytes(context, uri, keyframeUs)
+            val cover = rendered?.coverJpeg ?: extractCoverJpegBytes(context, uri, keyframeUs)
+            val jpegBytes = if (keepInfo) PhotoExif.adding(videoInfo.source, cover) else cover
             val exactKeyframeOffsetUs = rendered?.let { (it.coverSec * 1e6).roundToLong() }
                 ?: (keyframeUs - actualStartUs).coerceAtLeast(0L)
             val exactKeyframeOffsetSec = exactKeyframeOffsetUs / 1_000_000.0
@@ -346,73 +360,92 @@ object VideoMotionPhotoCreator {
             // Re-open and verify generated bytes so we never save a partial or malformed Motion Photo.
             val verifiedInfo = MotionPhotoCodec.verify(motionPhotoBytes)
 
-            FileOutputStream(tempMotion).use { out ->
+            FileOutputStream(output).use { out ->
                 out.write(motionPhotoBytes)
                 out.flush()
             }
-
-            onStepProgress(0.92f)
-            val baseStem = videoInfo.displayName.substringBeforeLast('.').ifBlank { "LivePhoto" }
-            val suggestedName = TransferProtocol.ensureMotionPhotoFilename(
-                rawName = "$baseStem.jpg",
-                isMotionPhoto = true,
-                timestampSec = System.currentTimeMillis() / 1000L,
-            )
-            val saved = mediaRepository.saveMotionPhotoToGallery(
-                sourceFile = tempMotion,
-                suggestedFilename = suggestedName,
-            )
-
-            val historyId = UUID.randomUUID().toString()
-            val localCopy = historyStore.saveLocalCopy(
-                id = historyId,
-                filename = saved.displayName,
-                bytes = motionPhotoBytes,
-            )
 
             val readiness = evaluateStudioReadiness(written, plan).let { report ->
                 reading?.let { report.adding(it.motion, repaired = !keepOriginal) } ?: report
             }
             // A small picture only moves on the Lock Screen when the motion is smoothed.
             val verdict = if (!edit.changesSpeed && isSmallVideo(videoInfo, edit)) MotionPassVerdict.FAIL else readiness.verdict
-            val historyItem = RecentHistoryItem(
+            isWritten = true
+            MadePhoto(
+                file = output,
+                sourceName = videoInfo.displayName,
+                width = written.displayWidth,
+                height = written.displayHeight,
+                durationMs = writtenMs,
+                videoBytes = verifiedInfo.videoSize,
+                keyframeOffsetMs = exactKeyframeOffsetUs / 1000L,
+                score = readiness.score,
+                verdict = verdict,
+                isEncoded = isEncoded,
+            )
+        } finally {
+            tempMp4.delete()
+            if (!isWritten) output.delete()
+        }
+    }
+
+    /** Saves a finished photo to the Android Gallery, dated today, and records a local copy in history. */
+    suspend fun savePhoto(
+        photo: MadePhoto,
+        mediaRepository: MediaRepository,
+        historyStore: RecentHistoryStore,
+    ): StudioCreatedResult = withContext(Dispatchers.IO) {
+        val baseStem = photo.sourceName.substringBeforeLast('.').ifBlank { "LivePhoto" }
+        val suggestedName = TransferProtocol.ensureMotionPhotoFilename(
+            rawName = "$baseStem.jpg",
+            isMotionPhoto = true,
+            timestampSec = System.currentTimeMillis() / 1000L,
+        )
+        val saved = mediaRepository.saveMotionPhotoToGallery(
+            sourceFile = photo.file,
+            suggestedFilename = suggestedName,
+        )
+
+        val historyId = UUID.randomUUID().toString()
+        val localCopy = historyStore.saveLocalCopyFromFile(
+            id = historyId,
+            filename = saved.displayName,
+            sourceFile = photo.file,
+        )
+        historyStore.addItem(
+            RecentHistoryItem(
                 id = historyId,
                 createdAtEpochMs = System.currentTimeMillis(),
                 filename = saved.displayName,
                 contentUri = saved.uriString,
                 localCopyPath = localCopy.absolutePath,
-                width = written.displayWidth,
-                height = written.displayHeight,
-                durationMs = writtenMs,
+                width = photo.width,
+                height = photo.height,
+                durationMs = photo.durationMs,
                 fileSizeBytes = saved.sizeBytes,
                 source = RecentItemSource.STUDIO_CREATED,
                 hasSamsungSeft = true,
-                readinessScore = readiness.score,
-                passVerdict = verdict,
-            )
-            historyStore.addItem(historyItem)
-            onStepProgress(1.0f)
+                readinessScore = photo.score,
+                passVerdict = photo.verdict,
+            ),
+        )
 
-            StudioCreatedResult(
-                historyId = historyId,
-                filename = saved.displayName,
-                contentUri = saved.uriString,
-                localCopyPath = localCopy.absolutePath,
-                relativePath = saved.relativePath,
-                fileSizeBytes = saved.sizeBytes,
-                videoPayloadBytes = verifiedInfo.videoSize,
-                durationMs = writtenMs,
-                width = written.displayWidth,
-                height = written.displayHeight,
-                keyframeOffsetMs = exactKeyframeOffsetUs / 1000L,
-                readinessScore = readiness.score,
-                passVerdict = verdict,
-                encoded = isEncoded,
-            )
-        } finally {
-            tempMp4.delete()
-            tempMotion.delete()
-        }
+        StudioCreatedResult(
+            historyId = historyId,
+            filename = saved.displayName,
+            contentUri = saved.uriString,
+            localCopyPath = localCopy.absolutePath,
+            relativePath = saved.relativePath,
+            fileSizeBytes = saved.sizeBytes,
+            videoPayloadBytes = photo.videoBytes,
+            durationMs = photo.durationMs,
+            width = photo.width,
+            height = photo.height,
+            keyframeOffsetMs = photo.keyframeOffsetMs,
+            readinessScore = photo.score,
+            passVerdict = photo.verdict,
+            encoded = photo.isEncoded,
+        )
     }
 
     /**
@@ -426,6 +459,7 @@ object VideoMotionPhotoCreator {
         startUs: Long,
         endUs: Long,
         rotationDegrees: Int,
+        removeSound: Boolean,
         outputFile: File,
     ): Long {
         val extractor = MediaExtractor()
@@ -446,7 +480,7 @@ object VideoMotionPhotoCreator {
                 if (videoTrackIndex < 0 && mime.startsWith("video/")) {
                     videoTrackIndex = i
                     videoFormat = format
-                } else if (audioTrackIndex < 0 && mime.startsWith("audio/")) {
+                } else if (!removeSound && audioTrackIndex < 0 && mime.startsWith("audio/")) {
                     audioTrackIndex = i
                     audioFormat = format
                 }
@@ -601,17 +635,24 @@ object VideoMotionPhotoCreator {
         270 -> 270
         else -> 0
     }
+}
 
-    private fun scaleBitmapIfNeeded(source: Bitmap, maxDimension: Int): Bitmap {
-        val maxSide = maxOf(source.width, source.height)
-        if (maxSide <= maxDimension || maxSide <= 0) return source
-        val scale = maxDimension.toFloat() / maxSide.toFloat()
-        val targetW = (source.width * scale).toInt().coerceAtLeast(1)
-        val targetH = (source.height * scale).toInt().coerceAtLeast(1)
-        val scaled = Bitmap.createScaledBitmap(source, targetW, targetH, true)
-        if (scaled !== source) {
-            source.recycle()
-        }
-        return scaled
+/** One upright frame with its long side within [maxDimension], or in full size when that is 0. */
+internal fun MediaMetadataRetriever.smallFrame(timeUs: Long, option: Int, maxDimension: Int): Bitmap? = when {
+    maxDimension <= 0 -> getFrameAtTime(timeUs, option)
+    Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1 -> getScaledFrameAtTime(timeUs, option, maxDimension, maxDimension)
+    else -> getFrameAtTime(timeUs, option)?.let { scaleBitmapIfNeeded(it, maxDimension) }
+}
+
+private fun scaleBitmapIfNeeded(source: Bitmap, maxDimension: Int): Bitmap {
+    val maxSide = maxOf(source.width, source.height)
+    if (maxSide <= maxDimension || maxSide <= 0) return source
+    val scale = maxDimension.toFloat() / maxSide.toFloat()
+    val targetW = (source.width * scale).toInt().coerceAtLeast(1)
+    val targetH = (source.height * scale).toInt().coerceAtLeast(1)
+    val scaled = Bitmap.createScaledBitmap(source, targetW, targetH, true)
+    if (scaled !== source) {
+        source.recycle()
     }
+    return scaled
 }

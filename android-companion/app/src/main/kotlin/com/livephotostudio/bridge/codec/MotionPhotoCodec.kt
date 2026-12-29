@@ -49,8 +49,8 @@ sealed class MotionPhotoException(message: String) : Exception(message) {
  * Pure Kotlin Android Motion Photo (XMP v2 `Container:Directory` + legacy MicroVideo v1 +
  * Samsung `MotionPhoto_Data` + EOI/ftyp fallback) builder, verifier, and extractor.
  *
- * Matches `crates/livephoto-core/src/motion_photo.rs` byte-for-byte on build and supports
- * Pixel, Samsung, Xiaomi, OPPO, vivo, and LivePhoto Studio Motion Photos on parse.
+ * Matches `crates/livephoto-core/src/motion_photo.rs` byte-for-byte on build, and reads photos that use
+ * one of these layouts.
  */
 object MotionPhotoCodec {
     private val XMP_HEADER: ByteArray =
@@ -63,7 +63,8 @@ object MotionPhotoCodec {
     /**
      * Builds an Android Motion Photo `.jpg` compatible with BOTH Samsung Gallery (One UI SEFT
      * trailer: `MotionPhoto_Data` + `MotionPhoto_Version="mpv3"` + `SEFH`/`SEFT`) AND Google Photos /
-     * Pixel / Xiaomi / OPPO / vivo (Google XMP v2 `Container:Directory` + legacy `GCamera:MicroVideo`).
+     * Pixel (Google XMP v2 `Container:Directory` + legacy `GCamera:MicroVideo`). [BrandMarks] adds what other
+     * galleries look for; that has not been tried on such phones.
      */
     @Throws(MotionPhotoException::class)
     fun build(
@@ -105,6 +106,7 @@ object MotionPhotoCodec {
             append("xmlns:GCamera=\"http://ns.google.com/photos/1.0/camera/\" ")
             append("xmlns:Container=\"http://ns.google.com/photos/1.0/container/\" ")
             append("xmlns:Item=\"http://ns.google.com/photos/1.0/container/item/\" ")
+            append(BrandMarks.xmp(ptsUs, xmpVideoLen))
             append("GCamera:MotionPhoto=\"1\" ")
             append("GCamera:MotionPhotoVersion=\"1\" ")
             append("GCamera:MotionPhotoPresentationTimestampUs=\"$ptsUs\" ")
@@ -134,7 +136,7 @@ object MotionPhotoCodec {
             throw MotionPhotoException.InvalidOffsets()
         }
 
-        val (cleanedJpeg, insertPos) = stripExistingXmpAndFindInsert(jpegBytes)
+        val (cleanedJpeg, insertPos) = stripExistingXmpAndFindInsert(BrandMarks.addExif(jpegBytes))
 
         val out = ByteArrayOutputStream(cleanedJpeg.size + 4 + payloadLen + tag1Len + tag2Len + sefhTotalLen)
         out.write(cleanedJpeg, 0, insertPos)

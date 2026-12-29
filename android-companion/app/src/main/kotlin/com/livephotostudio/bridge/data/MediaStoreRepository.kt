@@ -171,20 +171,50 @@ class MediaStoreRepository(
         }
     }
 
+    override suspend fun saveNewFile(sourceFile: File, filename: String, mimeType: String, folder: String?): SavedMedia =
+        withContext(Dispatchers.IO) {
+            if (sourceFile.length() <= 0L) throw IOException("The new file is empty")
+            val subfolder = listOfNotNull(GALLERY_SUBFOLDER, folder).joinToString("/")
+            val relativePath = "${Environment.DIRECTORY_DCIM}/$subfolder"
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                saveViaScopedStorage(sourceFile, filename, relativePath, null, mimeType)
+            } else {
+                saveViaLegacyDcim(sourceFile, filename, relativePath, null, mimeType, subfolder)
+            }
+        }
+
+    override suspend fun deleteSaved(uriString: String) {
+        withContext(Dispatchers.IO) {
+            val uri = Uri.parse(uriString)
+            if (uri.scheme == "file") {
+                File(uri.path!!).delete()
+                MediaScannerConnection.scanFile(context, arrayOf(uri.path), null, null)
+            } else {
+                context.contentResolver.delete(uri, null, null)
+            }
+        }
+    }
+
     private fun saveViaScopedStorage(
         sourceFile: File,
         filename: String,
         relativePath: String,
         motionInfo: MotionPhotoInfo?,
+        mimeType: String = "image/jpeg",
     ): SavedMedia {
+        val collection = if (mimeType.startsWith("video/")) {
+            MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+        } else {
+            MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+        }
         val resolver = context.contentResolver
         val values = ContentValues().apply {
             put(MediaStore.Images.Media.DISPLAY_NAME, filename)
-            put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+            put(MediaStore.Images.Media.MIME_TYPE, mimeType)
             put(MediaStore.Images.Media.RELATIVE_PATH, relativePath)
             put(MediaStore.Images.Media.IS_PENDING, 1)
         }
-        val itemUri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+        val itemUri = resolver.insert(collection, values)
             ?: throw IOException("MediaStore failed to allocate gallery entry")
 
         try {
@@ -224,15 +254,17 @@ class MediaStoreRepository(
         filename: String,
         relativePath: String,
         motionInfo: MotionPhotoInfo?,
+        mimeType: String = "image/jpeg",
+        subfolder: String = GALLERY_SUBFOLDER,
     ): SavedMedia {
         val dcimDir = File(
             Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DCIM),
-            GALLERY_SUBFOLDER,
+            subfolder,
         )
         val targetDir = if (dcimDir.exists() || dcimDir.mkdirs()) {
             dcimDir
         } else {
-            File(context.getExternalFilesDir(Environment.DIRECTORY_PICTURES), GALLERY_SUBFOLDER)
+            File(context.getExternalFilesDir(Environment.DIRECTORY_PICTURES), subfolder)
                 .apply { mkdirs() }
         }
 
@@ -251,7 +283,7 @@ class MediaStoreRepository(
         MediaScannerConnection.scanFile(
             context,
             arrayOf(destFile.absolutePath),
-            arrayOf("image/jpeg"),
+            arrayOf(mimeType),
             null,
         )
         return SavedMedia(

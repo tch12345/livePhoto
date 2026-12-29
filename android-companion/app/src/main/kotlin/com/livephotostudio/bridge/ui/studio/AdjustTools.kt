@@ -21,6 +21,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Flip
+import androidx.compose.material.icons.rounded.Rotate90DegreesCw
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -50,15 +52,19 @@ import com.livephotostudio.bridge.domain.ClipEdit
 import com.livephotostudio.bridge.domain.CollageLayout
 import com.livephotostudio.bridge.domain.MotionCurve
 import com.livephotostudio.bridge.domain.PanelFraming
+import com.livephotostudio.bridge.domain.Playback
 import com.livephotostudio.bridge.domain.StudioCanvas
 import com.livephotostudio.bridge.domain.StudioTrimPlan
 import com.livephotostudio.bridge.domain.StudioVideoInfo
+import com.livephotostudio.bridge.domain.Turn
 import com.livephotostudio.bridge.domain.fitZoom
 import com.livephotostudio.bridge.ui.BridgeUiEvent
 import com.livephotostudio.bridge.ui.BridgeUiState
 import com.livephotostudio.bridge.ui.components.AppSlider
+import com.livephotostudio.bridge.ui.components.HelpTip
 import com.livephotostudio.bridge.ui.components.PillButton
 import com.livephotostudio.bridge.ui.components.Segmented
+import com.livephotostudio.bridge.ui.components.SymbolButton
 import com.livephotostudio.bridge.ui.components.shrinkToFit
 import com.livephotostudio.bridge.ui.theme.App
 import com.livephotostudio.bridge.ui.theme.Type
@@ -160,9 +166,16 @@ internal fun FramingTools(
             if (edit.isCollage) {
                 PillButton(
                     stringResource(R.string.collage_reset),
-                    onClick = { frame(PanelFraming()) },
+                    onClick = {
+                        val panels = edit.panels.mapIndexed { index, one -> if (index == panel) PanelFraming() else one }
+                        onEvent(
+                            BridgeUiEvent.StudioEditChanged(
+                                edit.copy(panels = panels, turn = if (panel == 0) Turn() else edit.turn),
+                            ),
+                        )
+                    },
                     modifier = Modifier.weight(1f),
-                    enabled = enabled && framing != PanelFraming(),
+                    enabled = enabled && (framing != PanelFraming() || panel == 0 && !edit.turn.isNone),
                 )
                 if (panel > 0) {
                     PillButton(
@@ -175,6 +188,18 @@ internal fun FramingTools(
             } else {
                 PillButton(stringResource(R.string.adjust_fill), { frame(PanelFraming()) }, Modifier.weight(1f), enabled = enabled)
                 PillButton(stringResource(R.string.adjust_fit), { frame(PanelFraming(fitZoom(video))) }, Modifier.weight(1f), enabled = enabled)
+            }
+            // Only the main video can be turned.
+            if (panel == 0) {
+                val round = Modifier.clip(CircleShape).background(App.colors.fill)
+                SymbolButton(
+                    Icons.Rounded.Rotate90DegreesCw, stringResource(R.string.adjust_turn),
+                    { onEvent(BridgeUiEvent.StudioRotate) }, round, enabled = enabled,
+                )
+                SymbolButton(
+                    Icons.Rounded.Flip, stringResource(R.string.adjust_mirror),
+                    { onEvent(BridgeUiEvent.StudioFlip) }, round, enabled = enabled,
+                )
             }
         }
 
@@ -267,7 +292,7 @@ private fun AddSlot(enabled: Boolean, onClick: () -> Unit, modifier: Modifier) {
     }
 }
 
-/** How the speed changes on the way to the main frame. */
+/** How the speed changes on the way to the main frame, and in which direction the clip plays. */
 @Composable
 internal fun MotionTools(
     state: BridgeUiState,
@@ -314,6 +339,27 @@ internal fun MotionTools(
                 if (!held && state.studioPlayback == null) onEvent(BridgeUiEvent.StudioReplay)
             },
         )
+
+        // The videos of a collage always play forward.
+        Row(
+            Modifier.alpha(if (enabled && edit.isCollage) 0.45f else 1f),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(stringResource(R.string.playback_title), style = Type.subheadline)
+            Segmented(
+                listOf(
+                    Playback.FORWARD to stringResource(R.string.playback_forward),
+                    Playback.REVERSE to stringResource(R.string.playback_reverse),
+                    Playback.BOUNCE to stringResource(R.string.playback_bounce),
+                ),
+                edit.direction,
+                onSelect = { onEvent(BridgeUiEvent.StudioEditChanged(edit.copy(playback = it), replay = true)) },
+                modifier = Modifier.weight(1f),
+                enabled = enabled && !edit.isCollage,
+            )
+            HelpTip(R.string.playback_help)
+        }
     }
 }
 
@@ -329,7 +375,7 @@ private fun MotionGraph(edit: ClipEdit, plan: StudioTrimPlan, moment: PlayedMome
         val cover = plan.keyframeOffsetSec
         fun point(time: Double) = Offset(
             inset + width * (time / length).toFloat(),
-            inset + height * (1 - edit.sourceTime(length, cover, time) / length).toFloat(),
+            inset + height * (1 - edit.direction.sourceMoment(edit.sourceTime(length, cover, time), length) / length).toFloat(),
         )
         val x = point(cover).x
         drawLine(

@@ -12,6 +12,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.SystemClock
 import android.view.Surface
+import com.livephotostudio.bridge.domain.FrameGroups
 import com.livephotostudio.bridge.domain.isCutOff
 import com.livephotostudio.bridge.domain.uprightMatrix
 import java.io.Closeable
@@ -76,17 +77,20 @@ internal fun frameTimesUs(context: Context, uri: Uri, startUs: Long, endUs: Long
 /** The stored time of the frame on screen at a moment. */
 internal fun frameOnScreenUs(context: Context, uri: Uri, atUs: Long): Long = frameTimesUs(context, uri, atUs, atUs + 1000).first()
 
-private fun fileIsCutOff(context: Context, uri: Uri): Boolean = runCatching {
+private fun fileIsCutOff(context: Context, uri: Uri): Boolean = readParts(context, uri, ::isCutOff) ?: false
+
+/** Gives [use] the length of a file and a way to read bytes at a place. Returns null when the file cannot be read. */
+internal fun <T> readParts(context: Context, uri: Uri, use: (Long, (Long, Int) -> ByteArray?) -> T): T? = runCatching {
     context.contentResolver.openFileDescriptor(uri, "r")?.use { file ->
         FileInputStream(file.fileDescriptor).channel.use { channel ->
-            isCutOff(file.statSize) { at, count ->
+            use(file.statSize) { at, count ->
                 val bytes = ByteBuffer.allocate(count)
                 val got = channel.read(bytes, at)
                 if (got < 0) null else bytes.array().copyOf(got)
             }
         }
     }
-}.getOrNull() ?: false
+}.getOrNull()
 
 /** Starts a decoder of this phone that accepts the format. [configured] is called before it starts. */
 internal fun startDecoder(format: MediaFormat, surface: Surface?, configured: (MediaCodec) -> Unit = {}): MediaCodec {
@@ -129,7 +133,7 @@ internal fun MediaExtractor.feed(codec: MediaCodec, onEnd: () -> Unit): Boolean 
 
 /**
  * Decodes one part of a video in order and hands out its frames as upright pictures. Moments must not go back,
- * except through [restart]. Everything here belongs to the thread of the current [GlContext].
+ * except through [restart]. With an `order` the frames are shown in that order instead. Everything here belongs to the thread of the current [GlContext].
  */
 internal class VideoFrames(
     context: Context,
@@ -138,19 +142,21 @@ internal class VideoFrames(
     endUs: Long,
     width: Int,
     height: Int,
-    rotationDegrees: Int,
+    /** From [uprightMatrix]. */
+    private val upright: FloatArray,
     mipmaps: Boolean,
     callbacks: Handler,
     /** The frames to use. Others in this part of the video are left out. */
     private val storedTimes: List<Long> = frameTimesUs(context, uri, startUs, endUs),
-    /** When each of them is shown, in seconds from the start. */
+    /** When each of them is shown, in seconds from the start. With an [order], one time for each of its places. */
     val times: List<Double> = storedTimes.map { maxOf(0L, it - startUs) / 1e6 },
+    /** Which of [storedTimes] is shown at each place, for a clip that does not play forward. */
+    order: List<Int>? = null,
 ) : Closeable {
 
     private val opened = openTrack(context, uri, "video/") ?: throw IOException("No video track found")
     private val extractor = opened.first
     private val program = GlProgram(GlShaders.DECODED)
-    private val upright = uprightMatrix(rotationDegrees)
     private val stored = FloatArray(16)
     private val texture = IntArray(1).also { GLES20.glGenTextures(1, it, 0) }[0]
     private val surfaceTexture = SurfaceTexture(texture)
@@ -161,12 +167,17 @@ internal class VideoFrames(
     private val lock = Object()
     private var arrived = false
 
-    private var current = GlPicture(width, height, mipmaps)
-    private var upcoming = GlPicture(width, height, mipmaps)
+    private val pictures =
+        List(if (order == null) 2 else FrameGroups.poolSize(width, height)) { GlPicture(width, height, mipmaps) }
+    private val groups = order?.let { FrameGroups(it, pictures, ::decodeGroup) }
+    private var current = pictures[0]
+    private var upcoming = pictures[1]
     private var currentIndex = -1
     private var upcomingIndex = -1
     private var inputDone = false
     private var outputDone = false
+    /** The last frame that was taken from the decoder. */
+    private var decodedUs = -1L
     private val info = MediaCodec.BufferInfo()
 
     init {
@@ -197,10 +208,20 @@ internal class VideoFrames(
         }
     }
 
-    private fun begin() {
-        extractor.seekTo(storedTimes.first(), MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+    private fun seekTo(timeUs: Long) {
+        extractor.seekTo(timeUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
         inputDone = false
         outputDone = false
+    }
+
+    private fun begin() {
+        if (groups != null) {
+            current = groups.picture(0, kept = null)
+            currentIndex = 0
+            readUpcoming()
+            return
+        }
+        seekTo(storedTimes.first())
         currentIndex = decodeInto(current)
         if (currentIndex < 0) throw IOException("The video has no pictures here")
         upcomingIndex = decodeInto(upcoming)
@@ -226,11 +247,36 @@ internal class VideoFrames(
         current = upcoming
         currentIndex = upcomingIndex
         upcoming = old
-        upcomingIndex = decodeInto(upcoming)
+        readUpcoming()
+    }
+
+    private fun readUpcoming() {
+        if (groups == null) {
+            upcomingIndex = decodeInto(upcoming)
+        } else if (currentIndex + 1 < groups.size) {
+            upcoming = groups.picture(currentIndex + 1, kept = current)
+            upcomingIndex = currentIndex + 1
+        } else {
+            upcomingIndex = -1
+        }
+    }
+
+    /** Decodes some of [storedTimes], in rising order. A missing one is an error. */
+    private fun decodeGroup(frames: List<Int>, into: List<GlPicture>) {
+        val wanted = frames.map { storedTimes[it] }
+        // Going on forwards needs no way back to a key frame.
+        if (decodedUs < 0 || wanted.first() <= decodedUs + 500 || outputDone) {
+            if (decodedUs >= 0) decoder!!.flush()
+            seekTo(wanted.first())
+        }
+        for ((place, picture) in into.withIndex()) {
+            if (decodeInto(picture, wanted) != place) throw IOException("The video could not be read completely")
+        }
     }
 
     /** Decodes what is left. A decoder that stopped early must not look like a finished video. */
     fun finish() {
+        if (groups != null) return // every frame was looked for by its time
         while (upcomingIndex >= 0) {
             currentIndex = upcomingIndex
             upcomingIndex = decodeInto(null)
@@ -238,8 +284,8 @@ internal class VideoFrames(
         if (times[currentIndex] < times.last() - 0.1) throw IOException("The video could not be read completely")
     }
 
-    /** Decodes the next wanted frame and returns its place in [times], or -1 at the end. null only counts it. */
-    private fun decodeInto(picture: GlPicture?): Int {
+    /** Decodes the next wanted frame and returns its place in [wantedUs], or -1 at the end. null only counts it. */
+    private fun decodeInto(picture: GlPicture?, wantedUs: List<Long> = storedTimes): Int {
         val codec = decoder!!
         var movedAt = SystemClock.elapsedRealtime()
         while (!outputDone) {
@@ -250,11 +296,12 @@ internal class VideoFrames(
                 val time = info.presentationTimeUs
                 val isEnd = info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
                 val isPicture = info.size > 0 || !isEnd
-                if (isEnd || time > storedTimes.last() + 500) outputDone = true
-                val index = if (isPicture) storedTimes.indexOfFirst { abs(it - time) <= 500 } else -1
+                if (isEnd || time > wantedUs.last() + 500) outputDone = true
+                val index = if (isPicture) wantedUs.indexOfFirst { abs(it - time) <= 500 } else -1
                 val wanted = index >= 0
                 codec.releaseOutputBuffer(buffer, wanted && picture != null)
                 if (wanted) {
+                    decodedUs = time
                     if (picture != null) copyInto(picture)
                     return index
                 }
@@ -296,8 +343,7 @@ internal class VideoFrames(
         surface.release()
         surfaceTexture.release()
         program.close()
-        current.close()
-        upcoming.close()
+        pictures.forEach { it.close() }
         GLES20.glDeleteTextures(1, intArrayOf(texture), 0)
     }
 }

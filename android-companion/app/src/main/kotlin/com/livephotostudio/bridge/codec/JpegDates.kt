@@ -66,7 +66,7 @@ object JpegDates {
     }
 
     /** Where the TIFF data of the EXIF segment begins. */
-    private fun exifStart(jpeg: ByteArray): Int? {
+    internal fun exifStart(jpeg: ByteArray): Int? {
         fun byte(at: Int) = jpeg.getOrNull(at)?.toInt()?.and(0xFF)
         var at = 2
         while (byte(at) == 0xFF) {

@@ -1,6 +1,9 @@
 package com.livephotostudio.bridge.ui.studio
 
+import android.graphics.Bitmap
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -33,9 +36,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
@@ -52,6 +57,7 @@ import com.livephotostudio.bridge.R
 import com.livephotostudio.bridge.domain.ClipTrim
 import com.livephotostudio.bridge.domain.ClipTrim.Part
 import com.livephotostudio.bridge.domain.ClipTrim.Span
+import com.livephotostudio.bridge.media.Filmstrip
 import com.livephotostudio.bridge.ui.components.RowOrStack
 import com.livephotostudio.bridge.ui.components.holdAndDrag
 import com.livephotostudio.bridge.ui.components.shrinkToFit
@@ -65,7 +71,7 @@ private val INSET = ClipTrim.REACH.dp
 
 /**
  * Trims the clip: two handles, the bar between them, and 0.1 s buttons for the last bit. The strip is a close-up around
- * the clip; the thin bar below it is the whole video. The same as `ClipTrimmer.swift`.
+ * the clip; the bar with small frames below it is the whole video. The same as `ClipTrimmer.swift`.
  */
 @Composable
 internal fun ClipTrimmer(
@@ -73,6 +79,8 @@ internal fun ClipTrimmer(
     span: Span,
     mainSec: Double,
     isIdeal: Boolean,
+    /** Small frames of the whole video, as far as they are read. */
+    filmstrip: List<Bitmap>,
     onChange: (Span, Part) -> Unit,
     onHold: (Boolean) -> Unit,
 ) {
@@ -266,13 +274,11 @@ internal fun ClipTrimmer(
                 val width = maxWidth - INSET * 2
                 val clip = maxOf(12.dp, width * (span.length / trim.total).toFloat())
                 val place = (width - clip) * (span.start / (trim.total - span.length).coerceAtLeast(0.01)).toFloat()
+                FilmstripBar(filmstrip, Modifier.fillMaxWidth().padding(horizontal = INSET).height(32.dp))
+                val shape = RoundedCornerShape(6.dp)
                 Box(
-                    Modifier.fillMaxWidth().padding(horizontal = INSET).height(6.dp)
-                        .background(colors.label.copy(alpha = 0.12f), CircleShape),
-                )
-                Box(
-                    Modifier.offset(x = INSET + place).size(clip, if (isScrubbing) 14.dp else 10.dp)
-                        .background(colors.accent, CircleShape),
+                    Modifier.offset(x = INSET + place).size(clip, if (isScrubbing) 44.dp else 38.dp)
+                        .background(colors.accent.copy(alpha = 0.25f), shape).border(3.dp, colors.accent, shape),
                 )
             }
         }
@@ -281,6 +287,21 @@ internal fun ClipTrimmer(
             edge(Part.START, stringResource(R.string.timeline_start), span.start)
             edge(Part.END, stringResource(R.string.timeline_end), span.end)
         }
+    }
+}
+
+/** Has its full size from the start. Until its own frame is ready, a place shows the latest one. */
+@Composable
+private fun FilmstripBar(frames: List<Bitmap>, modifier: Modifier) = Row(
+    modifier.clip(RoundedCornerShape(6.dp)).background(App.colors.label.copy(alpha = 0.12f)),
+) {
+    if (frames.isEmpty()) return@Row
+    for (index in 0 until Filmstrip.FRAMES) {
+        val frame = frames[minOf(index, frames.lastIndex)]
+        Image(
+            remember(frame) { frame.asImageBitmap() }, null,
+            Modifier.weight(1f).fillMaxHeight(), contentScale = ContentScale.Crop,
+        )
     }
 }
 

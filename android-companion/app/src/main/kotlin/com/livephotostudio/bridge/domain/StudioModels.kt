@@ -83,15 +83,22 @@ data class StudioVideoInfo(
     val codec: String = "",
     val isHdr: Boolean = false,
     val hasAudio: Boolean = false,
+    /** Where and with what it was filmed, as far as the file says it. */
+    val source: SourceInfo = SourceInfo(),
+    /** How the user turned it. The file itself does not know about it. */
+    val turn: Turn = Turn(),
 ) {
     val normalizedRotation: Int
         get() = ((rotationDegrees % 360) + 360) % 360
 
+    private val swapsSides: Boolean
+        get() = (normalizedRotation == 90 || normalizedRotation == 270) != turn.swapsSides
+
     val displayWidth: Int
-        get() = if (normalizedRotation == 90 || normalizedRotation == 270) height else width
+        get() = if (swapsSides) height else width
 
     val displayHeight: Int
-        get() = if (normalizedRotation == 90 || normalizedRotation == 270) width else height
+        get() = if (swapsSides) width else height
 
     val aspectRatio: Float
         get() = if (displayHeight > 0 && displayWidth > 0) {

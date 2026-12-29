@@ -151,7 +151,7 @@ object TransferProtocol {
 
     /**
      * Ensures Motion Photo files saved to Android Gallery follow the `MVIMG_*.jpg` convention
-     * recognized by Pixel, Samsung, Xiaomi, OPPO, vivo, and Google Photos.
+     * that several galleries look for.
      */
     fun ensureMotionPhotoFilename(rawName: String, isMotionPhoto: Boolean, timestampSec: Long): String {
         val safe = sanitizeFilename(rawName, "MVIMG_$timestampSec.jpg")

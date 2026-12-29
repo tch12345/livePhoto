@@ -126,11 +126,15 @@ fun limitFraming(
 }
 
 data class ClipEdit(
+    /** Only the main video is turned, also in a collage. */
+    val turn: Turn = Turn(),
     val framing: PanelFraming = PanelFraming(),
     val blurredBackground: Boolean = true,
     val curve: MotionCurve = MotionCurve.EASE_OUT,
     /** 0 is the original speed. */
     val strength: Double = 0.0,
+    /** What was chosen. A collage does not use it, see [direction]. */
+    val playback: Playback = Playback.FORWARD,
     val layout: CollageLayout = CollageLayout.ROWS,
     /** The added videos, shown after the main one. */
     val collageVideos: List<StudioVideoInfo> = emptyList(),
@@ -142,10 +146,13 @@ data class ClipEdit(
     val isCollage: Boolean get() = collageVideos.isNotEmpty()
     val changesSpeed: Boolean get() = curve != MotionCurve.LINEAR && strength > 0.001
 
-    /** The picture is placed on the Lock Screen canvas. A curve alone keeps the shape of the video. */
+    /** The direction that is really used: the videos of a collage always play forward. */
+    val direction: Playback get() = if (isCollage) Playback.FORWARD else playback
+
+    /** The picture is placed on the Lock Screen canvas. A curve or a turn alone keeps the shape of the video. */
     val usesCanvas: Boolean get() = framed || isCollage
 
-    val isEdited: Boolean get() = framed || isCollage || changesSpeed
+    val isEdited: Boolean get() = !turn.isNone || framed || isCollage || changesSpeed || direction != Playback.FORWARD
 
     fun panelRects(): List<PixelRect> = if (isCollage) {
         collagePanels(collageVideos.size + 1, layout)
@@ -158,9 +165,10 @@ data class ClipEdit(
     /** Where a video is drawn, measured from the corner of its own panel. */
     fun drawn(panel: Int, video: StudioVideoInfo): PixelRect {
         val rect = panelRects()[panel]
+        val shown = if (panel == 0) turned(video) else video
         return drawnRect(
-            video.displayWidth.toDouble(),
-            video.displayHeight.toDouble(),
+            shown.displayWidth.toDouble(),
+            shown.displayHeight.toDouble(),
             rect.width,
             rect.height,
             framingOf(panel),
@@ -188,10 +196,19 @@ fun fitZoom(video: StudioVideoInfo): Double {
 
 /**
  * The times of the written frames, and which one is the cover. [sources] are the times at which the frames of the video
- * are shown, without the repeated ones.
+ * are shown, without the repeated ones, and [order] says which frame that is, counted without the repeated ones.
  */
-class OutputFrames(val times: List<Double>, val coverIndex: Int, val blended: Boolean, val sources: List<Double>) {
+class OutputFrames(
+    val times: List<Double>,
+    val coverIndex: Int,
+    val blended: Boolean,
+    val sources: List<Double>,
+    val order: List<Int>,
+) {
     val cover: Double get() = times[coverIndex]
+
+    /** The place of the cover in [sources] and [order]. */
+    val coverPlace: Int get() = sources.indexOf(cover)
 }
 
 /**
@@ -200,6 +217,7 @@ class OutputFrames(val times: List<Double>, val coverIndex: Int, val blended: Bo
  * @param knownFps the frame rate of the video, 0 when it is not known
  * @param meets the videos of a collage have different frame times once repeats are left out, so they meet at 60 fps
  * @param repeated times of the frames that only repeat the one before. They are left out, and the others are spaced evenly
+ * @param direction comes after the repair and before the motion curve
  */
 fun planOutputFrames(
     frames: List<Double>,
@@ -209,11 +227,20 @@ fun planOutputFrames(
     knownFps: Double = 0.0,
     repeated: List<Double> = emptyList(),
     meets: Boolean = false,
+    direction: Playback = Playback.FORWARD,
 ): OutputFrames {
     val kept = frames.filter { frame -> repeated.none { abs(it - frame) < 0.001 } }
-    val cover = kept.lastOrNull { it <= wantedCover + 0.001 } ?: kept.first()
+    val keptCover = kept.lastOrNull { it <= wantedCover + 0.001 } ?: kept.first()
     val isRepaired = kept.size < frames.size
-    val shown = if (isRepaired) evenlySpaced(kept, cover, duration) else frames
+    val repaired = if (isRepaired) evenlySpaced(kept, keptCover, duration) else frames
+    val turned = direction.plan(repaired, duration).filter { direction == Playback.FORWARD || it.second < duration - 0.001 }
+    val order = turned.map { it.first }
+    val shown = turned.map { it.second }
+    val cover = if (direction == Playback.FORWARD) {
+        keptCover
+    } else {
+        shown.lastOrNull { it <= wantedCover + 0.001 } ?: shown.first()
+    }
     val sourceFps = kept.size / duration
     val rate = when {
         changesSpeed || meets -> LockScreen.MAX_FPS
@@ -224,28 +251,31 @@ fun planOutputFrames(
             else -> null
         }
         else -> LockScreen.adjustedFps(knownFps)
-    } ?: return OutputFrames(shown, shown.indexOf(cover), blended = false, sources = shown)
+    } ?: return OutputFrames(shown, shown.indexOf(cover), blended = false, sources = shown, order = order)
 
     val before = (cover * rate).roundToInt()
     val after = max(1, floor((duration - cover) * rate + 1e-6).toInt())
     val times = (0 until before).map { cover * it / before } +
         (0 until after).map { cover + (duration - cover) * it / after }
     // Filling up a slow video by repeating frames would stutter, so frames in between are mixed.
-    return OutputFrames(times, before, blended = changesSpeed || meets || rate > sourceFps + 0.5, sources = shown)
+    return OutputFrames(times, before, blended = changesSpeed || meets || rate > sourceFps + 0.5, sources = shown, order = order)
 }
 
 /**
  * Turns a place in the upright picture (from the top left, 0 to 1) into the place in the stored one,
- * counted from the bottom left as a camera texture expects. Column-major, for a shader.
+ * counted from the bottom left as a camera texture expects. The upright picture is the one after the user's [turn].
+ * Column-major, for a shader.
  */
-fun uprightMatrix(rotationDegrees: Int): FloatArray {
+fun uprightMatrix(rotationDegrees: Int, turn: Turn = Turn()): FloatArray {
     // Each row: how x and y are made from the upright u, v and 1.
-    val (x, y) = when (rotationDegrees) {
+    val (storedX, storedY) = when (rotationDegrees) {
         90 -> floatArrayOf(0f, 1f, 0f) to floatArrayOf(1f, 0f, 0f)
         180 -> floatArrayOf(-1f, 0f, 1f) to floatArrayOf(0f, 1f, 0f)
         270 -> floatArrayOf(0f, -1f, 1f) to floatArrayOf(-1f, 0f, 1f)
         else -> floatArrayOf(1f, 0f, 0f) to floatArrayOf(0f, -1f, 1f)
     }
+    val x = turn.undoneIn(storedX)
+    val y = turn.undoneIn(storedY)
     return floatArrayOf(x[0], y[0], 0f, 0f, x[1], y[1], 0f, 0f, 0f, 0f, 1f, 0f, x[2], y[2], 0f, 1f)
 }
 
@@ -270,7 +300,7 @@ fun isCutOff(length: Long, read: (Long, Int) -> ByteArray?): Boolean {
 /** The video that ends up in the photo. [keepOriginal] copies it as it is. */
 fun writtenVideo(video: StudioVideoInfo, edit: ClipEdit, keepOriginal: Boolean): StudioVideoInfo {
     if (keepOriginal) return video
-    val (width, height) = video.displayWidth to video.displayHeight
+    val (width, height) = edit.turned(video).let { it.displayWidth to it.displayHeight }
     val size = when {
         edit.usesCanvas -> PixelSize(StudioCanvas.WIDTH, StudioCanvas.HEIGHT)
         else -> LockScreen.smallerSize(width, height)
@@ -281,6 +311,7 @@ fun writtenVideo(video: StudioVideoInfo, edit: ClipEdit, keepOriginal: Boolean):
         width = size.width,
         height = size.height,
         rotationDegrees = 0,
+        turn = Turn(),
         fps = when {
             video.fps <= 0.0 -> 0.0
             edit.changesSpeed -> LockScreen.MAX_FPS
@@ -299,6 +330,10 @@ fun needsEncoding(video: StudioVideoInfo, edit: ClipEdit, keepOriginal: Boolean,
             LockScreen.smallerSize(video.displayWidth, video.displayHeight) != null
         )
 
+/** The adjustments a newly opened video starts with. A small one moves on the Lock Screen only when it is slowed. */
+fun startingEdit(video: StudioVideoInfo): ClipEdit =
+    ClipEdit(strength = if (isSmallVideo(video, ClipEdit())) LockScreen.SMALL_VIDEO_STRENGTH else 0.0)
+
 /** Too small for the Lock Screen unless the motion is smoothed. */
 fun isSmallVideo(video: StudioVideoInfo, edit: ClipEdit): Boolean =
-    !edit.usesCanvas && LockScreen.enlargedSize(video.displayWidth, video.displayHeight) != null
+    !edit.usesCanvas && edit.turned(video).let { LockScreen.enlargedSize(it.displayWidth, it.displayHeight) } != null

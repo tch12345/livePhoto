@@ -1,13 +1,17 @@
 package com.livephotostudio.bridge.ui
 
 import android.graphics.Bitmap
+import com.livephotostudio.bridge.domain.BatchItem
+import com.livephotostudio.bridge.domain.BatchOptions
 import com.livephotostudio.bridge.domain.BridgeTab
 import com.livephotostudio.bridge.domain.ClipEdit
 import com.livephotostudio.bridge.domain.FrameMotion
 import com.livephotostudio.bridge.domain.HostSessionInfo
 import com.livephotostudio.bridge.domain.PhotoCheck
 import com.livephotostudio.bridge.domain.PickedMedia
+import com.livephotostudio.bridge.domain.Playback
 import com.livephotostudio.bridge.domain.RecentHistoryItem
+import com.livephotostudio.bridge.domain.SavedMedia
 import com.livephotostudio.bridge.domain.ScanPurpose
 import com.livephotostudio.bridge.domain.ClipTrim
 import com.livephotostudio.bridge.domain.StudioCreatedResult
@@ -21,6 +25,7 @@ import com.livephotostudio.bridge.domain.TransferPeer
 import com.livephotostudio.bridge.domain.isSmallVideo
 import com.livephotostudio.bridge.domain.needsEncoding
 import com.livephotostudio.bridge.domain.writtenVideo
+import com.livephotostudio.bridge.media.MadePhoto
 import com.livephotostudio.bridge.media.PreviewClip
 
 /** How the last transfer ended. [savedUri] is the photo that arrived. */
@@ -28,6 +33,23 @@ data class TransferNotice(val message: String, val isError: Boolean, val savedUr
 
 /** Frames for one playback of the preview, the main video first. A new [id] starts it from the beginning. */
 data class StudioPlayback(val id: Int, val clips: List<PreviewClip>)
+
+/** What can be done with a finished photo in Recent. */
+enum class PhotoTool { FILES, GIF, FRAMES, COVER }
+
+/** One tool at work on [item], or what came of it. A new cover is shown before it is saved. */
+data class PhotoToolState(
+    val item: RecentHistoryItem,
+    val tool: PhotoTool,
+    val isWorking: Boolean = true,
+    /** null while it is not known. */
+    val progress: Float? = null,
+    val cover: String? = null,
+    val coverPreview: Bitmap? = null,
+    val saved: List<SavedMedia> = emptyList(),
+    val isDone: Boolean = false,
+    val error: String? = null,
+)
 
 /**
  * Single immutable UDF state rendered by [BridgeScreen].
@@ -53,13 +75,35 @@ data class BridgeUiState(
     val studioTool: StudioTool = StudioTool.TIMELINE,
     /** Copies the video as it is and leaves the adjustments out. */
     val studioKeepOriginal: Boolean = false,
+    /** Leaves the sound out of the photo. */
+    val studioRemoveSound: Boolean = false,
+    /** Writes the place and camera of the video into the photo. */
+    val studioKeepInfo: Boolean = true,
+    /** Small frames of the whole video, as far as they are read. */
+    val studioFilmstrip: List<Bitmap> = emptyList(),
+    val isFindingMoment: Boolean = false,
+    /** What the last search for the best moment found. */
+    val bestMomentNote: String? = null,
     /** How evenly the chosen clip moves, or null when it was not measured. */
     val studioMotion: FrameMotion? = null,
+    /** Times of the frames in the chosen clip that only repeat the one before, in seconds from its start. */
+    val studioRepeats: List<Double> = emptyList(),
     val isProbing: Boolean = false,
     val isCreating: Boolean = false,
     val creationStatus: String = "",
     val creationProgress: Float = 0f,
     val studioError: String? = null,
+    val canUndo: Boolean = false,
+    val canRedo: Boolean = false,
+    // Several videos
+    val isBatchOpen: Boolean = false,
+    val batchItems: List<BatchItem<MadePhoto>> = emptyList(),
+    val batchThumbs: Map<Int, Bitmap> = emptyMap(),
+    val batchOptions: BatchOptions = BatchOptions(),
+    val isBatchRunning: Boolean = false,
+    val isBatchStopping: Boolean = false,
+    val isBatchSaving: Boolean = false,
+    val batchNotice: String? = null,
     // Transfer state (Scan + Host QR)
     val activeScanPurpose: ScanPurpose? = null,
     val selectedMedia: PickedMedia? = null,
@@ -79,9 +123,13 @@ data class BridgeUiState(
     val photoCheckError: String? = null,
     // Recent history state
     val recentItems: List<RecentHistoryItem> = emptyList(),
+    val photoTool: PhotoToolState? = null,
 ) {
     /** The adjustments that are really used. */
     val activeEdit: ClipEdit get() = if (studioKeepOriginal) ClipEdit() else studioEdit
+
+    /** Sound does not fit a picture that runs backwards. */
+    val cannotHaveSound: Boolean get() = activeEdit.direction != Playback.FORWARD
 
     /** Whether the photo gets a newly written video, or an exact copy. */
     val willEncode: Boolean
@@ -121,9 +169,15 @@ sealed class BridgeUiEvent {
     data class StudioRangeChanged(val span: ClipTrim.Span, val part: ClipTrim.Part) : BridgeUiEvent()
     /** While a finger is down the preview follows it; afterwards it shows the main frame again. */
     data class StudioScrubbing(val isHeld: Boolean) : BridgeUiEvent()
+    /** A finger holds any control. Its whole way is one step for Undo. */
+    data class StudioHeld(val isHeld: Boolean) : BridgeUiEvent()
+    data object StudioUndo : BridgeUiEvent()
+    data object StudioRedo : BridgeUiEvent()
     data class StudioPreviewModeSelected(val mode: StudioPreviewMode) : BridgeUiEvent()
     data class StudioToolSelected(val tool: StudioTool) : BridgeUiEvent()
     data class StudioKeepOriginalChanged(val keep: Boolean) : BridgeUiEvent()
+    data class StudioRemoveSoundChanged(val remove: Boolean) : BridgeUiEvent()
+    data class StudioKeepInfoChanged(val keep: Boolean) : BridgeUiEvent()
     data class StudioKeyframeChanged(val keyframeMs: Long) : BridgeUiEvent()
     data class StudioDurationAndKeyframeChanged(
         val clipDurationMs: Long,
@@ -136,6 +190,10 @@ sealed class BridgeUiEvent {
     data class StudioPanelSelected(val panel: Int) : BridgeUiEvent()
     data class StudioCollageVideoPicked(val uriString: String) : BridgeUiEvent()
     data class StudioCollageVideoRemoved(val panel: Int) : BridgeUiEvent()
+    /** A quarter turn clockwise of what is on the screen. */
+    data object StudioRotate : BridgeUiEvent()
+    /** Left to right. */
+    data object StudioFlip : BridgeUiEvent()
     /** Shows the chosen motion once more. */
     data object StudioReplay : BridgeUiEvent()
     data object StudioPlayClicked : BridgeUiEvent()
@@ -144,6 +202,20 @@ sealed class BridgeUiEvent {
     data object StudioFixClicked : BridgeUiEvent()
     data object StudioCreateMotionPhoto : BridgeUiEvent()
     data object StudioClearVideo : BridgeUiEvent()
+
+    data object StudioFindBestMoment : BridgeUiEvent()
+
+    // Several videos
+    data object BatchOpened : BridgeUiEvent()
+    data object BatchClosed : BridgeUiEvent()
+    data class BatchVideosPicked(val uriStrings: List<String>) : BridgeUiEvent()
+    data class BatchOptionsChanged(val options: BatchOptions) : BridgeUiEvent()
+    data object BatchRun : BridgeUiEvent()
+    data object BatchStop : BridgeUiEvent()
+    data class BatchRetry(val id: Int) : BridgeUiEvent()
+    data class BatchRemove(val id: Int) : BridgeUiEvent()
+    data object BatchClear : BridgeUiEvent()
+    data object BatchSaveAll : BridgeUiEvent()
 
     // Transfer events (Scan + Host)
     data class OpenScanner(val purpose: ScanPurpose) : BridgeUiEvent()
@@ -173,6 +245,11 @@ sealed class BridgeUiEvent {
 
     data class DeleteRecentItem(val id: String) : BridgeUiEvent()
     data object ClearRecent : BridgeUiEvent()
+    data class PhotoToolStarted(val item: RecentHistoryItem, val tool: PhotoTool) : BridgeUiEvent()
+    data class CoverPicked(val itemId: String, val uriString: String) : BridgeUiEvent()
+    data object CoverSaved : BridgeUiEvent()
+    /** Also stops a tool that is at work. */
+    data object PhotoToolClosed : BridgeUiEvent()
     data object OpenPhotoCheck : BridgeUiEvent()
     data class PhotoPickedForCheck(val uriString: String) : BridgeUiEvent()
     data object ClosePhotoCheck : BridgeUiEvent()

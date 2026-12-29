@@ -12,6 +12,8 @@
     <!-- Studio: start -->
     <string name="studio_close">Close Video</string>
     <string name="studio_change">Change Video</string>
+    <string name="edit_undo">Undo</string>
+    <string name="edit_redo">Redo</string>
     <string name="menu_photos">Choose from Gallery</string>
     <string name="menu_files">Open from Files</string>
     <string name="empty_title">Make a Motion Photo</string>
@@ -67,6 +69,8 @@
     <string name="adjust_size">Size</string>
     <string name="adjust_fill">Fill Screen</string>
     <string name="adjust_fit">Whole Video</string>
+    <string name="adjust_turn">Rotate 90°</string>
+    <string name="adjust_mirror">Flip Left to Right</string>
     <string name="adjust_background">Background</string>
     <string name="adjust_blur">Blur</string>
     <string name="adjust_black">Black</string>
@@ -75,6 +79,11 @@
     <string name="curve_fast_start">Fast Start</string>
     <string name="curve_fast_end">Fast End</string>
     <string name="curve_smooth">Smooth</string>
+    <string name="playback_title">Direction</string>
+    <string name="playback_forward">Forward</string>
+    <string name="playback_reverse">Reverse</string>
+    <string name="playback_bounce">Bounce</string>
+    <string name="playback_help">Reverse plays the clip backwards. Bounce plays its first half and then returns. Both are encoded once and have no sound. A collage always plays forward.</string>
     <string name="collage_stacked">Stacked</string>
     <string name="collage_side_by_side">Side-by-Side</string>
     <string name="collage_add">Add Video</string>
@@ -127,6 +136,11 @@
     <string name="keep_encoded">Encoded once to fit the iPhone Lock Screen</string>
     <string name="keep_copied">Copied as it is, with no quality loss</string>
     <string name="keep_small">Small video: motion may not work on the iPhone Lock Screen</string>
+    <string name="sound_title">Remove sound</string>
+    <string name="sound_help">The Motion Photo is made without its sound. The picture is not changed. A clip that plays in reverse or bounces never has sound.</string>
+    <string name="info_title">Keep place and camera</string>
+    <string name="info_help">On: the photo gets the place and camera of the video. Off: it gets neither. The date is always today, so your gallery does not hide the new photo between old ones. Android may hide the place of a video from apps.</string>
+    <string name="info_place">Place</string>
     <string name="create_button">Create Motion Photo</string>
     <string name="create_copying">Copying the video…</string>
     <string name="create_encoding">Encoding the video…</string>
@@ -146,6 +160,42 @@
     <string name="studio_error_create">Could not create the Motion Photo: %1$s</string>
     <string name="studio_error_preview">The preview could not be played.</string>
 
+    <!-- Studio: best moment -->
+    <string name="best_moment">Find Best Moment</string>
+    <string name="best_moment_searching">Looking…</string>
+    <string name="best_moment_hint">Looks through the first minute for smooth motion and a sharp main frame.</string>
+    <string name="best_moment_found">Clip set to start at %1$ss</string>
+    <string name="best_moment_none">This video is too short to choose from</string>
+
+    <!-- Several videos -->
+    <string name="batch_title">Batch</string>
+    <string name="batch_close">Close</string>
+    <string name="batch_choose">Several videos…</string>
+    <string name="batch_help">Each video becomes one Motion Photo with its recommended clip. To choose the moment or the framing yourself, open a video in the Studio. Finished photos are kept in the app until you add them to your Gallery. Leave the app open while it converts.</string>
+    <string name="batch_summary">%1$d of %2$d finished</string>
+    <string name="batch_waiting">Waiting</string>
+    <string name="batch_working">Converting…</string>
+    <plurals name="batch_convert_all">
+        <item quantity="one">Convert %1$d Video</item>
+        <item quantity="other">Convert %1$d Videos</item>
+    </plurals>
+    <string name="batch_stop">Stop</string>
+    <string name="batch_stopping">Finishing this one…</string>
+    <string name="batch_retry">Try Again</string>
+    <string name="batch_edit">Open in Studio</string>
+    <string name="batch_remove">Remove</string>
+    <string name="batch_clear">Clear List</string>
+    <string name="batch_remove_question">Remove this photo, which is not in your Gallery yet?</string>
+    <string name="batch_clear_question">Clear the whole list?</string>
+    <string name="batch_clear_unsaved_question">Clear the list and delete the photos that are not in your Gallery yet?</string>
+    <string name="batch_add">Add Videos…</string>
+    <string name="batch_save_all">Add All to Gallery</string>
+    <plurals name="batch_saved">
+        <item quantity="one">%1$d Motion Photo added to Gallery</item>
+        <item quantity="other">%1$d Motion Photos added to Gallery</item>
+    </plurals>
+    <string name="batch_save_failed">Could not add to Gallery: %1$s</string>
+
     <!-- Recent -->
     <string name="recent_count">%1$d items</string>
     <string name="recent_clear">Clear</string>
@@ -160,7 +210,25 @@
     <string name="recent_source_received">Received</string>
     <string name="recent_not_iphone">May not move on iPhone Lock Screen</string>
     <string name="recent_not_samsung">May not move in Samsung Gallery</string>
-    <string name="recent_share_a11y">Send %1$s by QR code</string>
+    <string name="recent_more_a11y">More for %1$s</string>
+    <string name="tools_files">Save Photo and Video</string>
+    <string name="tools_gif">Save GIF</string>
+    <string name="tools_frames">Save All Frames</string>
+    <string name="tools_cover">Change Cover…</string>
+    <string name="tools_cover_picker">Choose Another Picture</string>
+    <string name="tools_cover_note">An iPhone Lock Screen may refuse a cover that looks different from the video.</string>
+    <string name="tools_cover_save">Save as New Photo</string>
+    <string name="tools_working">Working…</string>
+    <string name="tools_share">Share</string>
+    <string name="tools_close">Close</string>
+    <string name="tools_error">Could not finish: %1$s</string>
+    <string name="tools_done_files">Photo and video saved</string>
+    <string name="tools_done_gif">GIF saved</string>
+    <plurals name="tools_done_frames">
+        <item quantity="one">%1$d picture saved</item>
+        <item quantity="other">%1$d pictures saved</item>
+    </plurals>
+    <string name="tools_done_cover">Saved as a new Motion Photo</string>
     <string name="error_open_gallery">The Gallery could not open this photo.</string>
 
     <!-- Transfer -->

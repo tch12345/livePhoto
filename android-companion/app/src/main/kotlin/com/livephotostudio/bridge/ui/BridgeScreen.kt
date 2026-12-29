@@ -1,5 +1,6 @@
 package com.livephotostudio.bridge.ui
 
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
@@ -61,10 +62,12 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.livephotostudio.bridge.R
 import com.livephotostudio.bridge.domain.BridgeTab
 import com.livephotostudio.bridge.domain.RecentHistoryItem
+import com.livephotostudio.bridge.domain.SavedMedia
 import com.livephotostudio.bridge.qr.QrScannerScreen
 import com.livephotostudio.bridge.ui.components.MovingPhotoIcon
 import com.livephotostudio.bridge.ui.components.shrinkToFit
 import com.livephotostudio.bridge.ui.recent.PhotoCheckDialog
+import com.livephotostudio.bridge.ui.recent.PhotoToolDialog
 import com.livephotostudio.bridge.ui.recent.RecentPage
 import com.livephotostudio.bridge.ui.studio.StudioPage
 import com.livephotostudio.bridge.ui.studio.VideoSource
@@ -88,6 +91,10 @@ fun BridgeScreen(viewModel: BridgeViewModel) {
     val pickVideo = rememberVideoPicker { viewModel.onEvent(BridgeUiEvent.StudioVideoPicked(it)) }
     val pickCollageVideo = rememberVideoPicker { viewModel.onEvent(BridgeUiEvent.StudioCollageVideoPicked(it)) }
 
+    val pickVideos = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia()) { uris ->
+        viewModel.onEvent(BridgeUiEvent.BatchVideosPicked(uris.map { it.toString() }))
+    }
+
     // OpenDocument returns the unchanged bytes, so the video inside a Motion Photo is kept.
     var sendWay by rememberSaveable { mutableStateOf(SendWay.SCAN) }
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -105,6 +112,15 @@ fun BridgeScreen(viewModel: BridgeViewModel) {
         if (uri != null) viewModel.onEvent(BridgeUiEvent.PhotoPickedForCheck(uri.toString()))
     }
 
+    var coverItemId by rememberSaveable { mutableStateOf("") }
+    val coverPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) viewModel.onEvent(BridgeUiEvent.CoverPicked(coverItemId, uri.toString()))
+    }
+    val pickCover = { item: RecentHistoryItem ->
+        coverItemId = item.id
+        coverPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+    }
+
     if (scanPurpose != null) {
         QrScannerScreen(
             purpose = scanPurpose,
@@ -118,14 +134,19 @@ fun BridgeScreen(viewModel: BridgeViewModel) {
         state = state,
         loadThumbnail = viewModel::loadRecentThumbnail,
         onPickVideo = pickVideo,
+        onPickVideos = { pickVideos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)) },
         onPickCollageVideo = pickCollageVideo,
         onPickFile = { way ->
             sendWay = way
             filePicker.launch(if (way == SendWay.SHOW_CODE) arrayOf("image/jpeg") else arrayOf("image/jpeg", "video/*"))
         },
         onOpenInGallery = { openInGallery(context, it) },
+        onPickCover = pickCover,
         onEvent = viewModel::onEvent,
     )
+    state.photoTool?.let { tool ->
+        PhotoToolDialog(tool, { pickCover(tool.item) }, { shareFiles(context, it) }, viewModel::onEvent)
+    }
     if (state.isCheckOpen) PhotoCheckDialog(state, { pickPhotoToCheck.launch(arrayOf("image/jpeg")) }, viewModel::onEvent)
 }
 
@@ -160,9 +181,11 @@ internal fun BridgeShell(
     state: BridgeUiState,
     loadThumbnail: suspend (RecentHistoryItem) -> Bitmap?,
     onPickVideo: (VideoSource) -> Unit,
+    onPickVideos: () -> Unit,
     onPickCollageVideo: (VideoSource) -> Unit,
     onPickFile: (SendWay) -> Unit,
     onOpenInGallery: (String) -> Unit,
+    onPickCover: (RecentHistoryItem) -> Unit,
     onEvent: (BridgeUiEvent) -> Unit,
 ) = BoxWithConstraints(Modifier.fillMaxSize().background(App.colors.page)) {
     val isWide = maxWidth >= 700.dp
@@ -173,9 +196,12 @@ internal fun BridgeShell(
     val page = @Composable {
         pages.SaveableStateProvider(state.selectedTab) {
             when (state.selectedTab) {
-                BridgeTab.STUDIO -> StudioPage(state, isWide, onPickVideo, onPickCollageVideo, onOpenInGallery, onEvent)
+                BridgeTab.STUDIO -> StudioPage(state, isWide, onPickVideo, onPickVideos, onPickCollageVideo, onOpenInGallery, onEvent)
                 BridgeTab.TRANSFER -> TransferPage(state, isWide, onPickFile, onOpenInGallery, onEvent)
-                BridgeTab.RECENT -> RecentPage(state.recentItems, isWide, loadThumbnail, onOpenInGallery, onEvent)
+                BridgeTab.RECENT -> RecentPage(
+                    state.recentItems, canUseTools = !state.isCreating && !state.isBatchRunning && !state.isBatchSaving,
+                    isWide, loadThumbnail, onOpenInGallery, onPickCover, onEvent,
+                )
             }
         }
     }
@@ -257,6 +283,24 @@ private fun SideList(state: BridgeUiState, onEvent: (BridgeUiEvent) -> Unit) = C
             }
         }
     }
+}
+
+/** Opens the share sheet of the system for files that were just saved. */
+private fun shareFiles(context: Context, files: List<SavedMedia>) {
+    val addresses = ArrayList(files.map { Uri.parse(it.uriString) })
+    val types = files.map { if (it.displayName.endsWith(".gif")) "image/gif" else if (it.displayName.endsWith(".jpg")) "image/jpeg" else "video/*" }
+    val intent = Intent(if (addresses.size == 1) Intent.ACTION_SEND else Intent.ACTION_SEND_MULTIPLE).apply {
+        type = types.distinct().singleOrNull() ?: "*/*"
+        if (addresses.size == 1) {
+            putExtra(Intent.EXTRA_STREAM, addresses[0])
+        } else {
+            putParcelableArrayListExtra(Intent.EXTRA_STREAM, addresses)
+        }
+        // The share sheet reads the files with the rights in the clip.
+        clipData = ClipData.newRawUri(null, addresses[0]).also { clip -> addresses.drop(1).forEach { clip.addItem(ClipData.Item(it)) } }
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+    context.startActivity(Intent.createChooser(intent, null))
 }
 
 private fun openInGallery(context: Context, contentUri: String) {

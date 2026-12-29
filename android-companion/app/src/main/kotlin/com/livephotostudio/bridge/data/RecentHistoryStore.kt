@@ -81,23 +81,6 @@ class RecentHistoryStore(
         }
     }
 
-    suspend fun saveLocalCopy(id: String, filename: String, bytes: ByteArray): File =
-        withContext(Dispatchers.IO) {
-            val dir = copiesDir()
-            val safeLeaf = filename.replace(Regex("[^A-Za-z0-9._-]"), "_").take(80)
-            val dest = File(dir, "${id}_$safeLeaf")
-            val tmp = File(dir, "${id}_$safeLeaf.tmp")
-            FileOutputStream(tmp).use { out ->
-                out.write(bytes)
-                out.flush()
-            }
-            if (!tmp.renameTo(dest)) {
-                tmp.copyTo(dest, overwrite = true)
-                tmp.delete()
-            }
-            dest
-        }
-
     suspend fun saveLocalCopyFromFile(id: String, filename: String, sourceFile: File): File =
         withContext(Dispatchers.IO) {
             val dir = copiesDir()

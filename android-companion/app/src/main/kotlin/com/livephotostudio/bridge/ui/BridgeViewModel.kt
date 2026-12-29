@@ -10,39 +10,52 @@ import com.livephotostudio.bridge.R
 import com.livephotostudio.bridge.codec.MotionPhotoCodec
 import com.livephotostudio.bridge.data.MediaStoreRepository
 import com.livephotostudio.bridge.data.RecentHistoryStore
+import com.livephotostudio.bridge.domain.BatchItem
+import com.livephotostudio.bridge.domain.BatchOptions
+import com.livephotostudio.bridge.domain.BatchQueue
 import com.livephotostudio.bridge.domain.BridgeTab
 import com.livephotostudio.bridge.domain.ClipEdit
 import com.livephotostudio.bridge.domain.ClipTrim
 import com.livephotostudio.bridge.domain.HostMode
 import com.livephotostudio.bridge.domain.HostSessionInfo
-import com.livephotostudio.bridge.domain.LockScreen
 import com.livephotostudio.bridge.domain.MediaRepository
 import com.livephotostudio.bridge.domain.MotionPassVerdict
 import com.livephotostudio.bridge.domain.PanelFraming
 import com.livephotostudio.bridge.domain.PixelRect
+import com.livephotostudio.bridge.domain.Playback
 import com.livephotostudio.bridge.domain.RecentHistoryItem
 import com.livephotostudio.bridge.domain.RecentItemSource
 import com.livephotostudio.bridge.domain.SavedMedia
 import com.livephotostudio.bridge.domain.ScanPurpose
 import com.livephotostudio.bridge.domain.StudioPreviewMode
+import com.livephotostudio.bridge.domain.StudioStep
 import com.livephotostudio.bridge.domain.StudioTool
 import com.livephotostudio.bridge.domain.StudioTrimPlan
 import com.livephotostudio.bridge.domain.StudioVideoInfo
 import com.livephotostudio.bridge.domain.TransferProtocol
-import com.livephotostudio.bridge.domain.checkFinishedPhoto
+import com.livephotostudio.bridge.domain.UndoSteps
+import com.livephotostudio.bridge.domain.bestMoment
 import com.livephotostudio.bridge.domain.clampTrimWindow
 import com.livephotostudio.bridge.domain.fitZoom
 import com.livephotostudio.bridge.domain.fixedTrimWindow
-import com.livephotostudio.bridge.domain.isSmallVideo
+import com.livephotostudio.bridge.domain.flipped
 import com.livephotostudio.bridge.domain.limitFraming
 import com.livephotostudio.bridge.domain.needsEncoding
 import com.livephotostudio.bridge.domain.recommendedTrimWindow
+import com.livephotostudio.bridge.domain.rotated
+import com.livephotostudio.bridge.domain.startingEdit
+import com.livephotostudio.bridge.domain.turned
 import com.livephotostudio.bridge.domain.writtenVideo
+import com.livephotostudio.bridge.media.ClipFrames
+import com.livephotostudio.bridge.media.Filmstrip
+import com.livephotostudio.bridge.media.MadePhoto
 import com.livephotostudio.bridge.media.MotionMeter
+import com.livephotostudio.bridge.media.PhotoTools
 import com.livephotostudio.bridge.media.PreviewClip
 import com.livephotostudio.bridge.media.PreviewLoader
 import com.livephotostudio.bridge.media.VideoMotionPhotoCreator
 import com.livephotostudio.bridge.media.frameOnScreenUs
+import com.livephotostudio.bridge.media.frameTimesUs
 import com.livephotostudio.bridge.network.LocalHttpServer
 import com.livephotostudio.bridge.network.NetworkUtils
 import com.livephotostudio.bridge.network.TransferClient
@@ -50,6 +63,7 @@ import com.livephotostudio.bridge.qr.QrCodeBitmap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -58,6 +72,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
@@ -85,6 +101,10 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
     private var hostedTempFile: File? = null
     private var previewExtractJob: Job? = null
     private var motionJob: Job? = null
+    private var filmstripJob: Job? = null
+    private var bestMomentJob: Job? = null
+    private var batchJob: Job? = null
+    private val batchThumbLock = Mutex()
     private var checkJob: Job? = null
     private var isScrubbing = false
     private var isReadingLive = false
@@ -92,8 +112,26 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
     private var playbackJob: Job? = null
     private var playbackId = 0
     private var playbackClips: Map<String, PreviewClip> = emptyMap()
+    private val undoSteps = UndoSteps<StudioStep>()
+    private var stepJob: Job? = null
+    private var isHeld = false
+    private val photoTools = PhotoTools(appContext, mediaRepository, historyStore)
+    private var toolJob: Job? = null
+
+    /** Finished photos of a batch wait here until they are saved. */
+    private val batchDir = File(appContext.cacheDir, "batch")
+    private val batch: BatchQueue<MadePhoto> = BatchQueue(
+        convert = ::convertForBatch,
+        judge = { it.verdict },
+        describeError = { appContext.getString(R.string.studio_error_create, it.message ?: it.javaClass.simpleName) },
+        discard = { it.file.delete() },
+        onChange = ::showBatch,
+    )
 
     init {
+        // Left over when the app was closed during a batch.
+        batchDir.listFiles()?.forEach { it.delete() }
+        File(appContext.cacheDir, "photo-tools").deleteRecursively()
         viewModelScope.launch {
             val items = historyStore.loadAll()
             _uiState.update { it.copy(recentItems = items) }
@@ -114,14 +152,7 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
                     video.writeBytes(parts.videoBytes)
                     val uri = Uri.fromFile(video)
                     val info = VideoMotionPhotoCreator.probeVideo(appContext, uri)
-                    val motion = try {
-                        MotionMeter.measure(appContext, uri, 0L, info.durationMs * 1000L) { ensureActive() }.motion
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (_: Exception) {
-                        null // judged by the other checks
-                    }
-                    checkFinishedPhoto(info, parts.presentationTimestampUs, motion)
+                    PhotoTools.check(appContext, info, parts.presentationTimestampUs) { ensureActive() }
                 }
                 _uiState.update { it.copy(isCheckingPhoto = false, photoCheck = check) }
             } catch (e: CancellationException) {
@@ -165,6 +196,8 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
                 if (event.replay) playPreview()
             }
             is BridgeUiEvent.StudioPictureMoved -> movePicture(event)
+            BridgeUiEvent.StudioRotate -> _uiState.value.studioVideo?.let { video -> turnVideo { it.rotated(video) } }
+            BridgeUiEvent.StudioFlip -> turnVideo { it.flipped() }
             is BridgeUiEvent.StudioPanelSelected -> _uiState.update { it.copy(studioPanel = event.panel) }
             is BridgeUiEvent.StudioCollageVideoPicked -> addCollageVideo(event.uriString)
             is BridgeUiEvent.StudioCollageVideoRemoved -> removeCollageVideo(event.panel)
@@ -179,7 +212,14 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
                 if (_uiState.value.studioLoop && _uiState.value.studioPlayback == null) playPreview()
             }
             is BridgeUiEvent.StudioRangeChanged -> updateRange(event.span, event.part)
+            BridgeUiEvent.StudioFindBestMoment -> findBestMoment()
             is BridgeUiEvent.StudioScrubbing -> setScrubbing(event.isHeld)
+            is BridgeUiEvent.StudioHeld -> {
+                isHeld = event.isHeld
+                if (!event.isHeld) keepStepSoon()
+            }
+            BridgeUiEvent.StudioUndo -> goToStep(isBack = true)
+            BridgeUiEvent.StudioRedo -> goToStep(isBack = false)
             is BridgeUiEvent.StudioKeyframeChanged -> updateMainFrame(event.keyframeMs)
             is BridgeUiEvent.StudioDurationAndKeyframeChanged -> updateMainFrame(event.keyframeMs, event.clipDurationMs)
             is BridgeUiEvent.StudioPreviewModeSelected -> {
@@ -191,10 +231,27 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
                 stopPreview()
                 _uiState.update { it.copy(studioKeepOriginal = event.keep, studioCreatedResult = null) }
                 refreshStills(debounceMs = 0L)
+                keepStepSoon()
             }
+            is BridgeUiEvent.StudioRemoveSoundChanged ->
+                _uiState.update { it.copy(studioRemoveSound = event.remove, studioCreatedResult = null) }
+            is BridgeUiEvent.StudioKeepInfoChanged ->
+                _uiState.update { it.copy(studioKeepInfo = event.keep, studioCreatedResult = null) }
             BridgeUiEvent.StudioFixClicked -> fixForIphone()
             BridgeUiEvent.StudioCreateMotionPhoto -> createStudioMotionPhoto()
             BridgeUiEvent.StudioClearVideo -> clearStudioVideo()
+
+            // Several videos
+            BridgeUiEvent.BatchOpened -> _uiState.update { it.copy(isBatchOpen = true) }
+            BridgeUiEvent.BatchClosed -> _uiState.update { it.copy(isBatchOpen = false) }
+            is BridgeUiEvent.BatchVideosPicked -> addToBatch(event.uriStrings)
+            is BridgeUiEvent.BatchOptionsChanged -> _uiState.update { it.copy(batchOptions = event.options) }
+            BridgeUiEvent.BatchRun -> runBatch()
+            BridgeUiEvent.BatchStop -> batch.stop()
+            is BridgeUiEvent.BatchRetry -> batch.retry(event.id)
+            is BridgeUiEvent.BatchRemove -> if (!_uiState.value.isBatchSaving) batch.remove(event.id)
+            BridgeUiEvent.BatchClear -> if (!_uiState.value.isBatchSaving) batch.clear()
+            BridgeUiEvent.BatchSaveAll -> saveBatch()
 
             // Transfer events
             is BridgeUiEvent.OpenScanner -> openScanner(event.purpose)
@@ -226,6 +283,13 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
             BridgeUiEvent.ClearRecent -> viewModelScope.launch {
                 val left = historyStore.clear()
                 _uiState.update { it.copy(recentItems = left) }
+            }
+            is BridgeUiEvent.PhotoToolStarted -> usePhotoTool(event.item, event.tool)
+            is BridgeUiEvent.CoverPicked -> showCover(event.itemId, event.uriString)
+            BridgeUiEvent.CoverSaved -> _uiState.value.photoTool?.let { usePhotoTool(it.item, PhotoTool.COVER, it.cover) }
+            BridgeUiEvent.PhotoToolClosed -> {
+                toolJob?.cancel()
+                _uiState.update { it.copy(photoTool = null) }
             }
         }
     }
@@ -262,11 +326,13 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
     private fun loadStudioVideo(uriString: String) {
         previewExtractJob?.cancel()
         motionJob?.cancel()
+        stopSearch()
         viewModelScope.launch {
             stopPreview()
             _uiState.update {
                 it.copy(
                     selectedTab = BridgeTab.STUDIO,
+                    isBatchOpen = false,
                     isProbing = true,
                     studioError = null,
                     studioCreatedResult = null,
@@ -281,19 +347,26 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
                         studioVideo = info,
                         studioPlan = plan,
                         studioCoverPreview = null,
-                        studioEdit = ClipEdit(
-                            strength = if (isSmallVideo(info, ClipEdit())) LockScreen.SMALL_VIDEO_STRENGTH else 0.0,
-                        ),
+                        studioEdit = startingEdit(info),
                         studioPanel = 0,
                         studioCollageStills = emptyMap(),
                         studioKeepOriginal = false,
+                        studioRemoveSound = false,
+                        studioKeepInfo = true,
+                        studioFilmstrip = emptyList(),
                         studioMotion = null,
+                        studioRepeats = emptyList(),
                         isLoadingPreview = true,
                         isProbing = false,
                     )
                 }
+                stepJob?.cancel()
+                isHeld = false
+                undoSteps.reset(currentStep())
+                showSteps()
                 refreshStills(debounceMs = 0L)
                 measureMotion()
+                loadFilmstrip(info)
             } catch (e: Exception) {
                 _uiState.update {
                     it.copy(
@@ -321,7 +394,7 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
             shownMs = when (part) {
                 ClipTrim.Part.START -> plan.startMs
                 ClipTrim.Part.END -> maxOf(plan.startMs, plan.endMs - lastFrameMs)
-                ClipTrim.Part.WINDOW -> plan.keyframeMs
+                ClipTrim.Part.WINDOW -> mainFrameMs(plan)
             },
         )
     }
@@ -336,7 +409,13 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
         } else {
             clampTrimWindow(video.durationMs, plan.startMs, plan.clipDurationMs, keyframeMs + plan.startMs - current.startMs)
         }
-        changePlan(moved, shownMs = moved.keyframeMs)
+        changePlan(moved, shownMs = mainFrameMs(moved))
+    }
+
+    /** About where in the video the picture of the main frame comes from. A clip in reverse shows another one there. */
+    private fun mainFrameMs(plan: StudioTrimPlan): Long {
+        val length = plan.clipDurationMs / 1000.0
+        return plan.startMs + (_uiState.value.activeEdit.direction.sourceMoment(plan.keyframeOffsetSec, length) * 1000).roundToLong()
     }
 
     /** [shownMs] is the frame to show while a finger is down. */
@@ -344,9 +423,118 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
         val old = _uiState.value.studioPlan
         if (plan == old || _uiState.value.isCreating) return
         stopPreview()
+        stopSearch()
         _uiState.update { it.copy(studioPlan = plan, studioCreatedResult = null) }
-        if (plan.startMs != old?.startMs || plan.endMs != old.endMs) measureMotion()
+        if (plan.startMs != old?.startMs || plan.endMs != old.endMs) {
+            _uiState.update { it.copy(studioRepeats = emptyList()) }
+            measureMotion()
+        }
         if (isScrubbing) showLive(shownMs) else refreshStills(debounceMs = 85L)
+        keepStepSoon()
+    }
+
+    // Undo and Redo
+
+    private fun currentStep(): StudioStep? = _uiState.value.let { state ->
+        state.studioPlan?.let { StudioStep(it, state.studioEdit, state.studioKeepOriginal) }
+    }
+
+    /** A drag is one step: it is kept once no finger is down and nothing has changed for a moment. */
+    private fun keepStepSoon() {
+        stepJob?.cancel()
+        if (isHeld || isScrubbing) return
+        stepJob = viewModelScope.launch {
+            delay(450L)
+            keepStep()
+        }
+    }
+
+    private fun keepStep() {
+        stepJob?.cancel()
+        currentStep()?.let { undoSteps.add(it) }
+        showSteps()
+    }
+
+    private fun showSteps() = _uiState.update { it.copy(canUndo = undoSteps.canUndo, canRedo = undoSteps.canRedo) }
+
+    private fun goToStep(isBack: Boolean) {
+        val before = _uiState.value
+        val old = before.studioPlan ?: return
+        if (before.isCreating || isHeld || isScrubbing) return
+        keepStep() // a change that is still waiting
+        val step = (if (isBack) undoSteps.undo() else undoSteps.redo()) ?: return
+        stopPreview()
+        stopSearch()
+        val hasOtherRange = step.plan.startMs != old.startMs || step.plan.endMs != old.endMs
+        _uiState.update {
+            it.copy(
+                studioPlan = step.plan,
+                studioEdit = step.edit,
+                studioKeepOriginal = step.keepOriginal,
+                studioPanel = 0,
+                studioCreatedResult = null,
+                studioRepeats = if (hasOtherRange) emptyList() else it.studioRepeats,
+                studioPreviewMode = if (step.edit != before.studioEdit) StudioPreviewMode.LOCK_SCREEN else it.studioPreviewMode,
+            )
+        }
+        if (hasOtherRange) measureMotion()
+        refreshStills(debounceMs = 0L)
+        showSteps()
+    }
+
+    // Tools for a finished photo
+
+    /** [cover] is the picture for a new cover, which was shown before. */
+    private fun usePhotoTool(item: RecentHistoryItem, tool: PhotoTool, cover: String? = null) {
+        val state = _uiState.value
+        if (toolJob?.isCompleted == false || state.isCreating || state.isBatchRunning || state.isBatchSaving) return
+        val preview = state.photoTool?.coverPreview?.takeIf { cover != null }
+        runTool(PhotoToolState(item, tool, cover = cover, coverPreview = preview)) {
+            val address = resolveShareableUri(item.localCopyPath, item.contentUri)
+            fun show(progress: Float) = _uiState.update { it.copy(photoTool = it.photoTool?.copy(progress = progress)) }
+            val saved = when (tool) {
+                PhotoTool.FILES -> photoTools.saveFiles(item, address)
+                PhotoTool.GIF -> photoTools.saveGif(item, address, ::show)
+                PhotoTool.FRAMES -> photoTools.saveFrames(item, address, ::show)
+                PhotoTool.COVER -> {
+                    photoTools.saveWithCover(item, address, cover ?: throw IOException("No picture"))
+                    emptyList()
+                }
+            }
+            it.copy(isWorking = false, isDone = true, saved = saved)
+        }
+    }
+
+    private fun showCover(itemId: String, picture: String) {
+        val item = _uiState.value.recentItems.firstOrNull { it.id == itemId } ?: return
+        if (toolJob?.isCompleted == false) return
+        runTool(PhotoToolState(item, PhotoTool.COVER, cover = picture)) {
+            val preview = photoTools.previewCover(resolveShareableUri(item.localCopyPath, item.contentUri), picture)
+            it.copy(isWorking = false, coverPreview = preview)
+        }
+    }
+
+    private fun runTool(start: PhotoToolState, work: suspend (PhotoToolState) -> PhotoToolState) {
+        _uiState.update { it.copy(photoTool = start) }
+        toolJob = viewModelScope.launch {
+            try {
+                val done = work(start)
+                _uiState.update { it.copy(photoTool = done) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) { // also a picture that does not fit into memory
+                val text = appContext.getString(R.string.tools_error, e.message ?: e.javaClass.simpleName)
+                _uiState.update { it.copy(photoTool = start.copy(isWorking = false, error = text)) }
+            } finally {
+                // A copy can be finished although it was cancelled in the last moment.
+                if (start.tool == PhotoTool.COVER) {
+                    withContext(NonCancellable) {
+                        val items = historyStore.loadAll()
+                        _uiState.update { it.copy(recentItems = items) }
+                    }
+                }
+            }
+        }
     }
 
     /** Reads the chosen clip once the finger rests. The last result stays until then, so nothing flickers. */
@@ -356,18 +544,159 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
         val plan = _uiState.value.studioPlan ?: return
         motionJob = viewModelScope.launch {
             delay(350L)
-            val motion = withContext(Dispatchers.IO) {
+            val reading = withContext(Dispatchers.IO) {
                 try {
                     MotionMeter.measure(appContext, Uri.parse(video.uriString), plan.startMs * 1000L, plan.endMs * 1000L) {
                         ensureActive()
-                    }.motion
+                    }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {
                     null // such a clip is converted as it is
                 }
             }
-            _uiState.update { it.copy(studioMotion = motion) }
+            val repeats = reading?.repeatedTimes.orEmpty()
+            val before = _uiState.value
+            _uiState.update { it.copy(studioMotion = reading?.motion, studioRepeats = repeats) }
+            // Frames that are left out move the others, and with them the main frame of a clip that is turned.
+            if (before.activeEdit.direction != Playback.FORWARD && repeats != before.studioRepeats && !isScrubbing) {
+                refreshStills(debounceMs = 0L)
+            }
+        }
+    }
+
+    /** Looks through the beginning of the video for a good clip. A new video or clip and an export end the search. */
+    private fun findBestMoment() {
+        val state = _uiState.value
+        val video = state.studioVideo ?: return
+        if (state.isFindingMoment || state.isCreating || batchJob?.isActive == true) return
+        stopPreview()
+        _uiState.update { it.copy(isFindingMoment = true, bestMomentNote = null, studioError = null) }
+        bestMomentJob = viewModelScope.launch {
+            try {
+                val found = withContext(Dispatchers.Default) {
+                    val frames = MotionMeter.scan(appContext, Uri.parse(video.uriString), video.durationMs) { ensureActive() }
+                    bestMoment(frames, video.durationMs / 1000.0)
+                }
+                bestMomentJob = null // finished, so nothing below cancels it
+                stopSearch()
+                if (found == null) {
+                    _uiState.update { it.copy(bestMomentNote = appContext.getString(R.string.best_moment_none)) }
+                    return@launch
+                }
+                fun ms(seconds: Double) = (seconds * 1000).roundToLong()
+                val plan = clampTrimWindow(video.durationMs, ms(found.startSec), ms(found.durationSec), ms(found.keyframeSec))
+                changePlan(plan, shownMs = mainFrameMs(plan))
+                val start = String.format(Locale.US, "%.1f", plan.startMs / 1000.0)
+                _uiState.update { it.copy(bestMomentNote = appContext.getString(R.string.best_moment_found, start)) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                stopSearch()
+                showStudioError(appContext.getString(R.string.studio_error_probe, e.message ?: e.javaClass.simpleName))
+            }
+        }
+    }
+
+    /** Ends a search, if there is one, and forgets what the last one found. */
+    private fun stopSearch() {
+        bestMomentJob?.cancel()
+        _uiState.update { it.copy(isFindingMoment = false, bestMomentNote = null) }
+    }
+
+    private fun showBatch() = _uiState.update { state ->
+        val ids = batch.items.map { it.id }.toSet()
+        state.copy(
+            batchItems = batch.items,
+            batchThumbs = state.batchThumbs.filterKeys { it in ids },
+            isBatchRunning = batch.isRunning,
+            isBatchStopping = batch.isStopping,
+            batchNotice = null,
+        )
+    }
+
+    private fun addToBatch(uriStrings: List<String>) {
+        if (uriStrings.isEmpty()) return
+        _uiState.update { it.copy(isBatchOpen = true) }
+        viewModelScope.launch {
+            val added = batch.add(uriStrings.map { it to VideoMotionPhotoCreator.videoName(appContext, Uri.parse(it)) })
+            // One after the other, however many videos were chosen.
+            batchThumbLock.withLock {
+                for (item in added) {
+                    val thumb = VideoMotionPhotoCreator.extractCoverFrame(appContext, Uri.parse(item.uriString), 500_000L, 160)
+                    if (thumb != null && batch.items.any { it.id == item.id }) {
+                        _uiState.update { it.copy(batchThumbs = it.batchThumbs + (item.id to thumb)) }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun runBatch() {
+        val state = _uiState.value
+        if (state.isCreating || state.isBatchSaving || batchJob?.isActive == true) return
+        stopPreview()
+        playbackClips = emptyMap()
+        val search = bestMomentJob
+        stopSearch()
+        batchJob = viewModelScope.launch {
+            search?.join()
+            batch.run(state.batchOptions)
+        }
+    }
+
+    /** The clip and the adjustments are those a newly opened video starts with. */
+    private suspend fun convertForBatch(item: BatchItem<MadePhoto>, options: BatchOptions): MadePhoto {
+        val uri = Uri.parse(item.uriString)
+        val info = VideoMotionPhotoCreator.probeVideo(appContext, uri)
+        batchDir.mkdirs()
+        val output = File(batchDir, "${UUID.randomUUID()}.jpg")
+        try {
+            return VideoMotionPhotoCreator.makePhoto(
+                context = appContext,
+                uri = uri,
+                videoInfo = info,
+                plan = recommendedTrimWindow(info.durationMs),
+                output = output,
+                edit = startingEdit(info),
+                removeSound = options.removeSound,
+                keepInfo = options.keepInfo,
+            )
+        } catch (e: Exception) {
+            output.delete()
+            throw e
+        }
+    }
+
+    private fun saveBatch() {
+        val state = _uiState.value
+        if (state.isCreating || state.isBatchSaving || batchJob?.isActive == true) return
+        _uiState.update { it.copy(isBatchSaving = true) }
+        viewModelScope.launch {
+            val (count, problem) = batch.saveAll { VideoMotionPhotoCreator.savePhoto(it, mediaRepository, historyStore) }
+            val notice = if (problem != null) {
+                appContext.getString(R.string.batch_save_failed, problem.message ?: problem.javaClass.simpleName)
+            } else {
+                appContext.resources.getQuantityString(R.plurals.batch_saved, count, count)
+            }
+            val history = historyStore.loadAll()
+            _uiState.update { it.copy(isBatchSaving = false, batchNotice = notice, recentItems = history) }
+        }
+    }
+
+    /** Waits for the main frame, which matters more. The frames then appear one by one. */
+    private fun loadFilmstrip(video: StudioVideoInfo) {
+        filmstripJob?.cancel()
+        val mainFrame = previewExtractJob
+        filmstripJob = viewModelScope.launch {
+            mainFrame?.join()
+            try {
+                Filmstrip.load(appContext, video).collect { frames -> _uiState.update { it.copy(studioFilmstrip = frames) } }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // The bar works without pictures.
+            }
         }
     }
 
@@ -377,6 +706,7 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
         if (!isHeld) {
             wantedLiveMs = null
             refreshStills(debounceMs = 85L)
+            keepStepSoon()
         }
     }
 
@@ -416,14 +746,20 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
             onEvent(BridgeUiEvent.StudioKeepOriginalChanged(false))
         }
         val fixed = fixedTrimWindow(writtenVideo(video, _uiState.value.activeEdit, _uiState.value.studioKeepOriginal), plan)
-        changePlan(fixed, shownMs = fixed.keyframeMs)
+        changePlan(fixed, shownMs = mainFrameMs(fixed))
     }
 
     private fun clearStudioVideo() {
         previewExtractJob?.cancel()
         motionJob?.cancel()
+        filmstripJob?.cancel()
+        stopSearch()
         stopPreview()
         playbackClips = emptyMap()
+        stepJob?.cancel()
+        isHeld = false
+        undoSteps.reset()
+        showSteps()
         _uiState.update {
             it.copy(
                 studioVideo = null,
@@ -436,7 +772,9 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
                 studioCreatedResult = null,
                 studioError = null,
                 studioTool = StudioTool.TIMELINE,
+                studioFilmstrip = emptyList(),
                 studioMotion = null,
+                studioRepeats = emptyList(),
             )
         }
     }
@@ -453,7 +791,14 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
             val plan = state.studioPlan ?: return@launch
             val edit = state.activeEdit
             _uiState.update { it.copy(isLoadingPreview = true) }
-            val main = readStill(video.uriString, plan.keyframeMs * 1000L, exact = state.willEncode)
+            val main = if (edit.direction == Playback.FORWARD) {
+                readStill(video.uriString, plan.keyframeMs * 1000L, exact = state.willEncode)
+            } else {
+                val coverUs = withContext(Dispatchers.IO) {
+                    runCatching { ClipFrames(appContext, video, plan, edit, state.studioRepeats).coverUs }
+                }.getOrDefault(mainFrameMs(plan) * 1000L)
+                readStill(video.uriString, coverUs, exact = false)
+            }
             _uiState.update { it.copy(studioCoverPreview = main ?: it.studioCoverPreview) }
             for (added in edit.collageVideos) {
                 val still = readStill(added.uriString, plan.keyframeOffsetMs % added.durationMs * 1000L, exact = true)
@@ -490,9 +835,19 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
                 studioPreviewMode = StudioPreviewMode.LOCK_SCREEN,
             )
         }
-        if (changed.isEdited != before.studioEdit.isEdited || changed.collageVideos != before.studioEdit.collageVideos) {
+        if (changed.isEdited != before.studioEdit.isEdited || changed.direction != before.studioEdit.direction ||
+            changed.collageVideos != before.studioEdit.collageVideos) {
             refreshStills(debounceMs = 0L)
         }
+        keepStepSoon()
+    }
+
+    /** Every turn is a step of its own for Undo, however quickly they follow. */
+    private fun turnVideo(change: (ClipEdit) -> ClipEdit) {
+        if (isHeld || isScrubbing) return
+        keepStep() // a change that is still waiting
+        changeEdit(change)
+        keepStep()
     }
 
     /** Keeps every size and position within its limits, also after the layout or a video changed. */
@@ -501,10 +856,11 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
             framing, one.displayWidth.toDouble(), one.displayHeight.toDouble(), panel.width, panel.height, minZoom,
         )
         val rects = edit.panelRects()
+        val main = edit.turned(video)
         if (!edit.isCollage) {
-            return edit.copy(framing = limit(edit.framing, video, rects[0], fitZoom(video) / 2))
+            return edit.copy(framing = limit(edit.framing, main, rects[0], fitZoom(main) / 2))
         }
-        val videos = listOf(video) + edit.collageVideos
+        val videos = listOf(main) + edit.collageVideos
         return edit.copy(
             panels = edit.panels.mapIndexed { index, framing ->
                 if (index < videos.size) limit(framing, videos[index], rects[index], 1.0) else PanelFraming()
@@ -569,14 +925,28 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
             _uiState.update { it.copy(isLoadingPlayback = true) }
             try {
                 val longSide = if (inCollage) 400 else 560
+                val edit = state.activeEdit
+                val isReordered = edit.direction != Playback.FORWARD
                 val coverUs = plan.keyframeOffsetMs * 1000L + 1000L
-                val clips = (listOf(video) + added).mapIndexed { index, one ->
+                val clips = (listOf(edit.turned(video)) + added).mapIndexed { index, one ->
                     val startUs = if (index == 0) plan.startMs * 1000L else 0L
                     val endUs = if (index == 0) startUs + coverUs else minOf(coverUs, one.durationMs * 1000L)
                     val backdrops = isLockScreen && !inCollage
-                    val key = "${one.uriString} $startUs $endUs $longSide $backdrops"
+                    val order = if (isReordered) "${edit.direction} ${plan.clipDurationMs} ${state.studioRepeats}" else ""
+                    val key = "${one.uriString} $startUs $endUs $longSide $backdrops ${one.turn} $order"
                     key to (playbackClips[key] ?: withContext(Dispatchers.Default) {
-                        PreviewLoader.load(appContext, one, startUs, endUs, longSide, backdrops) { ensureActive() }
+                        val stored: List<Long>
+                        val shown: List<Pair<Int, Double>>
+                        if (isReordered) {
+                            // The curve is played by the preview itself, so only the order of the frames counts here.
+                            val clip = ClipFrames(appContext, one, plan, edit, state.studioRepeats)
+                            stored = clip.usedUs
+                            shown = clip.output.order.zip(clip.output.sources).take(clip.output.coverPlace + 1)
+                        } else {
+                            stored = frameTimesUs(appContext, Uri.parse(one.uriString), startUs, endUs)
+                            shown = stored.mapIndexed { place, time -> place to maxOf(0L, time - startUs) / 1e6 }
+                        }
+                        PreviewLoader.load(appContext, one, stored, shown, longSide, backdrops) { ensureActive() }
                     })
                 }
                 playbackClips = clips.toMap()
@@ -597,8 +967,10 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
         val state = _uiState.value
         val video = state.studioVideo ?: return
         val plan = state.studioPlan ?: return
-        if (state.isCreating || plan.clipDurationMs <= 0L) return
+        if (state.isCreating || state.isBatchSaving || batchJob?.isActive == true || plan.clipDurationMs <= 0L) return
         stopPreview()
+        val search = bestMomentJob
+        stopSearch()
         val edit = state.activeEdit
         _uiState.update {
             it.copy(
@@ -610,28 +982,26 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
             )
         }
         viewModelScope.launch {
+            val output = File(appContext.cacheDir, "studio-motion-${UUID.randomUUID()}.jpg")
             try {
-                val result = VideoMotionPhotoCreator.createMotionPhoto(
+                search?.join()
+                val photo = VideoMotionPhotoCreator.makePhoto(
                     context = appContext,
                     uri = Uri.parse(video.uriString),
                     videoInfo = video,
                     plan = plan,
-                    mediaRepository = mediaRepository,
-                    historyStore = historyStore,
+                    output = output,
                     edit = edit,
                     keepOriginal = state.studioKeepOriginal,
+                    removeSound = state.studioRemoveSound,
+                    keepInfo = state.studioKeepInfo,
                     onStart = { isEncoded ->
                         _uiState.update { it.copy(creationStatus = appContext.getString(creationText(isEncoded))) }
                     },
-                    onStepProgress = { share ->
-                        _uiState.update {
-                            it.copy(
-                                creationProgress = share,
-                                creationStatus = if (share >= 0.9f) appContext.getString(R.string.create_saving) else it.creationStatus,
-                            )
-                        }
-                    },
+                    onStepProgress = { share -> _uiState.update { it.copy(creationProgress = share) } },
                 )
+                _uiState.update { it.copy(creationProgress = 0.92f, creationStatus = appContext.getString(R.string.create_saving)) }
+                val result = VideoMotionPhotoCreator.savePhoto(photo, mediaRepository, historyStore)
                 val updatedHistory = historyStore.loadAll()
                 _uiState.update {
                     it.copy(isCreating = false, studioCreatedResult = result, recentItems = updatedHistory)
@@ -639,6 +1009,8 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
             } catch (e: Exception) {
                 _uiState.update { it.copy(isCreating = false) }
                 showStudioError(appContext.getString(R.string.studio_error_create, e.message ?: e.javaClass.simpleName))
+            } finally {
+                output.delete()
             }
         }
     }

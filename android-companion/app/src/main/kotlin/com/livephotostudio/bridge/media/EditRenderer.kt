@@ -16,10 +16,12 @@ import android.os.SystemClock
 import android.view.Surface
 import com.livephotostudio.bridge.domain.ClipEdit
 import com.livephotostudio.bridge.domain.PixelSize
+import com.livephotostudio.bridge.domain.Playback
 import com.livephotostudio.bridge.domain.StudioTrimPlan
 import com.livephotostudio.bridge.domain.StudioVideoInfo
 import com.livephotostudio.bridge.domain.evenlySpaced
-import com.livephotostudio.bridge.domain.planOutputFrames
+import com.livephotostudio.bridge.domain.turned
+import com.livephotostudio.bridge.domain.uprightMatrix
 import java.io.ByteArrayOutputStream
 import java.io.Closeable
 import java.io.File
@@ -47,44 +49,54 @@ internal object EditRenderer {
         size: PixelSize,
         /** Times of the frames to leave out, in seconds from the start: one list for each video, the main one first. */
         repeats: List<List<Double>>,
+        removeSound: Boolean,
         output: File,
         checkpoint: () -> Unit,
         onProgress: (Float) -> Unit,
     ): RenderedClip {
+        val main = edit.turned(video)
         val startUs = plan.startMs * 1000
         val lengthUs = plan.clipDurationMs * 1000
         val length = lengthUs / 1e6
-        val repeated = repeats.first()
         val meets = edit.isCollage && repeats.any { it.isNotEmpty() }
-        val stored = frameTimesUs(context, Uri.parse(video.uriString), startUs, startUs + lengthUs)
-            .associateBy { max(0L, it - startUs) / 1e6 }
-        val frames = planOutputFrames(
-            stored.keys.toList(), length, plan.keyframeOffsetSec, edit.changesSpeed, video.fps, repeated, meets,
-        )
-        val used = stored.filterKeys { time -> repeated.none { abs(it - time) < 0.001 } }.values.toList()
+        val clip = ClipFrames(context, video, plan, edit, repeats.first(), meets)
+        val frames = clip.output
+        val isReordered = edit.direction != Playback.FORWARD
         var coverJpeg: ByteArray? = null
 
         val callbacks = HandlerThread("studio-frames").apply { start() }
         val open = ArrayList<Closeable>()
         fun <T : Closeable> T.kept(): T = also { open += it }
         try {
-            val movie = MovieWriter(context, video, startUs, lengthUs, frames.times.size / length, size, output).kept()
+            val movie = MovieWriter(context, video, startUs, lengthUs, frames.times.size / length, size, removeSound, output).kept()
             val gl = GlContext(movie.surface).kept()
-            val videos = listOf(video) + edit.collageVideos
+            val videos = listOf(main) + edit.collageVideos
             val composer = FrameComposer(edit, videos, size).kept()
+            // Several frames of a clip in another order are in memory at once, so a large video is halved. Its cover is read before,
+            // at its full size and by the same way, because two decoders of a large video may be too many.
+            val isHalvedForGroups = isReordered && !edit.usesCanvas &&
+                max(main.displayWidth, main.displayHeight).let { it <= 4096 && it >= 2 * max(size.width, size.height) }
+            if (isHalvedForGroups) {
+                openFrames(
+                    context, main, 1, gl.hasMipmaps, Handler(callbacks.looper), startUs, lengthUs,
+                    MainFrames(listOf(clip.coverUs), listOf(0.0), null), emptyList(),
+                ).use { coverJpeg = jpeg(it.show(0.0, blended = false).first.toBitmap()) }
+            }
             val sources = videos.mapIndexed { index, one ->
                 // Halving first keeps large videos sharp and small in memory. Without framing the cover keeps the full
                 // size of the video, as long as OpenGL can hold it.
                 val isHalved = if (edit.usesCanvas) {
                     edit.drawn(index, one).width <= one.displayWidth * 0.5
                 } else {
-                    max(one.displayWidth, one.displayHeight) > 4096
+                    isHalvedForGroups || max(one.displayWidth, one.displayHeight) > 4096
                 }
                 val divider = if (isHalved) 2 else 1
                 Source(
                     openFrames(
                         context, one, divider, gl.hasMipmaps, Handler(callbacks.looper), startUs,
-                        lengthUs, main = if (index == 0) used to frames.sources else null, repeats.getOrElse(index) { emptyList() },
+                        lengthUs,
+                        if (index == 0) MainFrames(clip.usedUs, frames.sources, frames.order.takeIf { isReordered }) else null,
+                        repeats.getOrElse(index) { emptyList() },
                     ).kept(),
                     // The main video ends together with the clip.
                     if (index == 0) Double.POSITIVE_INFINITY else max(0.1, one.durationMs / 1000.0),
@@ -98,7 +110,7 @@ internal object EditRenderer {
                 val blended = frames.blended && index != frames.coverIndex
                 val shown = sources.map { it.show(moment, blended) }
                 composer.compose(shown)
-                if (index == frames.coverIndex) {
+                if (index == frames.coverIndex && coverJpeg == null) {
                     coverJpeg = jpeg((if (edit.usesCanvas) composer.canvas else shown[0].first).toBitmap())
                 }
                 composer.toScreen()
@@ -118,7 +130,10 @@ internal object EditRenderer {
         return RenderedClip(coverJpeg ?: throw IOException("The main frame is missing"), frames.cover)
     }
 
-    /** [main] holds the used frames of the main video and when they are shown. The other videos start at their beginning. */
+    /** The used frames of the main video, when they are shown and, if not forward, in which order. */
+    private class MainFrames(val storedUs: List<Long>, val shown: List<Double>, val order: List<Int>?)
+
+    /** The other videos of a collage have no [main] and start at their beginning. */
     private fun openFrames(
         context: Context,
         video: StudioVideoInfo,
@@ -127,22 +142,25 @@ internal object EditRenderer {
         callbacks: Handler,
         startUs: Long,
         lengthUs: Long,
-        main: Pair<List<Long>, List<Double>>?,
+        main: MainFrames?,
         repeated: List<Double>,
     ): VideoFrames {
         val uri = Uri.parse(video.uriString)
         val width = max(1, video.displayWidth / divider)
         val height = max(1, video.displayHeight / divider)
-        val turned = video.normalizedRotation
+        val upright = uprightMatrix(video.normalizedRotation, video.turn)
         return if (main != null) {
-            VideoFrames(context, uri, startUs, startUs + lengthUs, width, height, turned, mipmaps, callbacks, main.first, main.second)
+            VideoFrames(
+                context, uri, startUs, startUs + lengthUs, width, height, upright, mipmaps, callbacks,
+                main.storedUs, main.shown, main.order,
+            )
         } else {
             val endUs = minOf(lengthUs, video.durationMs * 1000)
             val stored = frameTimesUs(context, uri, 0L, endUs)
             val used = stored.filter { time -> repeated.none { abs(it - time / 1e6) < 0.001 } }.ifEmpty { stored }
             val times = used.map { it / 1e6 }
             val shown = if (used.size < stored.size) evenlySpaced(times, times.first(), endUs / 1e6) else times
-            VideoFrames(context, uri, 0L, endUs, width, height, turned, mipmaps, callbacks, used, shown)
+            VideoFrames(context, uri, 0L, endUs, width, height, upright, mipmaps, callbacks, used, shown)
         }
     }
 
@@ -195,7 +213,7 @@ internal object EditRenderer {
     }
 }
 
-/** Encodes what is drawn on [surface] and copies the sound of the main video into the same MP4 file. */
+/** Encodes what is drawn on [surface] and copies the sound of the main video, if wanted, into the same MP4 file. */
 private class MovieWriter(
     context: Context,
     video: StudioVideoInfo,
@@ -203,9 +221,11 @@ private class MovieWriter(
     private val lengthUs: Long,
     fps: Double,
     private val size: PixelSize,
+    removeSound: Boolean,
     output: File,
 ) : Closeable {
-    private val sound: Pair<MediaExtractor, MediaFormat>? = openTrack(context, Uri.parse(video.uriString), "audio/")
+    private val sound: Pair<MediaExtractor, MediaFormat>? =
+        if (removeSound) null else openTrack(context, Uri.parse(video.uriString), "audio/")
     private var muxer: MediaMuxer? = null
     private var encoder: MediaCodec? = null
     lateinit var surface: Surface

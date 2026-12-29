@@ -22,13 +22,19 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Gif
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.MoreHoriz
+import androidx.compose.material.icons.rounded.PermMedia
+import androidx.compose.material.icons.rounded.Photo
+import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.QrCode
 import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.material3.SwipeToDismissBoxValue
@@ -63,6 +69,7 @@ import com.livephotostudio.bridge.domain.RecentHistoryItem
 import com.livephotostudio.bridge.domain.RecentItemSource
 import com.livephotostudio.bridge.domain.formatSecondsMs
 import com.livephotostudio.bridge.ui.BridgeUiEvent
+import com.livephotostudio.bridge.ui.PhotoTool
 import com.livephotostudio.bridge.ui.components.MovingPhotoIcon
 import com.livephotostudio.bridge.ui.components.PageHeader
 import com.livephotostudio.bridge.ui.components.PillButton
@@ -80,9 +87,12 @@ import java.util.Date
 @Composable
 internal fun RecentPage(
     items: List<RecentHistoryItem>,
+    /** Off while the Studio is writing a video. */
+    canUseTools: Boolean,
     isWide: Boolean,
     loadThumbnail: suspend (RecentHistoryItem) -> Bitmap?,
     onOpenInGallery: (String) -> Unit,
+    onPickCover: (RecentHistoryItem) -> Unit,
     onEvent: (BridgeUiEvent) -> Unit,
 ) {
     var isClearing by remember { mutableStateOf(false) }
@@ -121,7 +131,7 @@ internal fun RecentPage(
                     Modifier.padding(horizontal = 16.dp)
                         .clip(RoundedCornerShape(topStart = top, topEnd = top, bottomStart = bottom, bottomEnd = bottom)),
                 ) {
-                    RecentRow(item, isLast = index == items.lastIndex, loadThumbnail, onOpenInGallery, onEvent)
+                    RecentRow(item, isLast = index == items.lastIndex, canUseTools, loadThumbnail, onOpenInGallery, onPickCover, onEvent)
                 }
             }
         }
@@ -148,8 +158,10 @@ private fun ClearDialog(onDismiss: () -> Unit, onClear: () -> Unit) = AlertDialo
 private fun RecentRow(
     item: RecentHistoryItem,
     isLast: Boolean,
+    canUseTools: Boolean,
     loadThumbnail: suspend (RecentHistoryItem) -> Bitmap?,
     onOpenInGallery: (String) -> Unit,
+    onPickCover: (RecentHistoryItem) -> Unit,
     onEvent: (BridgeUiEvent) -> Unit,
 ) {
     val delete = { onEvent(BridgeUiEvent.DeleteRecentItem(item.id)) }
@@ -179,7 +191,7 @@ private fun RecentRow(
             ) {
                 Thumbnail(item, loadThumbnail)
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) { Facts(item) }
-                ShareButton(item, onEvent)
+                MoreButton(item, canUseTools, onPickCover, onEvent)
             }
             if (!isLast) {
                 Box(Modifier.padding(start = 90.dp, end = 20.dp).fillMaxWidth().height(0.5.dp).background(App.colors.separator))
@@ -220,12 +232,24 @@ private fun Facts(item: RecentHistoryItem) {
     }
 }
 
-/** To the iPhone app by scanning its code, or to any browser with a code shown here. */
+private val TOOLS = listOf(
+    Triple(PhotoTool.FILES, R.string.tools_files, Icons.Rounded.PermMedia),
+    Triple(PhotoTool.GIF, R.string.tools_gif, Icons.Rounded.Gif),
+    Triple(PhotoTool.FRAMES, R.string.tools_frames, Icons.Rounded.PhotoLibrary),
+    Triple(PhotoTool.COVER, R.string.tools_cover, Icons.Rounded.Photo),
+)
+
+/** To the iPhone app by scanning its code, or to any browser with a code shown here. Then what else can be made of it. */
 @Composable
-private fun ShareButton(item: RecentHistoryItem, onEvent: (BridgeUiEvent) -> Unit) {
+private fun MoreButton(
+    item: RecentHistoryItem,
+    canUseTools: Boolean,
+    onPickCover: (RecentHistoryItem) -> Unit,
+    onEvent: (BridgeUiEvent) -> Unit,
+) {
     var isOpen by remember { mutableStateOf(false) }
     Box {
-        SymbolButton(Icons.Rounded.QrCode, stringResource(R.string.recent_share_a11y, item.filename), { isOpen = true })
+        SymbolButton(Icons.Rounded.MoreHoriz, stringResource(R.string.recent_more_a11y, item.filename), { isOpen = true })
         DropdownMenu(
             isOpen, { isOpen = false }, shape = RoundedCornerShape(14.dp), containerColor = App.colors.card,
         ) {
@@ -245,6 +269,18 @@ private fun ShareButton(item: RecentHistoryItem, onEvent: (BridgeUiEvent) -> Uni
                 },
                 leadingIcon = { Icon(Icons.Rounded.QrCode, null) },
             )
+            HorizontalDivider(color = App.colors.separator)
+            for ((tool, title, icon) in TOOLS) {
+                DropdownMenuItem(
+                    text = { Text(stringResource(title), style = Type.body) },
+                    onClick = {
+                        isOpen = false
+                        if (tool == PhotoTool.COVER) onPickCover(item) else onEvent(BridgeUiEvent.PhotoToolStarted(item, tool))
+                    },
+                    leadingIcon = { Icon(icon, null) },
+                    enabled = canUseTools,
+                )
+            }
         }
     }
 }
