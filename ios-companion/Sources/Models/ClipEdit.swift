@@ -71,6 +71,8 @@ struct Framing: Equatable, Sendable {
     var zoom = 1.0
     var offsetX = 0.0
     var offsetY = 0.0
+    /// Optional resting/cover frame (seconds in this video) shown at the Live Photo's `still-image-time`.
+    var coverSec: Double? = nil
 
     static let maxZoom = 3.0
 
@@ -108,6 +110,9 @@ struct Framing: Equatable, Sendable {
         if inCollage { (roomX, roomY) = (min(1, roomX), min(1, roomY)) }
         next.offsetX = min(max(offsetX, -roomX), roomX)
         next.offsetY = min(max(offsetY, -roomY), roomY)
+        if let cover = coverSec {
+            next.coverSec = cover.isFinite && cover >= 0 ? cover : nil
+        }
         return next
     }
 }
@@ -167,7 +172,7 @@ struct ClipEdit: Equatable, Sendable {
         quarterTurns = (quarterTurns + (mirrored ? 3 : 1)) % 4
         // The other shape leaves another amount of room, and the whole video stays the whole video.
         let turned = CGSize(width: source.height, height: source.width)
-        var next = Framing(zoom: panels[0].zoom)
+        var next = Framing(zoom: panels[0].zoom, coverSec: panels[0].coverSec)
         if showsAll, next.zoom != 1 { next.zoom = Framing.fitZoom(source: turned, panel: Self.canvas) }
         panels[0] = next.limited(source: turned, panel: panelRects[0].size, inCollage: isCollage)
     }
@@ -218,6 +223,16 @@ struct ClipEdit: Equatable, Sendable {
             let coverFrame = max(14, totalFrames - 2)
             return Double(coverFrame) / Self.wakeFPS
         }
+    }
+
+    /// Start offset in a looping collage video so that at `clipCover` seconds into the output clip,
+    /// this panel lands on `coverSec` while still playing continuously for the full clip.
+    static func panelStartOffset(coverSec: Double, clipCover: Double, duration: Double) -> Double {
+        let dur = max(0.05, duration)
+        let target = min(max(0, coverSec), max(0, dur - 0.05))
+        let clip = max(0, clipCover)
+        let rem = (target - clip).truncatingRemainder(dividingBy: dur)
+        return rem < 0 ? rem + dur : rem
     }
 
     var panelRects: [CGRect] { Self.panelRects(count: panels.count, columns: columns) }

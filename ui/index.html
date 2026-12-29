@@ -388,6 +388,22 @@
                     </div>
                     
                   </div>
+
+                  <!-- Per-Video Collage Resting Frame Bar (visible in Collage mode) -->
+                  <div class="timeline-collage-bar" id="timeline-collage-bar" hidden>
+                    <div class="segmented-control timeline-collage-slots" role="group" data-i18n-aria-label="collage.title">
+                      <button class="seg-btn active" id="btn-tl-slot-0" type="button" aria-pressed="true"></button>
+                      <button class="seg-btn" id="btn-tl-slot-1" type="button" aria-pressed="false" hidden></button>
+                      <button class="seg-btn" id="btn-tl-slot-2" type="button" aria-pressed="false" hidden></button>
+                    </div>
+                    <div class="panel-cover-control">
+                      <span class="adjust-label" data-i18n="collage.coverFrame"></span>
+                      <button class="btn-ghost btn-sm" id="btn-tl-cover-prev" type="button" data-i18n-title="timeline.framePrev" data-i18n-aria-label="timeline.framePrev">‹</button>
+                      <input type="range" id="range-tl-cover" min="0" max="2" step="0.01" value="1.5" data-i18n-aria-label="collage.coverFrame" />
+                      <button class="btn-ghost btn-sm" id="btn-tl-cover-next" type="button" data-i18n-title="timeline.frameNext" data-i18n-aria-label="timeline.frameNext">›</button>
+                      <span class="fine-value mono accent-gold" id="val-tl-cover">1.50s</span>
+                    </div>
+                  </div>
                 </div>
 
                 <!-- Dock Pane 2: Lock Screen Framing Styles & 3-Video Collage -->
@@ -477,6 +493,13 @@
                     </div>
                     <div class="collage-framing" id="collage-framing" hidden>
                       <span class="collage-editing" id="collage-editing"></span>
+                      <div class="panel-cover-control">
+                        <span class="adjust-label" data-i18n="collage.coverFrame"></span>
+                        <button class="btn-ghost btn-sm" id="btn-panel-cover-prev" type="button" data-i18n-title="timeline.framePrev" data-i18n-aria-label="timeline.framePrev">‹</button>
+                        <input type="range" id="range-panel-cover" min="0" max="2" step="0.01" value="1.5" data-i18n-aria-label="collage.coverFrame" />
+                        <button class="btn-ghost btn-sm" id="btn-panel-cover-next" type="button" data-i18n-title="timeline.frameNext" data-i18n-aria-label="timeline.frameNext">›</button>
+                        <span class="adjust-value mono accent-gold" id="val-panel-cover">1.50s</span>
+                      </div>
                       <span class="adjust-label" data-i18n="collage.zoom"></span>
                       <input type="range" id="range-panel-zoom" min="100" max="300" step="1" value="100" data-i18n-aria-label="collage.zoom" />
                       <span class="adjust-value mono" id="val-panel-zoom">100%</span>

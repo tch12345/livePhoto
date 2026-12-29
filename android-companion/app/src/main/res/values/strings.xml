@@ -104,6 +104,7 @@
     <string name="collage_left">Left</string>
     <string name="collage_right">Right</string>
     <string name="collage_reset">Reset Panel</string>
+    <string name="collage_cover_frame">Rest frame</string>
     <string name="collage_remove">Remove Video</string>
 
     <!-- Studio: checks -->

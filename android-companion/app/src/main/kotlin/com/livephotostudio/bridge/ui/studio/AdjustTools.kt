@@ -130,9 +130,15 @@ internal fun FramingTools(
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             val videos = listOf(video) + edit.collageVideos
             videos.forEachIndexed { index, one ->
+                val customCover = if (edit.isCollage) edit.panels.getOrNull(index)?.coverSec else null
+                val slotLabel = if (customCover != null) {
+                    "${panelName(edit, index)} · ${"%.2fs".format(customCover)}"
+                } else {
+                    panelName(edit, index)
+                }
                 VideoSlot(
                     picture = if (index == 0) state.studioCoverPreview else state.studioCollageStills[one.uriString],
-                    name = panelName(edit, index),
+                    name = slotLabel,
                     isActive = edit.isCollage && index == panel,
                     enabled = enabled,
                     onClick = { onEvent(BridgeUiEvent.StudioPanelSelected(index)) },
@@ -165,6 +171,26 @@ internal fun FramingTools(
             onChange = { frame(framing.copy(zoom = smallest * exp(it * range))) },
             onHold = onHold,
         )
+
+        if (edit.isCollage) {
+            val activeVideo = (listOf(video) + edit.collageVideos).getOrNull(panel) ?: video
+            val panelDur = (activeVideo.durationMs / 1000.0).coerceAtLeast(0.1)
+            val fallback = state.studioPlan?.let {
+                if (panel == 0) it.keyframeSec else (it.keyframeOffsetSec % panelDur)
+            } ?: 0.0
+            val currentCover = (framing.coverSec ?: fallback).coerceIn(0.0, panelDur)
+            SliderRow(
+                stringResource(R.string.collage_cover_frame),
+                (currentCover / panelDur).toFloat().coerceIn(0f, 1f),
+                "%.2fs".format(currentCover),
+                enabled,
+                onChange = { ratio ->
+                    val nextSec = ((ratio * panelDur) * 1000.0).roundToInt() / 1000.0
+                    frame(framing.copy(coverSec = nextSec.coerceIn(0.0, panelDur)))
+                },
+                onHold = onHold,
+            )
+        }
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (edit.isCollage) {

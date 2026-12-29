@@ -14,6 +14,15 @@ struct PanelFraming: Decodable {
     var zoom = 1.0
     var offset_x = 0.0
     var offset_y = 0.0
+    var cover_sec: Double? = nil
+}
+
+/// Same start phase offset as `panel_start_offset` in crates/livephoto-core/src/models.rs.
+private func panelStartOffset(coverSec: Double, clipCover: Double, duration: Double) -> Double {
+    let d = max(0.05, duration)
+    let target = min(max(0, coverSec), max(0, d - 0.05))
+    let rem = (target - max(0, clipCover)).truncatingRemainder(dividingBy: d)
+    return rem < 0 ? rem + d : rem
 }
 
 enum WakeFit: UInt32 {
@@ -406,7 +415,8 @@ private final class FrameSource {
     func cancel() { reader.cancelReading() }
 }
 
-/// A collage video. It starts again when it is shorter than the clip.
+/// A collage video. It starts again when it is shorter than the clip, or when phase-shifted to land
+/// on its own chosen `cover_sec` at the Live Photo's main frame.
 private final class LoopingSource {
     private let asset: AVURLAsset
     private let loaded: LoadedAssetMetadata
@@ -414,28 +424,33 @@ private final class LoopingSource {
     private var round = 0
     private let range: CMTimeRange
     private let schedule: FrameSchedule?
+    private let startOffset: Double
+    private let turn: Turn
 
     /// `repeated` frames are left out and the others spaced evenly over the part that is used.
-    init(url: URL, clipLength: Double, repeated: [Double]) throws {
+    init(url: URL, clipLength: Double, repeated: [Double], startOffset: Double = 0, turn: Turn = Turn()) throws {
         asset = AVURLAsset(url: url)
         loaded = try loadAssetMetadata(asset)
-        let used = min(loaded.durationSec, clipLength)
+        self.startOffset = max(0, startOffset)
+        self.turn = turn
+        let used = self.startOffset > 0.001 ? loaded.durationSec : min(loaded.durationSec, clipLength)
         range = CMTimeRange(start: .zero, duration: CMTime(seconds: used, preferredTimescale: 600))
         let frames = repeated.isEmpty ? [] : try frameTimes(of: loaded.videoTrack, in: asset, timeRange: range).map(\.start.seconds)
         let kept = frames.filter { frame in !repeated.contains { abs($0 - frame) < 0.001 } }
         schedule = kept.first.flatMap { kept.count < frames.count ? FrameSchedule(kept: kept, cover: $0, length: used) : nil }
-        source = try FrameSource(asset: asset, loaded: loaded, range: range, schedule: schedule)
+        source = try FrameSource(asset: asset, loaded: loaded, range: range, schedule: schedule, turn: turn)
     }
 
     func picture(at time: Double, blended: Bool, composer: FrameComposer) throws -> CIImage {
         let length = max(0.1, loaded.durationSec)
-        let wanted = Int(time / length)
+        let shifted = time + startOffset
+        let wanted = Int(shifted / length)
         if wanted != round {
             try source.finish()
-            source = try FrameSource(asset: asset, loaded: loaded, range: range, schedule: schedule)
+            source = try FrameSource(asset: asset, loaded: loaded, range: range, schedule: schedule, turn: turn)
             round = wanted
         }
-        return try source.picture(at: time - Double(wanted) * length, blended: blended, composer: composer)
+        return try source.picture(at: shifted - Double(wanted) * length, blended: blended, composer: composer)
     }
 
     func cancel() { source.cancel() }
@@ -593,10 +608,19 @@ private func renderEditedMovie(
     }
     writer.startSession(atSourceTime: range.start)
 
+    let mainCoverSec = !edit.collage.isEmpty ? edit.collagePanels.first?.cover_sec : nil
+    let mainLoop: LoopingSource? = try mainCoverSec.map { target in
+        let offset = panelStartOffset(coverSec: target, clipCover: cover, duration: loaded.durationSec)
+        return try LoopingSource(url: asset.url, clipLength: length, repeated: ownRepeats, startOffset: offset, turn: edit.turn)
+    }
     let source = try FrameSource(asset: asset, loaded: loaded, range: range, schedule: schedule, plan: plan, turn: edit.turn)
     let extras = try edit.collage.enumerated().map { index, url in
         let repeated = repeatedFrames.indices.contains(index + 1) ? repeatedFrames[index + 1] : []
-        return try LoopingSource(url: url, clipLength: length, repeated: repeated)
+        let extraMeta = try loadAssetMetadata(AVURLAsset(url: url))
+        let offset = edit.collagePanels.indices.contains(index + 1)
+            ? edit.collagePanels[index + 1].cover_sec.map { panelStartOffset(coverSec: $0, clipCover: cover, duration: extraMeta.durationSec) } ?? 0
+            : 0
+        return try LoopingSource(url: url, clipLength: length, repeated: repeated, startOffset: offset)
     }
     let screen = CGRect(origin: .zero, size: edit.canvas)
     let composer = FrameComposer(edit: edit)
@@ -617,7 +641,8 @@ private func renderEditedMovie(
         var screenImage = CIImage(color: .black).cropped(to: screen)
         for (index, panel) in panels.enumerated() {
             let image = index == 0
-                ? try source.picture(at: time, blended: blended, composer: panelComposers[index])
+                ? try (mainLoop?.picture(at: time, blended: blended, composer: panelComposers[index])
+                    ?? source.picture(at: time, blended: blended, composer: panelComposers[index]))
                 : try extras[index - 1].picture(at: time, blended: blended, composer: panelComposers[index])
             screenImage = image
                 .transformed(by: CGAffineTransform(translationX: panel.minX, y: panel.minY))

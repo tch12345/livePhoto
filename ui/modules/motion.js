@@ -94,9 +94,9 @@
   }
 
   /** A page plays a file as it is, so turned, reversed, or condensed clips play from a small cached 960px movie. */
-  async function clipToPlay() {
+  async function clipToPlay({ skipWakeBake = false } = {}) {
     const { startSec, durationSec, keyframeSec, metadata: { path } } = state;
-    const wakeFit = LP.wakeFitMode();
+    const wakeFit = skipWakeBake ? 'off' : LP.wakeFitMode();
     if (playback() === 'forward' && !isTurned() && wakeFit === 'off') return { path, start: startSec, baked: false };
     const { quarterTurns, mirrored, settle, motionCurve } = state.edit;
     const baked = wakeFit !== 'off';

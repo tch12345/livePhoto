@@ -721,8 +721,8 @@ mod tests {
             collage_videos: vec![" ".into(), "a.mov".into(), "b.mov".into(), "c.mov".into()],
             collage_layout: CollageLayout::Columns,
             collage_panels: vec![
-                PanelFraming { zoom: f64::NAN, offset_x: f64::INFINITY, offset_y: -9.0 },
-                PanelFraming { zoom: 0.1, offset_x: 0.25, offset_y: 9.0 },
+                PanelFraming { zoom: f64::NAN, offset_x: f64::INFINITY, offset_y: -9.0, cover_sec: Some(-1.0) },
+                PanelFraming { zoom: 0.1, offset_x: 0.25, offset_y: 9.0, cover_sec: Some(0.9) },
                 PanelFraming { zoom: 90.0, ..PanelFraming::default() },
                 PanelFraming::default(),
             ],
@@ -731,8 +731,11 @@ mod tests {
         assert_eq!((edit.zoom, edit.offset_x, edit.offset_y, edit.settle), (1.0, 0.0, -4.0, 0.8));
         assert_eq!(edit.collage_videos, vec!["a.mov".to_string(), "b.mov".to_string()]);
         assert_eq!(edit.collage_layout, CollageLayout::Columns);
-        let panel = |zoom, offset_x, offset_y| PanelFraming { zoom, offset_x, offset_y };
-        assert_eq!(edit.collage_panels, [panel(1.0, 0.0, -1.0), panel(0.5, 0.25, 1.0), panel(4.0, 0.0, 0.0)]);
+        let panel = |zoom, offset_x, offset_y, cover_sec| PanelFraming { zoom, offset_x, offset_y, cover_sec };
+        assert_eq!(
+            edit.collage_panels,
+            [panel(1.0, 0.0, -1.0, None), panel(0.5, 0.25, 1.0, Some(0.9)), panel(4.0, 0.0, 0.0, None)]
+        );
     }
 
     const CURVES: [MotionCurve; 3] = [MotionCurve::EaseOut, MotionCurve::EaseIn, MotionCurve::EaseInOut];

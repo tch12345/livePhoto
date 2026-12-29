@@ -372,11 +372,43 @@ final class StudioViewModel: ObservableObject {
         didEdit()
     }
 
+    func panelDuration(_ index: Int) -> Double {
+        if index == 0 { return max(0.1, metadata?.durationSec ?? 2.0) }
+        return max(0.1, collage.indices.contains(index - 1) ? collage[index - 1].metadata.durationSec : 2.0)
+    }
+
+    func panelCoverSec(_ index: Int) -> Double {
+        let dur = panelDuration(index)
+        if edit.panels.indices.contains(index), let custom = edit.panels[index].coverSec {
+            return min(max(0, custom), dur)
+        }
+        if index == 0 { return min(max(0, keyframeSec), dur) }
+        return max(0, keyframeSec - startSec).truncatingRemainder(dividingBy: dur)
+    }
+
+    func setPanelCover(_ sec: Double) {
+        guard metadata != nil, !isCreating, edit.isCollage else { return }
+        let dur = panelDuration(activePanel)
+        let clamped = (min(max(0, sec), dur) * 1000).rounded() / 1000
+        var next = edit.panels[activePanel]
+        next.coverSec = clamped
+        setFraming(next)
+        if activePanel == 0 {
+            showMainFrame()
+        } else {
+            refreshCollageStills()
+        }
+    }
+
     /// Reset in a collage. The turn belongs to the main video.
     func resetPanel() {
+        let hadCustomCover = edit.panels[activePanel].coverSec != nil
         if activePanel == 0 { (edit.quarterTurns, edit.mirrored) = (0, false) }
         edit.panels[activePanel] = Framing()
         didEdit()
+        if hadCustomCover {
+            if activePanel == 0 { showMainFrame() } else { refreshCollageStills() }
+        }
     }
 
     var canResetPanel: Bool { framing != Framing() || activePanel == 0 && edit.isTurned }
@@ -447,12 +479,15 @@ final class StudioViewModel: ObservableObject {
         collageTask?.cancel()
         guard !collage.isEmpty else { return }
         let offset = max(0, keyframeSec - startSec)
+        let panelsSnapshot = edit.panels
         collageTask = Task {
             try? await Task.sleep(nanoseconds: 85_000_000)
-            for clip in collage {
+            for (clipIdx, clip) in collage.enumerated() {
                 guard !Task.isCancelled else { return }
                 let url = clip.metadata.url
-                let moment = offset.truncatingRemainder(dividingBy: max(0.1, clip.metadata.durationSec))
+                let dur = max(0.1, clip.metadata.durationSec)
+                let custom = panelsSnapshot.indices.contains(clipIdx + 1) ? panelsSnapshot[clipIdx + 1].coverSec : nil
+                let moment = custom.map { min(max(0, $0), dur) } ?? offset.truncatingRemainder(dividingBy: dur)
                 let image = try? await engine.extractFramePreview(url: url, timeSec: moment, maxSize: 1080)
                 guard !Task.isCancelled, let image, let index = collage.firstIndex(where: { $0.metadata.url == url }) else { continue }
                 collage[index].still = image
@@ -797,8 +832,12 @@ final class StudioViewModel: ObservableObject {
 
     // MARK: - Live Preview
 
-    /// The moment of the video that is on screen at the main frame. It differs when the clip does not play forward.
+    /// The moment of the video that is on screen at the main frame. It differs when the clip does not play forward
+    /// or when panel 0 has a custom resting frame in a collage.
     private var coverSourceSec: Double {
+        if activeEdit.isCollage, let custom = activeEdit.panels.first?.coverSec {
+            return min(max(0, custom), panelDuration(0))
+        }
         let direction = activeEdit.direction
         guard direction != .forward, let meta = metadata else { return keyframeSec }
         let isMeasured = clipFrames.map { $0.start == startSec && $0.length == durationSec } ?? false

@@ -41,7 +41,7 @@
   let mockCommand = null;
 
   const FILMSTRIP_FRAMES = 12;
-  const FULL_PANEL = Object.freeze({ zoom: 1, offsetX: 0, offsetY: 0 });
+  const FULL_PANEL = Object.freeze({ zoom: 1, offsetX: 0, offsetY: 0, coverSec: null });
   const newPanels = () => [FULL_PANEL, FULL_PANEL, FULL_PANEL];
 
   // =========================================================================
@@ -285,9 +285,19 @@
     collageSelects: [0, 1, 2].map((slot) => $(`btn-collage-select-${slot}`)),
     collageFraming: $('collage-framing'),
     collageEditing: $('collage-editing'),
+    btnPanelCoverPrev: $('btn-panel-cover-prev'),
+    rangePanelCover: $('range-panel-cover'),
+    btnPanelCoverNext: $('btn-panel-cover-next'),
+    valPanelCover: $('val-panel-cover'),
     rangePanelZoom: $('range-panel-zoom'),
     valPanelZoom: $('val-panel-zoom'),
     btnPanelReset: $('btn-panel-reset'),
+    timelineCollageBar: $('timeline-collage-bar'),
+    tlCollageSlots: [0, 1, 2].map((slot) => $(`btn-tl-slot-${slot}`)),
+    btnTlCoverPrev: $('btn-tl-cover-prev'),
+    rangeTlCover: $('range-tl-cover'),
+    btnTlCoverNext: $('btn-tl-cover-next'),
+    valTlCover: $('val-tl-cover'),
     framingPresetButtons: document.querySelectorAll('[data-frame-preset]'),
     btnAdjustFill: $('btn-adjust-fill'),
     btnAdjustFit: $('btn-adjust-fit'),
@@ -519,11 +529,19 @@
     if (dom.fsLsTime) dom.fsLsTime.textContent = timeText;
   }
 
+  /** Start offset so a looping collage video lands on `coverSec` at `clipCover` while playing continuously. */
+  function panelStartOffset(coverSec, clipCover, duration) {
+    const dur = Math.max(0.05, Number(duration) || 0.05);
+    const target = clamp(coverSec, 0, Math.max(0, dur - 0.05));
+    const clip = Math.max(0, Number(clipCover) || 0);
+    return (((target - clip) % dur) + dur) % dur;
+  }
+
   Object.assign(LP, {
     VIEWS, DEVICE_POLL_MS, PHONE_SHAPE, MAX_ZOOM, LOCK_SCREEN_LEAD_FRAMES, WAKE_FPS,
     WAKE_DEFAULT_TARGET_SEC, WAKE_WINDOW_SEC, WAKE_MAX_SOURCE_SEC, NO_EDIT, VIDEO_EXTENSIONS,
     isTauri, invokeCommand, FILMSTRIP_FRAMES, FULL_PANEL, newPanels, state, dom, escapeHtml,
     formatBytes, formatTimecode, clamp, round2, round3, debounce, describeError, showToast,
-    updateLockScreenClock,
+    updateLockScreenClock, panelStartOffset,
   });
 })();

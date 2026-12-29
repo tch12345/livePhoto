@@ -43,25 +43,7 @@ pub(crate) fn edit_filter(
     let condensing = is_wake_pack || time_scale > 1.005;
     let out_cover = edit.output_cover(duration, cover);
     let timing = if is_wake_pack {
-        let wake_lead = out_cover - ClipEdit::WAKE_WINDOW_SEC;
-        let wake_win = ClipEdit::WAKE_WINDOW_SEC;
-        let tail = (out_duration - out_cover).max(0.001);
-        let src_cover = cover.max(0.001);
-        let src_rest = (duration - cover).max(0.001);
-        let before_expr = if edit.changes_speed() {
-            format!("{wake_lead:.6}+{wake_win:.6}*({})", time_share(edit.motion_curve, edit.settle, &format!("min(1,T/{src_cover:.6})")))
-        } else {
-            format!("{wake_lead:.6}+{wake_win:.6}*min(1,T/{src_cover:.6})")
-        };
-        let after_expr = if edit.changes_speed() {
-            format!("{out_cover:.6}+{tail:.6}*({})", time_share(edit.motion_curve.after_cover(), edit.settle, &format!("max(0,T-{cover:.6})/{src_rest:.6}")))
-        } else {
-            format!("{out_cover:.6}+{tail:.6}*max(0,T-{cover:.6})/{src_rest:.6}")
-        };
-        format!(
-            ",setpts='if(lt(T,{cover:.6}),{before_expr},{after_expr})/TB',tpad=start_duration={wake_lead:.6}:start_mode=clone,{}",
-            blended(24)
-        )
+        wake_pack_filter(duration, cover, out_duration, out_cover, edit)
     } else if condensing && edit.changes_speed() {
         format!(",setpts=PTS/{time_scale:.6},{},{}", settle_filter(out_duration, out_cover, edit.settle, edit.motion_curve), blended(24))
     } else if condensing {
@@ -138,26 +120,87 @@ pub(crate) struct Repair {
     pub(crate) cover: f64,
 }
 
+/// Joins `terms` with `+` in a balanced tree so FFmpeg's recursive `libavutil/eval.c`
+/// parser stays shallow (~log2 N) instead of hitting its ~95-depth limit (`ENOMEM`/`EINVAL`).
+fn balanced_sum(terms: &[String]) -> String {
+    if terms.len() <= 16 {
+        return terms.join("+");
+    }
+    let mid = terms.len() / 2;
+    format!("({}+{})", balanced_sum(&terms[..mid]), balanced_sum(&terms[mid..]))
+}
+
+/// Builds an FFmpeg boolean expression matching any sorted frame index in `frames`,
+/// collapsing consecutive runs into `between(...)` and balancing the `+` tree.
+fn dropped_frames_expr(number: &str, frames: &[usize]) -> String {
+    let mut terms = Vec::new();
+    let mut idx = 0;
+    while idx < frames.len() {
+        let start = frames[idx];
+        let mut end = start;
+        while idx + 1 < frames.len() && frames[idx + 1] == end + 1 {
+            idx += 1;
+            end = frames[idx];
+        }
+        if start == end {
+            terms.push(format!("eq({number},{start})"));
+        } else {
+            terms.push(format!("between({number},{start},{end})"));
+        }
+        idx += 1;
+    }
+    balanced_sum(&terms)
+}
+
 impl Repair {
     /// `None` when nothing is left out.
     /// `loops` is for a video that starts again: its frame numbers go on counting.
     pub(crate) fn new(times: &[f64], repeated: &[f64], wanted_cover: f64, length: f64, loops: bool) -> Option<Self> {
         let number = if loops { format!("mod(n,{})", times.len()) } else { "n".to_string() };
         let left_out = |time: &f64| repeated.iter().any(|repeat| (repeat - time).abs() < 0.001);
-        let numbers: Vec<String> =
-            (0..times.len()).filter(|&frame| left_out(&times[frame])).map(|frame| format!("eq({number},{frame})")).collect();
+        let dropped: Vec<usize> = (0..times.len()).filter(|&frame| left_out(&times[frame])).collect();
         let kept: Vec<f64> = times.iter().copied().filter(|time| !left_out(time)).collect();
-        if numbers.is_empty() || kept.is_empty() {
+        if dropped.is_empty() || kept.is_empty() {
             return None;
         }
         let main = kept.iter().rposition(|&time| time <= wanted_cover + 0.001).unwrap_or(0);
         let step = length / kept.len() as f64;
         Some(Self {
-            filter: format!("select='not({})',setpts='N*{step:.9}/TB'", numbers.join("+")),
+            filter: format!("select='not({})',setpts='N*{step:.9}/TB'", dropped_frames_expr(&number, &dropped)),
             fps: 1.0 / step,
             cover: main as f64 * step,
         })
     }
+}
+
+/// Packs `0..cover` into the iOS Lock Screen 14-frame wake window (`wake_lead..out_cover`)
+/// using the same monotonic 3-segment mapping as macOS/iOS/Android (no `tpad=start_duration`
+/// double-shift and no static-frame cut at `wake_lead`).
+fn wake_pack_filter(duration: f64, cover: f64, out_duration: f64, out_cover: f64, edit: &ClipEdit) -> String {
+    let wake_lead = (out_cover - ClipEdit::WAKE_WINDOW_SEC).max(0.0);
+    let wake_win = (out_cover - wake_lead).max(0.001);
+    let tail = (out_duration - out_cover).max(0.001);
+    let src_cover = cover.max(0.01);
+    let split = (src_cover * 0.08).max(0.001);
+    let wake_span = (src_cover - split).max(0.001);
+    let src_rest = (duration - cover).max(0.001);
+    let lead_expr = format!("(T/{split:.6})*{wake_lead:.6}");
+    let wake_share = format!("min(1,max(0,T-{split:.6})/{wake_span:.6})");
+    let wake_expr = if edit.changes_speed() {
+        format!("{wake_lead:.6}+{wake_win:.6}*({})", time_share(edit.motion_curve, edit.settle, &wake_share))
+    } else {
+        format!("{wake_lead:.6}+{wake_win:.6}*{wake_share}")
+    };
+    let after_share = format!("min(1,max(0,T-{cover:.6})/{src_rest:.6})");
+    let after_expr = if edit.changes_speed() {
+        format!("{out_cover:.6}+{tail:.6}*({})", time_share(edit.motion_curve.after_cover(), edit.settle, &after_share))
+    } else {
+        format!("{out_cover:.6}+{tail:.6}*{after_share}")
+    };
+    format!(
+        ",setpts='if(lt(T,{split:.6}),{lead_expr},if(lt(T,{cover:.6}),{wake_expr},{after_expr}))/TB',{},tpad=stop_duration=0.12:stop_mode=clone",
+        blended(24)
+    )
 }
 
 /// `MotionCurve::source_time` maps output time to source time. FFmpeg needs the opposite: when to show each source frame.
@@ -193,7 +236,7 @@ fn time_share(curve: MotionCurve, k: f64, share: &str) -> String {
 /// Places one video in its collage panel. The movement stops at the edge of the picture, so the crop always
 /// lies inside it. A positive offset moves the picture right and down, which moves the crop left and up.
 fn panel_filter((pw, ph): (u32, u32), framing: PanelFraming) -> String {
-    let PanelFraming { zoom, offset_x, offset_y } = framing;
+    let PanelFraming { zoom, offset_x, offset_y, .. } = framing;
     let zoomed = |side: u32| ((f64::from(side) * zoom / 2.0).round() as u32 * 2).max(2);
     let (dx, dy) = (offset_x * f64::from(pw), offset_y * f64::from(ph));
     // Smaller than the panel: black around it first.
@@ -215,6 +258,7 @@ fn panel_filter((pw, ph): (u32, u32), framing: PanelFraming) -> String {
 /// Builds an FFmpeg `filter_complex` string that puts 2 or 3 videos one above the other or side by side
 /// in an iPhone Lock Screen collage (`cw × ch`, black dividers), each with its own size and position.
 /// The same panels as `collagePanels` in WallpaperEdit.swift.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn collage_filter(
     (cw, ch): (u32, u32),
     panel_count: usize,
@@ -223,6 +267,7 @@ pub(crate) fn collage_filter(
     cover: f64,
     edit: &ClipEdit,
     repairs: &[Option<Repair>],
+    panel_offsets: &[Option<f64>],
 ) -> String {
     // The videos have different frame times once repeats are left out, so they meet at 60 fps.
     let meets = repairs.iter().any(Option::is_some);
@@ -247,18 +292,30 @@ pub(crate) fn collage_filter(
         };
         let framing = edit.collage_panels.get(i as usize).copied().unwrap_or_default();
         let even = repairs.get(i as usize).and_then(Option::as_ref).map(|repair| format!("{},", repair.filter)).unwrap_or_default();
-        let even = if meets { format!("{even}{},", blended(60)) } else { even };
-        parts.push(format!("[{i}:v]{even}format=yuv420p,{},setsar=1{divider}[p{i}]", panel_filter((pw, ph), framing)));
+        let phase_trim = panel_offsets
+            .get(i as usize)
+            .copied()
+            .flatten()
+            .map(|offset| format!("trim=start={offset:.4}:duration={duration:.4},setpts=PTS-STARTPTS,"))
+            .unwrap_or_default();
+        let blend = if meets { format!("{},", blended(60)) } else { String::new() };
+        parts.push(format!(
+            "[{i}:v]{even}{phase_trim}{blend}format=yuv420p,{},setsar=1{divider}[p{i}]",
+            panel_filter((pw, ph), framing)
+        ));
         stack_inputs.push_str(&format!("[p{i}]"));
     }
     let stack = if columns { "hstack" } else { "vstack" };
 
     let out_duration = edit.output_duration(duration);
+    let is_wake_pack = edit.wake_fit == livephoto_core::WakeFit::Wake;
     let time_scale = edit.time_scale(duration);
-    let condensing = time_scale > 1.005;
+    let condensing = !is_wake_pack && time_scale > 1.005;
     let out_cover = edit.output_cover(duration, cover);
     let compress = if condensing { format!(",setpts=PTS/{time_scale:.6}") } else { String::new() };
-    let timing = if condensing && edit.changes_speed() {
+    let timing = if is_wake_pack {
+        wake_pack_filter(duration, cover, out_duration, out_cover, edit)
+    } else if condensing && edit.changes_speed() {
         format!(",{},{}", settle_filter(out_duration, out_cover, edit.settle, edit.motion_curve), blended(24))
     } else if condensing {
         format!(",{}", blended(24))
@@ -321,37 +378,63 @@ pub fn render_wallpaper_edit(
             }
         }
         let panel_count = 1 + sanitized.collage_videos.len();
-        let mut repairs = vec![repair];
+        let panel_cover = |index: usize| sanitized.collage_panels.get(index).and_then(|p| p.cover_sec);
+        let mut panel_offsets: Vec<Option<f64>> = Vec::with_capacity(panel_count);
+        let main_offset = panel_cover(0).map(|target| livephoto_core::panel_start_offset(target, cover, source.duration_sec));
+        panel_offsets.push(main_offset);
+
+        let main_repair = if main_offset.is_some() {
+            match repeated_frames.first() {
+                Some(own) if !own.is_empty() => {
+                    let full = source.duration_sec.max(0.1);
+                    Repair::new(&clip_times(video_path, 0.0, full)?, own, 0.0, full, true)
+                }
+                _ => None,
+            }
+        } else {
+            repair
+        };
+        let mut repairs = vec![main_repair];
         for (index, extra) in sanitized.collage_videos.iter().enumerate() {
+            let extra_dur = probe_video(extra)?.duration_sec.max(0.1);
+            let extra_offset = panel_cover(index + 1)
+                .map(|target| livephoto_core::panel_start_offset(target, cover, extra_dur));
+            panel_offsets.push(extra_offset);
             repairs.push(match repeated_frames.get(index + 1) {
                 Some(own) if !own.is_empty() => {
-                    let used = probe_video(extra)?.duration_sec.min(length);
+                    let used = if extra_offset.is_some() { extra_dur } else { extra_dur.min(length) };
                     Repair::new(&clip_times(extra, 0.0, used)?, own, 0.0, used, true)
                 }
                 _ => None,
             });
         }
-        let mut filter = collage_filter((width, height), panel_count, source.fps, length, cover, &sanitized, &repairs);
+        let mut filter = collage_filter(
+            (width, height),
+            panel_count,
+            source.fps,
+            length,
+            cover,
+            &sanitized,
+            &repairs,
+            &panel_offsets,
+        );
         for (index, video) in std::iter::once(video_path).chain(sanitized.collage_videos.iter().map(String::as_str)).enumerate() {
             filter = filter
                 .replace(&format!("[{index}:v]"), &format!("[{index}:v]{}{}", to_sdr(video), if index == 0 { turn_filter(&sanitized) } else { "" }));
         }
-        let mut args: Vec<String> = vec![
-            "-y".into(),
-            "-v".into(),
-            "error".into(),
-            "-ss".into(),
-            start_str,
-            "-t".into(),
-            dur_str.clone(),
-            "-i".into(),
-            video_path.to_string(),
-        ];
-        for extra in &sanitized.collage_videos {
+        let mut args: Vec<String> = vec!["-y".into(), "-v".into(), "error".into()];
+        if main_offset.is_some() {
+            args.extend(["-stream_loop".into(), "-1".into(), "-i".into(), video_path.to_string()]);
+        } else {
+            args.extend(["-ss".into(), start_str, "-t".into(), dur_str.clone(), "-i".into(), video_path.to_string()]);
+        }
+        for (index, extra) in sanitized.collage_videos.iter().enumerate() {
             args.push("-stream_loop".into());
             args.push("-1".into());
-            args.push("-t".into());
-            args.push(dur_str.clone());
+            if panel_offsets[index + 1].is_none() {
+                args.push("-t".into());
+                args.push(dur_str.clone());
+            }
             args.push("-i".into());
             args.push(extra.clone());
         }

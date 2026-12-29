@@ -7,7 +7,7 @@
   const { t } = I18n;
 
   const LP = window.LP;
-  const { VIEWS, PHONE_SHAPE, MAX_ZOOM, NO_EDIT, invokeCommand, FULL_PANEL, newPanels, state, dom, clamp, describeError, showToast } = LP;
+  const { VIEWS, PHONE_SHAPE, MAX_ZOOM, NO_EDIT, invokeCommand, FULL_PANEL, newPanels, state, dom, clamp, round3, describeError, showToast } = LP;
   // =========================================================================
   // Navigation & Top Bar Contextual Disclosure
   // =========================================================================
@@ -146,7 +146,41 @@
       zoom: framing.zoom,
       offsetX: clamp(framing.offsetX, -roomX, roomX),
       offsetY: clamp(framing.offsetY, -roomY, roomY),
+      coverSec: framing.coverSec ?? null,
     };
+  }
+
+  function panelDuration(slot) {
+    if (slot === 0) return Math.max(0.1, Number(state.metadata?.duration_sec) || 2);
+    return Math.max(0.1, Number(state.collageSlots[slot - 1]?.duration) || 2);
+  }
+
+  function panelFps(slot) {
+    if (slot === 0) return Math.max(1, Number(state.metadata?.fps) || 30);
+    return Math.max(1, Number(state.collageSlots[slot - 1]?.fps) || 30);
+  }
+
+  /** Resting frame shown for a collage panel when the Live Photo stops on its main frame. */
+  function panelCoverSec(slot) {
+    const custom = state.collagePanels[slot]?.coverSec;
+    const dur = panelDuration(slot);
+    if (custom != null && Number.isFinite(custom)) return clamp(custom, 0, dur);
+    return slot === 0 ? clamp(state.keyframeSec, 0, dur) : LP.collageStillSec(dur);
+  }
+
+  function setPanelCover(slot, sec) {
+    if (!state.metadata || state.isConverting || !filledCollageSlots().includes(slot)) return;
+    const dur = panelDuration(slot);
+    const clamped = round3(clamp(Number(sec) || 0, 0, dur));
+    LP.stopPreviewPlayback();
+    setPanelFraming(slot, { coverSec: clamped });
+    LP.debouncedPanelStill(slot);
+    LP.debouncedEvaluateWallpaper();
+  }
+
+  function stepPanelCover(slot, frames) {
+    if (!state.metadata || !filledCollageSlots().includes(slot)) return;
+    setPanelCover(slot, panelCoverSec(slot) + frames / panelFps(slot));
   }
 
   /** Draws every collage video at its own size and position, the same as the export. */
@@ -198,28 +232,62 @@
     renderCollageUI();
   }
 
-  /** The selected video: its card, its name and its zoom. */
+  /** The selected video: its card, its name, its resting frame and its zoom. */
   function renderCollageFraming() {
     const hasCollage = activeCollagePaths().length > 0;
     const filled = filledCollageSlots();
     const active = state.activeCollageSlot;
     [0, 1, 2].forEach((slot) => {
       const selected = hasCollage && slot === active;
+      const inCollage = hasCollage && filled.includes(slot);
+      const customCover = state.collagePanels[slot]?.coverSec;
       dom.collageCards[slot]?.classList.toggle('active', selected);
       dom.collageSelects[slot]?.setAttribute('aria-pressed', String(selected));
-      if (dom.collageSelects[slot]) dom.collageSelects[slot].disabled = !hasCollage || !filled.includes(slot);
+      if (dom.collageSelects[slot]) dom.collageSelects[slot].disabled = !inCollage;
       // With two videos the free card has no place on the screen yet.
       if (dom.collageTags[slot]) {
-        dom.collageTags[slot].textContent = hasCollage && !filled.includes(slot) ? '' : collageSlotLabel(slot);
+        const label = hasCollage && !filled.includes(slot) ? '' : collageSlotLabel(slot);
+        dom.collageTags[slot].textContent = inCollage && customCover != null
+          ? `${label} · ${customCover.toFixed(2)}s`
+          : label;
       }
     });
-    if (!dom.collageFraming) return;
-    dom.collageFraming.hidden = !hasCollage;
     const framing = state.collagePanels[active];
-    dom.collageEditing.textContent = t('collage.editing', { name: collageSlotLabel(active) });
-    dom.rangePanelZoom.value = String(Math.round(framing.zoom * 100));
-    dom.valPanelZoom.textContent = `${Math.round(framing.zoom * 100)}%`;
-    dom.btnPanelReset.disabled = framing.zoom === 1 && framing.offsetX === 0 && framing.offsetY === 0;
+    const dur = panelDuration(active);
+    const cover = panelCoverSec(active);
+    if (dom.collageFraming) {
+      dom.collageFraming.hidden = !hasCollage;
+      dom.collageEditing.textContent = t('collage.editing', { name: collageSlotLabel(active) });
+      if (dom.rangePanelCover) {
+        dom.rangePanelCover.max = String(dur);
+        dom.rangePanelCover.value = String(cover);
+      }
+      if (dom.valPanelCover) dom.valPanelCover.textContent = `${cover.toFixed(2)}s`;
+      dom.rangePanelZoom.value = String(Math.round(framing.zoom * 100));
+      dom.valPanelZoom.textContent = `${Math.round(framing.zoom * 100)}%`;
+      dom.btnPanelReset.disabled = framing.zoom === 1 && framing.offsetX === 0 && framing.offsetY === 0 && framing.coverSec == null;
+    }
+    if (dom.timelineCollageBar) {
+      dom.timelineCollageBar.hidden = !hasCollage;
+      if (hasCollage) {
+        [0, 1, 2].forEach((slot) => {
+          const btn = dom.tlCollageSlots[slot];
+          if (!btn) return;
+          const visible = filled.includes(slot);
+          btn.hidden = !visible;
+          if (!visible) return;
+          const selected = slot === active;
+          btn.classList.toggle('active', selected);
+          btn.setAttribute('aria-pressed', String(selected));
+          btn.textContent = `${collageSlotLabel(slot)} · ${panelCoverSec(slot).toFixed(2)}s`;
+        });
+        if (dom.rangeTlCover) {
+          dom.rangeTlCover.max = String(dur);
+          dom.rangeTlCover.value = String(cover);
+        }
+        if (dom.valTlCover) dom.valTlCover.textContent = `${cover.toFixed(2)}s`;
+      }
+    }
   }
 
   function renderCollageStage(container, mainThumbUrl) {
@@ -328,7 +396,7 @@
         });
         thumbUrl = frame?.data_url || '';
       } catch (_) {}
-      state.collageSlots[slotIdx] = { path: selectedPath, name, thumbUrl, width: metadata.width, height: metadata.height, duration: metadata.duration_sec };
+      state.collageSlots[slotIdx] = { path: selectedPath, name, thumbUrl, width: metadata.width, height: metadata.height, duration: metadata.duration_sec, fps: metadata.fps };
       state.collagePanels[slotIdx + 1] = FULL_PANEL;
       state.activeCollageSlot = slotIdx + 1;
       state.activeFramingPreset = null;
@@ -364,12 +432,14 @@
     renderCollageUI();
     LP.renderAdjust();
     LP.debouncedEvaluateWallpaper();
+    LP.requestFramePreview(state.keyframeSec);
     showToast(t('toast.collageCleared'), 'info');
   }
 
   Object.assign(LP, {
     switchView, updateTitleBarActions, closeCurrentVideo, setDockTab, activeCollagePaths,
     resetCollage, filledCollageSlots, collageSlotLabel, panelFill, insidePanel,
+    panelDuration, panelFps, panelCoverSec, setPanelCover, stepPanelCover,
     layoutCollagePanels, setPanelFraming, selectCollageSlot, setCollageLayout,
     renderCollageFraming, renderCollageStage, renderCollageUI, pickCollageVideo,
     removeCollageVideo, clearCollage,

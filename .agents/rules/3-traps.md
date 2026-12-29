@@ -55,6 +55,7 @@ Each of these cost time once. Do not undo the fixes.
 | **GIF header from ImageIO** | It writes `GIF87a` although pauses and repeating need `GIF89a`. `Extras.swift` corrects the header |
 | **Rust threads have no memory pool** | Until v0.8 every picture and video stayed in memory until the thread ended: 50 MB a video, conversions stopped for ever after 31 in a row, and covers failed with "Could not write the HEIC file". `consume_c_json` in `crates/macos-bridge` opens a pool around every call. Call Swift only through it |
 | **A Live Photo with another cover** | iOS compares cover and movie, which nothing here can judge. Such a copy is `new_cover` and never "ready" |
+| **FFmpeg `select='not(eq(n,...)+...)'` fails with `Cannot allocate memory` at ~100+ terms** | `libavutil/eval.c` parses a flat chain of ~100+ `+` operators recursively and aborts with `EINVAL`/`ENOMEM` (`Error while parsing expression ... Cannot allocate memory`), breaking 60 fps anime/2:1 clips with 100+ duplicate frames. Collapse consecutive dropped frames into `between(n,a,b)` and join terms with a balanced binary tree (`balanced_sum`) so AST depth stays `O(log N)` |
 
 ## Lock Screen metadata
 Apple does not document this. It was worked out on 24 December 2026 from Apple's own analyzer in macOS 27.3,

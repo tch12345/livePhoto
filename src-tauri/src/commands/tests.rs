@@ -592,7 +592,7 @@ fn blackbox_collage_stacks_and_repeats_videos() {
     // Shorter than the clip, so it has to start again once. That jump is only a warning.
     let short = platform::convert_video_to_live_photo(
         &clip, &dir.join("short").to_string_lossy(), 1.0, 1.5, 1.8, false).unwrap().video_path;
-    let framed = PanelFraming { zoom: 1.6, offset_x: 0.2, offset_y: -0.1 };
+    let framed = PanelFraming { zoom: 1.6, offset_x: 0.2, offset_y: -0.1, cover_sec: None };
     for (name, settle, extras, collage_layout, collage_panels) in [
         ("two", 0.0, vec![short.clone()], CollageLayout::Rows, vec![]),
         ("three", 0.5, vec![short.clone(), clip.clone()], CollageLayout::Rows, vec![framed]),

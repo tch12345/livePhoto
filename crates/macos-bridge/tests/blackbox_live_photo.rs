@@ -325,8 +325,8 @@ fn blackbox_collage_columns_frame_each_video_by_itself() {
         collage_layout: CollageLayout::Columns,
         collage_panels: vec![
             PanelFraming { zoom: 1.5, ..PanelFraming::default() },
-            PanelFraming { zoom: 1.5, offset_x: 0.2, offset_y: 0.1 },
-            PanelFraming { zoom: 1.0, offset_x: 0.0, offset_y: 1.0 },
+            PanelFraming { zoom: 1.5, offset_x: 0.2, offset_y: 0.1, cover_sec: None },
+            PanelFraming { zoom: 1.0, offset_x: 0.0, offset_y: 1.0, cover_sec: None },
         ],
         ..ClipEdit::UNCHANGED
     };

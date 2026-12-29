@@ -59,8 +59,8 @@
           collage_videos: LP.activeCollagePaths(),
           collage_layout: state.collageLayout,
           collage_panels: LP.filledCollageSlots().map((slot) => {
-            const { zoom, offsetX, offsetY } = state.collagePanels[slot];
-            return { zoom, offset_x: offsetX, offset_y: offsetY };
+            const { zoom, offsetX, offsetY, coverSec } = state.collagePanels[slot];
+            return { zoom, offset_x: offsetX, offset_y: offsetY, cover_sec: coverSec ?? null };
           }),
         } : null,
       };

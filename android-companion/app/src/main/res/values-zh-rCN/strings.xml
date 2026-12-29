@@ -104,6 +104,7 @@
     <string name="collage_left">左</string>
     <string name="collage_right">右</string>
     <string name="collage_reset">重置此画面</string>
+    <string name="collage_cover_frame">定格帧</string>
     <string name="collage_remove">移除此视频</string>
 
     <!-- Studio: checks -->

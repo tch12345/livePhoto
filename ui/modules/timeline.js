@@ -86,6 +86,7 @@
     dom.rangeKeyframe.value = String(state.keyframeSec);
 
     LP.renderMotionXYPad();
+    LP.renderCollageFraming();
     renderPickButton();
     LP.updateRecommendedButtonVisibility();
   }
@@ -501,15 +502,27 @@
     }
     const extras = state.collageSlots.filter(Boolean);
     if (extras.length > 0 && dom.fsCollageStage && !dom.fsCollageStage.hidden) {
-      const videos = Array.from(dom.fsCollageStage.querySelectorAll('video'));
+      const panels = Array.from(dom.fsCollageStage.querySelectorAll('.collage-panel'));
+      const videos = panels.map((panel) => panel.querySelector('video'));
+      const slots = panels.map((panel) => Number(panel.dataset.slot));
+      const clipCover = Math.max(0, state.keyframeSec - state.startSec);
       let main;
+      let mainShifted = false;
       try {
         main = await LP.clipToPlay();
-        const paths = [main.path, ...extras.map((s) => s.path)];
         await Promise.all(videos.map(async (v, idx) => {
-          const src = window.__TAURI__.core.convertFileSrc(paths[idx]);
+          const slot = slots[idx];
+          const path = slot === 0 ? main.path : state.collageSlots[slot - 1].path;
+          const src = window.__TAURI__.core.convertFileSrc(path);
           if (v.src !== src) v.src = src;
-          v.currentTime = idx === 0 ? main.start : 0;
+          const custom = state.collagePanels[slot]?.coverSec;
+          const dur = LP.panelDuration(slot);
+          if (custom != null && (slot > 0 || !main.baked)) {
+            if (slot === 0) mainShifted = true;
+            await LP.seekVideo(v, LP.panelStartOffset(custom, clipCover, dur));
+          } else {
+            await LP.seekVideo(v, slot === 0 ? main.start : 0);
+          }
           v.playbackRate = LP.settleRate(0);
           await v.play();
           v.hidden = false;
@@ -522,13 +535,29 @@
         return;
       }
       const primary = videos[0];
+      const mainDur = Math.max(0.05, primary?.duration || LP.panelDuration(0));
+      let elapsed = 0;
+      let lastTime = primary ? primary.currentTime : 0;
       const watchFsCollage = () => {
         if (!dom.btnFsPlay.classList.contains('playing') || !state.fullscreenOpen) return;
-        if (!primary || primary.ended || primary.currentTime >= main.start + state.durationSec) {
+        let played = 0;
+        if (primary) {
+          if (mainShifted) {
+            const cur = primary.currentTime;
+            let delta = cur - lastTime;
+            if (delta < -0.5) delta += mainDur;
+            if (delta > 0 && delta < mainDur) elapsed += delta;
+            lastTime = cur;
+            played = elapsed;
+          } else {
+            played = primary.currentTime - main.start;
+          }
+        }
+        if (!primary || (!mainShifted && primary.ended) || played >= state.durationSec) {
           stopFullscreenPlayback();
           return;
         }
-        const rate = LP.settleRate(primary.currentTime - main.start);
+        const rate = LP.settleRate(played);
         videos.forEach((v) => { v.playbackRate = rate; });
         requestAnimationFrame(watchFsCollage);
       };

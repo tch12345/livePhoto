@@ -77,12 +77,12 @@ fn playback_filter_follows_the_shared_plan() {
 
 #[test]
 fn collage_filter_builds_exact_even_triptych_panels() {
-    let f3 = collage_filter(ClipEdit::CANVAS, 3, 30.0, 2.4, 1.8, &ClipEdit::UNCHANGED, &[]);
+    let f3 = collage_filter(ClipEdit::CANVAS, 3, 30.0, 2.4, 1.8, &ClipEdit::UNCHANGED, &[], &[]);
     assert!(f3.contains("scale=884:632:force_original_aspect_ratio=increase,crop=884:632"), "{f3}");
     assert!(f3.contains("pad=884:644:0:0:black"), "{f3}");
     assert!(f3.contains("[p0][p1][p2]vstack=inputs=3:shortest=1,scale=884:1920"), "{f3}");
 
-    let f2 = collage_filter(ClipEdit::CANVAS, 2, 30.0, 2.4, 1.8, &edit(1.0, true, 0.35), &[]);
+    let f2 = collage_filter(ClipEdit::CANVAS, 2, 30.0, 2.4, 1.8, &edit(1.0, true, 0.35), &[], &[]);
     assert!(f2.contains("scale=884:954:force_original_aspect_ratio=increase,crop=884:954"), "{f2}");
     assert!(f2.contains("[p0][p1]vstack=inputs=2:shortest=1,scale=884:1920"), "{f2}");
     assert!(f2.contains("setpts=") && f2.contains("fps=60"), "{f2}");
@@ -162,13 +162,13 @@ fn motion_curves_match_the_shared_ones() {
 #[test]
 fn collage_columns_have_even_widths_and_a_divider() {
     let columns = ClipEdit { collage_layout: CollageLayout::Columns, ..ClipEdit::UNCHANGED };
-    let f3 = collage_filter(ClipEdit::CANVAS, 3, 30.0, 2.4, 1.8, &columns, &[]);
+    let f3 = collage_filter(ClipEdit::CANVAS, 3, 30.0, 2.4, 1.8, &columns, &[], &[]);
     assert!(f3.contains("[1:v]format=yuv420p,scale=290:1920:force_original_aspect_ratio=increase,crop=290:1920:"), "{f3}");
     assert!(f3.contains("pad=296:1920:0:0:black"), "{f3}");
     assert!(f3.contains("crop=292:1920:"), "the last column takes the rest: {f3}");
     assert!(f3.contains("[p0][p1][p2]hstack=inputs=3:shortest=1,scale=884:1920"), "{f3}");
     assert!(!f3.contains("vstack"), "{f3}");
-    let f2 = collage_filter(ClipEdit::CANVAS, 2, 30.0, 2.4, 1.8, &columns, &[]);
+    let f2 = collage_filter(ClipEdit::CANVAS, 2, 30.0, 2.4, 1.8, &columns, &[], &[]);
     assert!(f2.contains("crop=438:1920:") && f2.contains("pad=444:1920:") && f2.contains("crop=440:1920:"), "{f2}");
 }
 
@@ -176,7 +176,7 @@ fn collage_columns_have_even_widths_and_a_divider() {
 fn repeats_are_left_out_of_each_video_of_a_collage() {
     let times: Vec<f64> = (0..45).map(|frame| f64::from(frame) / 30.0).collect();
     let repair = Repair::new(&times, &[times[5], times[10], times[15]], 0.0, 1.5, true);
-    let filter = collage_filter(ClipEdit::CANVAS, 2, 30.0, 2.4, 1.8, &ClipEdit::UNCHANGED, &[None, repair]);
+    let filter = collage_filter(ClipEdit::CANVAS, 2, 30.0, 2.4, 1.8, &ClipEdit::UNCHANGED, &[None, repair], &[]);
     assert!(filter.contains("[0:v]framerate=fps=60"), "{filter}");
     assert!(filter.contains("[1:v]select='not(eq(mod(n,45),5)+eq(mod(n,45),10)+"), "{filter}");
     assert!(filter.ends_with(",fps=60[out]"), "{filter}");
@@ -191,7 +191,7 @@ fn collage_panels_have_the_sizes_shared_by_all_apps() {
             ..ClipEdit::UNCHANGED
         };
         let panels: Vec<[u32; 4]> = serde_json::from_value(case["panels"].clone()).unwrap();
-        let filter = collage_filter(ClipEdit::CANVAS, panels.len(), 30.0, 2.4, 1.8, &edit, &[]);
+        let filter = collage_filter(ClipEdit::CANVAS, panels.len(), 30.0, 2.4, 1.8, &edit, &[], &[]);
         for (part, [_, _, width, height]) in filter.split(';').zip(panels) {
             assert!(part.contains(&format!(",crop={width}:{height}:")), "{case}: {part}");
         }
@@ -203,12 +203,12 @@ fn each_collage_panel_has_its_own_size_and_position() {
     let framed = ClipEdit {
         collage_layout: CollageLayout::Columns,
         collage_panels: vec![
-            PanelFraming { zoom: 2.0, offset_x: 0.25, offset_y: -0.1 },
+            PanelFraming { zoom: 2.0, offset_x: 0.25, offset_y: -0.1, cover_sec: None },
             PanelFraming { zoom: 0.5, ..PanelFraming::default() },
         ],
         ..ClipEdit::UNCHANGED
     };
-    let filter = collage_filter(ClipEdit::CANVAS, 3, 30.0, 2.4, 1.8, &framed, &[]);
+    let filter = collage_filter(ClipEdit::CANVAS, 3, 30.0, 2.4, 1.8, &framed, &[], &[]);
     let panels: Vec<&str> = filter.split(';').collect();
     // Moving the picture right (+) moves the crop left (-), always inside the picture.
     assert!(panels[0].contains("scale=580:3840:force_original_aspect_ratio=increase,crop=290:1920:"), "{filter}");
@@ -260,7 +260,11 @@ fn size_and_position_match_the_preview() {
         &ClipEdit { wake_fit: livephoto_core::WakeFit::Wake, ..ClipEdit::UNCHANGED },
         None,
     );
-    assert!(pack_wake.contains("tpad=start_duration=") && pack_wake.contains("framerate=fps=24:scene=100[out]"), "{pack_wake}");
+    assert!(
+        !pack_wake.contains("tpad=start_duration=")
+            && pack_wake.contains("framerate=fps=24:scene=100,tpad=stop_duration=0.12:stop_mode=clone[out]"),
+        "{pack_wake}"
+    );
 }
 
 #[test]
@@ -278,6 +282,67 @@ fn repeated_frames_are_left_out_and_the_rest_spaced_evenly() {
     let filter = edit_filter((1080, 1920), (1080, 1920), 15.2, 2.5, 1.8, &ClipEdit::UNCHANGED, Some(&repair));
     assert!(filter.contains("framerate=fps=30"), "{filter}");
     assert!(Repair::new(&times, &[], 1.9, 2.5, false).is_none());
+}
+
+#[test]
+fn many_repeated_frames_use_a_balanced_select_expression_ffmpeg_can_parse() {
+    // 5 seconds at 60 fps where every even frame (150 frames!) is a copy of the previous one.
+    // A flat `eq(n,2)+eq(n,4)+...` chain of 100+ terms crashes FFmpeg's eval.c parser with ENOMEM.
+    let times: Vec<f64> = (0..300).map(|frame| f64::from(frame) / 60.0).collect();
+    let repeated: Vec<f64> = (1..=150).map(|i| times[i * 2 - 1]).collect();
+    let repair = Repair::new(&times, &repeated, 2.5, 5.0, false).unwrap();
+    assert!(repair.filter.contains('(') && repair.filter.contains("eq(n,1)"), "{}", repair.filter);
+    assert!((repair.fps - 30.0).abs() < 1e-6, "{}", repair.fps);
+
+    // Consecutive dropped frames collapse into `between(n,start,end)`.
+    let run_repair = Repair::new(&times[..20], &[times[5], times[6], times[7], times[10]], 0.2, 0.33, false).unwrap();
+    assert!(run_repair.filter.starts_with("select='not(between(n,5,7)+eq(n,10))'"), "{}", run_repair.filter);
+
+    // Per-panel resting cover alignment: 3 videos of 2.0s landing on 0.5s, 0.9s, and 2.0s at cover=1.5s.
+    let o0 = livephoto_core::panel_start_offset(0.5, 1.5, 2.0);
+    let o1 = livephoto_core::panel_start_offset(0.9, 1.5, 2.0);
+    let o2 = livephoto_core::panel_start_offset(2.0, 1.5, 2.0);
+    assert!((o0 - 1.0).abs() < 1e-6, "o0={o0}");
+    assert!((o1 - 1.4).abs() < 1e-6, "o1={o1}");
+    assert!((o2 - 0.45).abs() < 1e-6, "o2={o2}");
+    let phase_filter = collage_filter(
+        ClipEdit::CANVAS,
+        3,
+        30.0,
+        2.0,
+        1.5,
+        &ClipEdit::UNCHANGED,
+        &[],
+        &[Some(o0), Some(o1), Some(o2)],
+    );
+    assert!(phase_filter.contains("trim=start=1.0000:duration=2.0000,setpts=PTS-STARTPTS"), "{phase_filter}");
+    assert!(phase_filter.contains("trim=start=1.4000:duration=2.0000,setpts=PTS-STARTPTS"), "{phase_filter}");
+    assert!(phase_filter.contains("trim=start=0.4500:duration=2.0000,setpts=PTS-STARTPTS"), "{phase_filter}");
+
+    // Verify with real FFmpeg when available (the old flat chain exited with ENOMEM / -12).
+    if hidden_command(find_tool("ffmpeg")).arg("-version").output().is_ok() {
+        let out = hidden_command(find_tool("ffmpeg"))
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=c=black:s=64x64:r=60:d=5",
+                "-vf",
+                &repair.filter,
+                "-f",
+                "null",
+                "-",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "FFmpeg failed to parse balanced select filter: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
 }
 
 #[test]
@@ -662,4 +727,130 @@ fn waveform_peaks_buckets_and_normalizes_pcm_samples() {
     assert_eq!(peaks.len(), 16);
     assert!((peaks[0] - 0.5).abs() < 0.01);
     assert!((peaks[15] - 1.0).abs() < 0.01);
+}
+
+#[test]
+fn collage_with_per_panel_resting_frames_lands_on_each_chosen_moment() {
+    if hidden_command(find_tool("ffmpeg")).arg("-version").output().is_err() {
+        eprintln!("Skipping collage_with_per_panel_resting_frames (FFmpeg not installed)");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("lp-collage-cover-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let path = |name: &str| dir.join(name).to_string_lossy().into_owned();
+    let clip = path("ramp.mov");
+
+    // 2.0s 30fps clip whose brightness rises linearly with time: ~20 at 0.0s, ~70 at 0.5s, ~110 at 0.9s, ~218 at 1.98s.
+    run_command_checked(
+        "ffmpeg",
+        &[
+            "-y", "-v", "error", "-f", "lavfi", "-i",
+            "color=black:size=320x240:rate=30:duration=2,format=yuv420p,geq=lum='20+100*T':cb=128:cr=128",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "16", &clip,
+        ],
+        "write_failed",
+    )
+    .unwrap();
+
+    let edit = ClipEdit {
+        collage_videos: vec![clip.clone(), clip.clone()],
+        collage_layout: CollageLayout::Rows,
+        collage_panels: vec![
+            PanelFraming { cover_sec: Some(0.5), ..PanelFraming::default() },
+            PanelFraming { cover_sec: Some(0.9), ..PanelFraming::default() },
+            PanelFraming { cover_sec: Some(2.0), ..PanelFraming::default() },
+        ],
+        ..ClipEdit::UNCHANGED
+    };
+    let movie = path("collage.mov");
+    let rendered = render_wallpaper_edit(&clip, &movie, 0.0, 2.0, 1.5, &edit, ClipEdit::CANVAS, &[]).unwrap();
+    assert!((rendered.duration_sec - 2.0).abs() < 0.08, "duration: {}", rendered.duration_sec);
+    assert!((rendered.keyframe_sec - 1.5).abs() < 0.08, "keyframe: {}", rendered.keyframe_sec);
+
+    let out_dir = path("out");
+    let res = convert_video_to_live_photo(&movie, &out_dir, 0.0, rendered.duration_sec, rendered.keyframe_sec, true).unwrap();
+    assert_eq!((res.width, res.height), ClipEdit::CANVAS);
+
+    let mov_bytes = fs::read(&res.video_path).unwrap();
+    let img_bytes = fs::read(&res.image_path).unwrap();
+    let meta = probe_video(&res.video_path).unwrap();
+    let (shown, all) = probe_frame_times(&res.video_path).unwrap();
+    let audit = livephoto_core::evaluate_official_live_audit(livephoto_core::LiveAuditInput {
+        mov_path: res.video_path.clone(),
+        still_path: Some(res.image_path.clone()),
+        metadata: meta,
+        mov_atoms: livephoto_core::inspect_mov_atoms(&mov_bytes),
+        still_info: Some(livephoto_core::inspect_still_asset_id(&img_bytes)),
+        shown_frame_times: shown,
+        all_packet_count: all,
+        motion: None,
+    });
+    assert!(audit.can_enable_settling, "failed Apple Live Audit:\n{}", audit.apple_status_dump);
+
+    // Sample the cover JPEG at the center of Top (y=320), Middle (y=960), Bottom (y=1600).
+    let gray = run_command_checked(
+        "ffmpeg",
+        &["-v", "error", "-i", &res.image_path, "-frames:v", "1", "-vf", "format=gray", "-f", "rawvideo", "-"],
+        "read_failed",
+    )
+    .unwrap();
+    let sample = |y: usize| i32::from(gray[y * 884 + 442]);
+    let (top, mid, bot) = (sample(320), sample(960), sample(1600));
+    assert!((top - 70).abs() <= 18, "top panel should rest near 0.50s (~70), got {top}");
+    assert!((mid - 110).abs() <= 18, "middle panel should rest near 0.90s (~110), got {mid}");
+    assert!((bot - 218).abs() <= 20, "bottom panel should rest near 2.00s (~218), got {bot}");
+    assert!(top < mid && mid < bot, "panels must rest at distinct times: top={top} mid={mid} bot={bot}");
+
+    // Now verify Lock Fit = Wake (2.0s target, cover at 2.0s) on BOTH single video and 3-panel collage:
+    // the full 2.0s motion must play inside the wake window instead of being shifted past the end or cut off.
+    let wake_single = ClipEdit {
+        wake_fit: livephoto_core::WakeFit::Wake,
+        wake_target_sec: 2.0,
+        ..ClipEdit::UNCHANGED
+    };
+    let wake_movie = path("wake_single.mov");
+    let wake_rendered = render_wallpaper_edit(&clip, &wake_movie, 0.0, 2.0, 2.0, &wake_single, (320, 240), &[]).unwrap();
+    assert!((wake_rendered.duration_sec - 2.0).abs() < 0.08, "wake single duration: {}", wake_rendered.duration_sec);
+    let sample_at = |movie_path: &str, sec: f64| -> i32 {
+        let s = format!("{sec:.3}");
+        let raw = run_command_checked(
+            "ffmpeg",
+            &["-v", "error", "-ss", &s, "-i", movie_path, "-frames:v", "1", "-vf", "scale=1:1,format=gray", "-f", "rawvideo", "-"],
+            "read_failed",
+        )
+        .unwrap();
+        i32::from(raw[0])
+    };
+    let lead_px = sample_at(&wake_movie, 1.33);
+    let mid_px = sample_at(&wake_movie, 1.62);
+    let cover_px = sample_at(&wake_movie, wake_rendered.keyframe_sec);
+    assert!(
+        lead_px < 60 && mid_px > 95 && mid_px < 175 && cover_px > 180,
+        "wake single must progress smoothly across wake window: lead={lead_px} mid={mid_px} cover={cover_px}"
+    );
+
+    let wake_collage = ClipEdit {
+        wake_fit: livephoto_core::WakeFit::Wake,
+        wake_target_sec: 2.0,
+        ..edit
+    };
+    let wake_collage_movie = path("wake_collage.mov");
+    let wc_rendered = render_wallpaper_edit(&clip, &wake_collage_movie, 0.0, 2.0, 2.0, &wake_collage, ClipEdit::CANVAS, &[]).unwrap();
+    assert!((wc_rendered.duration_sec - 2.0).abs() < 0.08, "wake collage duration: {}", wc_rendered.duration_sec);
+    let wc_out = path("wake_collage_out");
+    let wc_res = convert_video_to_live_photo(&wake_collage_movie, &wc_out, 0.0, wc_rendered.duration_sec, wc_rendered.keyframe_sec, true).unwrap();
+    let wc_gray = run_command_checked(
+        "ffmpeg",
+        &["-v", "error", "-i", &wc_res.image_path, "-frames:v", "1", "-vf", "format=gray", "-f", "rawvideo", "-"],
+        "read_failed",
+    )
+    .unwrap();
+    let wc_sample = |y: usize| i32::from(wc_gray[y * 884 + 442]);
+    let (wtop, wmid, wbot) = (wc_sample(320), wc_sample(960), wc_sample(1600));
+    assert!((wtop - 70).abs() <= 25, "wake collage top near 0.50s (~70), got {wtop}");
+    assert!((wmid - 110).abs() <= 25, "wake collage mid near 0.90s (~110), got {wmid}");
+    assert!((wbot - 218).abs() <= 25, "wake collage bot near 2.00s (~218), got {wbot}");
+
+    let _ = fs::remove_dir_all(&dir);
 }

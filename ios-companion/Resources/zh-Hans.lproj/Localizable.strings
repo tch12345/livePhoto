@@ -290,6 +290,7 @@
 "collage.center" = "中";
 "collage.right" = "右";
 "collage.resetPanel" = "重置此画面";
+"collage.coverFrame" = "定格帧";
 "collage.remove" = "移除此视频";
 "preview.play" = "播放预览";
 "preview.stop" = "停止预览";

@@ -806,7 +806,11 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
             val plan = state.studioPlan ?: return@launch
             val edit = state.activeEdit
             _uiState.update { it.copy(isLoadingPreview = true) }
-            val main = if (edit.direction == Playback.FORWARD) {
+            val mainCustom = if (edit.isCollage) edit.panels.firstOrNull()?.coverSec else null
+            val main = if (mainCustom != null) {
+                val atUs = (mainCustom.coerceIn(0.0, video.durationMs / 1000.0) * 1_000_000.0).toLong()
+                readStill(video.uriString, atUs, exact = true)
+            } else if (edit.direction == Playback.FORWARD) {
                 readStill(video.uriString, plan.keyframeMs * 1000L, exact = state.willEncode)
             } else {
                 val coverUs = withContext(Dispatchers.IO) {
@@ -815,9 +819,14 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
                 readStill(video.uriString, coverUs, exact = false)
             }
             _uiState.update { it.copy(studioCoverPreview = main ?: it.studioCoverPreview) }
-            for (added in edit.collageVideos) {
-                val still = readStill(added.uriString, plan.keyframeOffsetMs % added.durationMs * 1000L, exact = true)
-                    ?: continue
+            edit.collageVideos.forEachIndexed { idx, added ->
+                val custom = edit.panels.getOrNull(idx + 1)?.coverSec
+                val atUs = if (custom != null) {
+                    (custom.coerceIn(0.0, added.durationMs / 1000.0) * 1_000_000.0).toLong()
+                } else {
+                    plan.keyframeOffsetMs % added.durationMs * 1000L
+                }
+                val still = readStill(added.uriString, atUs, exact = true) ?: return@forEachIndexed
                 _uiState.update { it.copy(studioCollageStills = it.studioCollageStills + (added.uriString to still)) }
             }
             _uiState.update { it.copy(isLoadingPreview = false) }
@@ -850,9 +859,10 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
                 studioPreviewMode = StudioPreviewMode.LOCK_SCREEN,
             )
         }
+        val coverChanged = changed.panels.map { it.coverSec } != before.studioEdit.panels.map { it.coverSec }
         if (changed.isEdited != before.studioEdit.isEdited || changed.direction != before.studioEdit.direction ||
-            changed.collageVideos != before.studioEdit.collageVideos) {
-            refreshStills(debounceMs = 0L)
+            changed.collageVideos != before.studioEdit.collageVideos || coverChanged) {
+            refreshStills(debounceMs = if (coverChanged) 60L else 0L)
         }
         keepStepSoon()
     }
@@ -886,7 +896,7 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
     private fun movePicture(event: BridgeUiEvent.StudioPictureMoved) = changeEdit { edit ->
         val panel = if (edit.isCollage) _uiState.value.studioPanel else 0
         val old = edit.framingOf(panel)
-        val moved = PanelFraming(old.zoom * event.zoom, old.offsetX + event.x, old.offsetY + event.y)
+        val moved = old.copy(zoom = old.zoom * event.zoom, offsetX = old.offsetX + event.x, offsetY = old.offsetY + event.y)
         if (edit.isCollage) {
             edit.copy(panels = edit.panels.mapIndexed { index, one -> if (index == panel) moved else one })
         } else {

@@ -247,11 +247,14 @@
     if (!state.metadata) return;
     const reqId = ++state.frameReqId;
     dom.previewLoading.hidden = false;
+    const collageActive = LP.activeCollagePaths().length > 0;
+    const panel0Cover = collageActive ? state.collagePanels[0]?.coverSec : null;
+    const mainTime = panel0Cover != null ? panel0Cover : LP.shownMoment(timeSec);
 
     try {
       const res = await invokeCommand('extract_frame_preview', {
         path: state.metadata.path,
-        timeSec: LP.shownMoment(timeSec),
+        timeSec: mainTime,
         maxWidth: 1200,
       });
       const picture = await LP.turnPicture(res.data_url);
@@ -264,7 +267,7 @@
         dom.previewImage.src = picture;
         dom.previewBackdrop.src = picture;
       }
-      dom.stageTimecode.textContent = formatTimecode(LP.playback() === 'forward' ? res.actual_time_sec ?? timeSec : timeSec);
+      dom.stageTimecode.textContent = formatTimecode(LP.playback() === 'forward' ? (panel0Cover != null ? timeSec : res.actual_time_sec ?? timeSec) : timeSec);
       LP.renderCollageUI();
       if (state.fullscreenOpen) LP.syncFullscreenPreview();
     } catch (err) {
@@ -285,9 +288,10 @@
 
   /** The added videos stand still on the same frame as in the export. */
   async function refreshCollageStills(reqId) {
-    await Promise.all(state.collageSlots.map(async (slot) => {
+    await Promise.all(state.collageSlots.map(async (slot, idx) => {
       if (!slot) return;
-      const timeSec = collageStillSec(slot.duration);
+      const custom = state.collagePanels[idx + 1]?.coverSec;
+      const timeSec = custom != null ? clamp(custom, 0, Math.max(0.1, slot.duration || 2)) : collageStillSec(slot.duration);
       try {
         const frame = await invokeCommand('extract_frame_preview', { path: slot.path, timeSec, maxWidth: 900 });
         if (reqId === state.frameReqId) slot.thumbUrl = frame.data_url;
@@ -298,18 +302,84 @@
     if (reqId === state.frameReqId && LP.activeCollagePaths().length > 0) LP.renderCollageUI();
   }
 
+  const panelStillReqs = [0, 0, 0];
+
+  /** Updates only the chosen collage panel's preview image when scrubbing its resting frame. */
+  async function refreshPanelStill(slot) {
+    if (!state.metadata) return;
+    const req = ++panelStillReqs[slot];
+    const timeSec = LP.panelCoverSec(slot);
+    if (slot === 0) {
+      try {
+        const res = await invokeCommand('extract_frame_preview', {
+          path: state.metadata.path,
+          timeSec,
+          maxWidth: 1200,
+        });
+        const picture = await LP.turnPicture(res.data_url);
+        if (req !== panelStillReqs[0] || !state.metadata) return;
+        state.rawPreviewUrl = res.data_url;
+        state.turnedPreviewUrl = picture;
+        if (!state.comparingOriginal) {
+          dom.previewImage.src = picture;
+          dom.previewBackdrop.src = picture;
+        }
+        LP.renderCollageUI();
+        if (state.fullscreenOpen) LP.syncFullscreenPreview();
+      } catch (err) {
+        console.error(err);
+      }
+      return;
+    }
+    const video = state.collageSlots[slot - 1];
+    if (!video) return;
+    try {
+      const frame = await invokeCommand('extract_frame_preview', { path: video.path, timeSec, maxWidth: 900 });
+      if (req !== panelStillReqs[slot] || state.collageSlots[slot - 1]?.path !== video.path) return;
+      video.thumbUrl = frame.data_url;
+      LP.renderCollageUI();
+      if (state.fullscreenOpen) LP.syncFullscreenPreview();
+    } catch (err) {
+      console.error(err);
+    }
+  }
+
+  const debouncedPanelStill = debounce((slot) => {
+    refreshPanelStill(slot);
+  }, 70);
+
   /** The videos to play: the collage, or only the main one. */
   async function previewPlayers(toVideoEnd) {
     const panels = dom.collageStage.hidden ? [] : [...dom.collageStage.querySelectorAll('.collage-panel')];
     if (panels.length === 0) {
       const clip = toVideoEnd ? { path: state.metadata.path, start: state.startSec } : await LP.clipToPlay();
-      return [{ video: dom.previewVideo, ...clip }];
+      return [{ video: dom.previewVideo, ...clip, duration: state.metadata.duration_sec, phaseShifted: false }];
     }
-    const main = toVideoEnd ? { path: state.metadata.path, start: state.startSec } : await LP.clipToPlay();
+    // In collage mode, play all panels directly so Lock Fit (Wake / All) and per-panel coverSec stay in sync.
+    const main = toVideoEnd || !LP.isTurned()
+      ? { path: state.metadata.path, start: state.startSec, baked: false }
+      : await LP.clipToPlay({ skipWakeBake: true });
+    const clipCover = Math.max(0, state.keyframeSec - state.startSec);
     return panels.map((panel) => {
       const slot = Number(panel.dataset.slot);
-      const clip = slot === 0 ? main : { path: state.collageSlots[slot - 1].path, start: 0 };
-      return { video: panel.querySelector('video'), ...clip };
+      const custom = toVideoEnd ? null : state.collagePanels[slot]?.coverSec;
+      const duration = LP.panelDuration(slot);
+      if (slot === 0) {
+        if (custom != null && !main.baked) {
+          return {
+            video: panel.querySelector('video'),
+            path: main.path,
+            start: LP.panelStartOffset(custom, clipCover, duration),
+            duration,
+            phaseShifted: true,
+            baked: false,
+          };
+        }
+        return { video: panel.querySelector('video'), ...main, duration, phaseShifted: false };
+      }
+      const path = state.collageSlots[slot - 1].path;
+      const start = custom != null ? LP.panelStartOffset(custom, clipCover, duration) : 0;
+      return { video: panel.querySelector('video'), path, start, duration, phaseShifted: custom != null };
     });
   }
 
@@ -398,13 +468,16 @@
     const bakedCover = LP.wakeFitMode() === 'wake'
       ? (wakeCoverFrame / WAKE_FPS)
       : clamp((state.keyframeSec - state.startSec) / LP.wakeTimeScale(), 0.05, LP.wakeOutputDuration());
+    const wakeMode = LP.wakeFitMode();
     const length = baked
       ? (wakes ? bakedCover : LP.wakeOutputDuration())
       : previewLength(toVideoEnd);
     const lockWindow = wakes
       ? (baked
         ? Math.min(LOCK_SCREEN_LEAD_FRAMES / WAKE_FPS, Math.max(0.05, length))
-        : Math.min(LOCK_SCREEN_LEAD_FRAMES / outFps, Math.max(0.05, length)))
+        : wakeMode === 'wake'
+          ? Math.max(0.05, length)
+          : Math.min(LOCK_SCREEN_LEAD_FRAMES / outFps, Math.max(0.05, length)))
       : length;
     const wakeStartOffset = wakes ? Math.max(0, length - lockWindow) : 0;
     const rate = (offset) => {
@@ -420,10 +493,13 @@
       return clamp(baseRate * iosEase * curveFactor, 0.12, 4);
     };
     if (wakes) dom.wakeShade.classList.add('dark');
-    await Promise.all(players.map(async ({ video, path, start }, idx) => {
+    await Promise.all(players.map(async ({ video, path, start, duration, phaseShifted }, idx) => {
       const src = window.__TAURI__.core.convertFileSrc(path);
       if (video.src !== src) video.src = src;
-      const seekAt = idx === 0 ? start + wakeStartOffset : wakeStartOffset;
+      const dur = Math.max(0.05, Number(duration) || 2);
+      const seekAt = phaseShifted
+        ? (start + wakeStartOffset) % dur
+        : (idx === 0 ? start + wakeStartOffset : wakeStartOffset % dur);
       await seekVideo(video, seekAt);
     }));
     if (over()) return;
@@ -441,16 +517,29 @@
     await Promise.all(players.map(({ video }) => video.play()));
 
     const main = players[0].video;
-    const played = () => main.currentTime - players[0].start;
+    const mainShifted = Boolean(players[0].phaseShifted);
+    const mainDur = Math.max(0.05, main.duration || players[0].duration || state.metadata.duration_sec || 2);
+    let elapsed = wakeStartOffset;
+    let lastMainTime = main.currentTime;
+    const played = () => {
+      if (!mainShifted) return main.currentTime - players[0].start;
+      const cur = main.currentTime;
+      let delta = cur - lastMainTime;
+      if (delta < -0.5) delta += mainDur;
+      if (delta > 0 && delta < mainDur) elapsed += delta;
+      lastMainTime = cur;
+      return elapsed;
+    };
     await new Promise((resolve) => {
       const watch = () => {
-        if (over() || main.ended || played() >= length) {
+        const p = played();
+        if (over() || (!mainShifted && main.ended) || p >= length) {
           resolve();
           return;
         }
-        const now = rate(played());
+        const now = rate(p);
         for (const { video } of players) video.playbackRate = now;
-        if (!toVideoEnd) LP.showCurveDot(played());
+        if (!toVideoEnd) LP.showCurveDot(p);
         requestAnimationFrame(watch);
       };
       watch();
@@ -553,7 +642,8 @@
   Object.assign(LP, {
     openVideoDialog, findBestMoment, renderBestMoment, startingClip, loadVideoPath,
     loadFilmstrip, loadWaveform, renderWaveform, requestFramePreview, collageStillSec,
-    refreshCollageStills, previewPlayers, stopPreviewPlayback, previewLength, pause,
+    refreshCollageStills, refreshPanelStill, debouncedPanelStill, previewPlayers,
+    stopPreviewPlayback, previewLength, pause,
     videoEvent, seekVideo, playPreview, playOnce, replayMotion, setLoopPreview,
     debouncedFramePreview, debouncedEvaluateWallpaper, evaluateSoon, debouncedAnalyzeMotion,
   });

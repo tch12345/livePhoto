@@ -119,6 +119,21 @@ pub struct PanelFraming {
     pub offset_x: f64,
     #[serde(default)]
     pub offset_y: f64,
+    /// Optional resting/cover frame inside this panel's own video (in seconds). When set, this panel
+    /// plays the full clip duration starting from a phase offset so it lands on `cover_sec` at the
+    /// Live Photo's `still-image-time`.
+    #[serde(default)]
+    pub cover_sec: Option<f64>,
+}
+
+/// Computes the start phase offset (in seconds, `[0, video_duration)`) for a collage panel so that
+/// playing the panel continuously for the full clip lands on `cover_sec` at `clip_cover`.
+pub fn panel_start_offset(cover_sec: f64, clip_cover: f64, video_duration: f64) -> f64 {
+    let duration = video_duration.max(0.05);
+    // Clamp slightly inside the end so picking the final second (e.g. 2.00s on a 2.00s video)
+    // lands on the final frame rather than wrapping modulo `duration` back to 0.00s.
+    let target = cover_sec.clamp(0.0, (duration - 0.05).max(0.0));
+    (target - clip_cover.max(0.0)).rem_euclid(duration)
 }
 
 fn default_panel_zoom() -> f64 {
@@ -131,7 +146,7 @@ fn default_wake_target_sec() -> f64 {
 
 impl Default for PanelFraming {
     fn default() -> Self {
-        Self { zoom: 1.0, offset_x: 0.0, offset_y: 0.0 }
+        Self { zoom: 1.0, offset_x: 0.0, offset_y: 0.0, cover_sec: None }
     }
 }
 
@@ -384,6 +399,7 @@ impl ClipEdit {
                 zoom: within(panel.zoom, 0.5, 4.0, 1.0),
                 offset_x: within(panel.offset_x, -1.0, 1.0, 0.0),
                 offset_y: within(panel.offset_y, -1.0, 1.0, 0.0),
+                cover_sec: panel.cover_sec.filter(|v| v.is_finite() && *v >= 0.0),
             })
             .collect();
         Self {

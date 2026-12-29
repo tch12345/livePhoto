@@ -127,10 +127,25 @@
       const button = e.target.closest('button');
       if (LP.activeCollagePaths().length > 0 && (!button || button === dom.collageSelects[slot])) LP.selectCollageSlot(slot);
     }));
+    dom.rangePanelCover?.addEventListener('input', () => {
+      LP.setPanelCover(state.activeCollageSlot, Number(dom.rangePanelCover.value));
+    });
+    dom.btnPanelCoverPrev?.addEventListener('click', () => LP.stepPanelCover(state.activeCollageSlot, -1));
+    dom.btnPanelCoverNext?.addEventListener('click', () => LP.stepPanelCover(state.activeCollageSlot, 1));
+    dom.tlCollageSlots?.forEach((btn, slot) => btn?.addEventListener('click', () => LP.selectCollageSlot(slot)));
+    dom.rangeTlCover?.addEventListener('input', () => {
+      LP.setPanelCover(state.activeCollageSlot, Number(dom.rangeTlCover.value));
+    });
+    dom.btnTlCoverPrev?.addEventListener('click', () => LP.stepPanelCover(state.activeCollageSlot, -1));
+    dom.btnTlCoverNext?.addEventListener('click', () => LP.stepPanelCover(state.activeCollageSlot, 1));
     dom.rangePanelZoom?.addEventListener('input', () => {
       LP.setPanelFraming(state.activeCollageSlot, { zoom: Number(dom.rangePanelZoom.value) / 100 });
     });
-    dom.btnPanelReset?.addEventListener('click', () => LP.setPanelFraming(state.activeCollageSlot, FULL_PANEL));
+    dom.btnPanelReset?.addEventListener('click', () => {
+      const slot = state.activeCollageSlot;
+      LP.setPanelFraming(slot, FULL_PANEL);
+      LP.refreshPanelStill(slot);
+    });
     dom.framingPresetButtons?.forEach((btn) => {
       btn.addEventListener('click', () => LP.applyFramingPreset(btn.dataset.framePreset));
     });

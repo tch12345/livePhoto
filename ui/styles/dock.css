@@ -360,12 +360,13 @@
   margin-top: 8px;
 }
 
-.collage-framing[hidden] {
+.collage-framing[hidden],
+.timeline-collage-bar[hidden] {
   display: none;
 }
 
 .collage-framing input[type="range"] {
-  flex: 1 1 120px;
+  flex: 1 1 90px;
   min-width: 0;
 }
 
@@ -373,6 +374,39 @@
   font-size: 12px;
   font-weight: 600;
   color: var(--text-primary);
+}
+
+.panel-cover-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: 1 1 190px;
+  min-width: 0;
+}
+
+.panel-cover-control input[type="range"] {
+  flex: 1 1 96px;
+  min-width: 60px;
+}
+
+.timeline-collage-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 0.5px solid var(--border);
+}
+
+.timeline-collage-slots {
+  flex-shrink: 0;
+}
+
+.timeline-collage-slots .seg-btn {
+  padding-inline: 9px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 /* Spacious Bottom-Docked 2D Curve Layout */

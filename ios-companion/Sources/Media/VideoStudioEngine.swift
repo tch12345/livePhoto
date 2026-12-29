@@ -383,7 +383,10 @@ struct VideoStudioEngine: VideoStudioProcessing {
 
         var collage: [CollageVideo] = []
         if edit.isCollage {
-            for url in collageVideos { collage.append(try await CollageVideo(url: url, clipLength: clampedDuration)) }
+            for (idx, url) in collageVideos.enumerated() {
+                let hasCustomCover = edit.panels.indices.contains(idx + 1) && edit.panels[idx + 1].coverSec != nil
+                collage.append(try await CollageVideo(url: url, clipLength: clampedDuration, fullVideo: hasCustomCover))
+            }
             guard collage.count == edit.panels.count - 1 else {
                 throw CompanionError.invalidMedia(L10n.tr("error.videoNotFound"))
             }
@@ -988,10 +991,38 @@ struct VideoStudioEngine: VideoStudioProcessing {
         }
         writer.add(metaInput)
 
-        let source = try FrameSource(asset: asset, track: videoTrack, transform: preferredTransform, isHDR: isHDR, range: timeRange, schedule: schedule, plan: order.plan, turn: edit.turn)
-        let extras = try collage.map(LoopingSource.init)
+        let mainLoop: LoopingSource?
+        let source: FrameSource?
+        if edit.isCollage, let customCover = edit.panels.first?.coverSec {
+            let mainDuration = max(0.1, trackEnd.seconds)
+            let fullRange = CMTimeRange(start: .zero, duration: CMTime(seconds: mainDuration, preferredTimescale: 600))
+            let mainVideo = CollageVideo(
+                asset: asset,
+                track: videoTrack,
+                transform: preferredTransform,
+                isHDR: isHDR,
+                duration: mainDuration,
+                range: fullRange,
+                schedule: nil
+            )
+            let offset = ClipEdit.panelStartOffset(coverSec: customCover, clipCover: coverOffset, duration: mainDuration)
+            mainLoop = try LoopingSource(video: mainVideo, startOffset: offset, turn: edit.turn)
+            source = nil
+        } else {
+            mainLoop = nil
+            source = try FrameSource(asset: asset, track: videoTrack, transform: preferredTransform, isHDR: isHDR, range: timeRange, schedule: schedule, plan: order.plan, turn: edit.turn)
+        }
+        let extras = try collage.enumerated().map { idx, item in
+            let offset = edit.panels.indices.contains(idx + 1)
+                ? edit.panels[idx + 1].coverSec.map {
+                    ClipEdit.panelStartOffset(coverSec: $0, clipCover: coverOffset, duration: item.duration)
+                } ?? 0
+                : 0
+            return try LoopingSource(video: item, startOffset: offset)
+        }
         defer {
-            source.cancel()
+            source?.cancel()
+            mainLoop?.cancel()
             extras.forEach { $0.cancel() }
         }
         guard writer.startWriting() else {
@@ -1121,7 +1152,9 @@ struct VideoStudioEngine: VideoStudioProcessing {
                     }
                     // Slow parts mix neighbouring frames; repeating one would stutter. The cover stays one real frame.
                     let blended = blending && nextVideoIdx != coverIdx
-                    let images = try [source.picture(at: sourceSec, blended: blended)]
+                    let mainImage = try mainLoop?.picture(at: sourceSec, blended: blended)
+                        ?? source!.picture(at: sourceSec, blended: blended)
+                    let images = try [mainImage]
                         + extras.map { try $0.picture(at: sourceSec, blended: blended) }
                     let picture = composed(images)
                     if nextVideoIdx == coverIdx {
@@ -1588,7 +1621,25 @@ private struct CollageVideo: @unchecked Sendable {
     /// Set when repeated frames are left out.
     let schedule: FrameSchedule?
 
-    init(url: URL, clipLength: Double) async throws {
+    init(
+        asset: AVURLAsset,
+        track: AVAssetTrack,
+        transform: CGAffineTransform,
+        isHDR: Bool,
+        duration: Double,
+        range: CMTimeRange,
+        schedule: FrameSchedule?
+    ) {
+        self.asset = asset
+        self.track = track
+        self.transform = transform
+        self.isHDR = isHDR
+        self.duration = duration
+        self.range = range
+        self.schedule = schedule
+    }
+
+    init(url: URL, clipLength: Double, fullVideo: Bool = false) async throws {
         let meta = try await VideoStudioEngine().probeVideo(url: url)
         asset = AVURLAsset(url: url)
         guard let track = try await asset.loadTracks(withMediaType: .video).first else {
@@ -1598,7 +1649,7 @@ private struct CollageVideo: @unchecked Sendable {
         transform = try await track.load(.preferredTransform)
         isHDR = meta.isHDR
         duration = meta.durationSec
-        let used = min(meta.durationSec, clipLength)
+        let used = fullVideo ? meta.durationSec : min(meta.durationSec, clipLength)
         range = CMTimeRange(start: .zero, duration: CMTime(seconds: used, preferredTimescale: 600))
         // A video that cannot be measured is used as it is.
         if let reading = try? await MotionMeter.measure(url: url, startSec: 0, durationSec: used), !reading.motion.repeated.isEmpty {
@@ -1611,33 +1662,38 @@ private struct CollageVideo: @unchecked Sendable {
     }
 }
 
-/// Starts again when the video is shorter than the clip.
+/// Starts again when the video is shorter than the clip, or when phase-shifted for a per-panel cover frame.
 private final class LoopingSource {
     private let video: CollageVideo
+    private let startOffset: Double
+    private let turn: CGImagePropertyOrientation
     private var source: FrameSource
     private var round = 0
 
-    init(video: CollageVideo) throws {
+    init(video: CollageVideo, startOffset: Double = 0, turn: CGImagePropertyOrientation = .up) throws {
         self.video = video
-        source = try Self.open(video)
+        self.startOffset = max(0, startOffset)
+        self.turn = turn
+        source = try Self.open(video, turn: turn)
     }
 
-    private static func open(_ video: CollageVideo) throws -> FrameSource {
+    private static func open(_ video: CollageVideo, turn: CGImagePropertyOrientation) throws -> FrameSource {
         try FrameSource(
             asset: video.asset, track: video.track, transform: video.transform, isHDR: video.isHDR,
-            range: video.range, schedule: video.schedule
+            range: video.range, schedule: video.schedule, turn: turn
         )
     }
 
     func picture(at time: Double, blended: Bool) throws -> CIImage {
         let length = max(0.1, video.duration)
-        let wanted = Int(time / length)
+        let shifted = time + startOffset
+        let wanted = Int(shifted / length)
         if wanted != round {
             try source.finish()
-            source = try Self.open(video)
+            source = try Self.open(video, turn: turn)
             round = wanted
         }
-        return try source.picture(at: time - Double(wanted) * length, blended: blended)
+        return try source.picture(at: shifted - Double(wanted) * length, blended: blended)
     }
 
     func cancel() { source.cancel() }

@@ -18,6 +18,7 @@ struct StudioFramingView: View {
             }
             sizeSlider
             if viewModel.edit.isCollage {
+                coverFrameSlider
                 buttons {
                     actionButton("collage.resetPanel") { viewModel.resetPanel() }
                         .disabled(!viewModel.canResetPanel)
@@ -94,7 +95,12 @@ struct StudioFramingView: View {
                 }
             }
             .overlay(alignment: .bottomLeading) {
-                Text(viewModel.panelName(index))
+                let custom = viewModel.edit.isCollage && viewModel.edit.panels.indices.contains(index)
+                    ? viewModel.edit.panels[index].coverSec
+                    : nil
+                let label = custom.map { String(format: "%@ · %.2fs", viewModel.panelName(index), $0) }
+                    ?? viewModel.panelName(index)
+                Text(label)
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(.white)
                     .padding(.horizontal, 6)
@@ -135,6 +141,31 @@ struct StudioFramingView: View {
             Text(percent(viewModel.framing.zoom))
                 .font(.subheadline.monospacedDigit())
                 .foregroundStyle(.secondary)
+                .frame(minWidth: 46, alignment: .trailing)
+        }
+        .frame(minHeight: 44)
+    }
+
+    /// Independent resting frame for the selected collage video while all panels play in full.
+    private var coverFrameSlider: some View {
+        let dur = viewModel.panelDuration(viewModel.activePanel)
+        let current = viewModel.panelCoverSec(viewModel.activePanel)
+        let valueText = String(format: "%.2fs", current)
+        return HStack(spacing: 10) {
+            Text(L10n.tr("collage.coverFrame")).font(.subheadline)
+            Slider(
+                value: Binding(
+                    get: { current },
+                    set: { viewModel.setPanelCover($0) }
+                ),
+                in: 0...dur,
+                onEditingChanged: onHold
+            )
+            .accessibilityLabel(L10n.tr("collage.coverFrame"))
+            .accessibilityValue(valueText)
+            Text(valueText)
+                .font(.subheadline.monospacedDigit())
+                .foregroundStyle(.orange)
                 .frame(minWidth: 46, alignment: .trailing)
         }
         .frame(minHeight: 44)

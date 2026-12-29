@@ -21,6 +21,7 @@ import com.livephotostudio.bridge.domain.Playback
 import com.livephotostudio.bridge.domain.StudioTrimPlan
 import com.livephotostudio.bridge.domain.StudioVideoInfo
 import com.livephotostudio.bridge.domain.evenlySpaced
+import com.livephotostudio.bridge.domain.panelStartOffset
 import com.livephotostudio.bridge.domain.turned
 import com.livephotostudio.bridge.domain.uprightMatrix
 import java.io.ByteArrayOutputStream
@@ -88,6 +89,7 @@ internal object EditRenderer {
                     MainFrames(listOf(clip.coverUs), listOf(0.0), null), emptyList(),
                 ).use { coverJpeg = jpeg(it.show(0.0, blended = false).first.toBitmap()) }
             }
+            val clipCover = plan.keyframeOffsetSec.coerceIn(0.0, length)
             val sources = videos.mapIndexed { index, one ->
                 // Halving first keeps large videos sharp and small in memory. Without framing the cover keeps the full
                 // size of the video, as long as OpenGL can hold it.
@@ -97,15 +99,21 @@ internal object EditRenderer {
                     isHalvedForGroups || max(one.displayWidth, one.displayHeight) > 4096
                 }
                 val divider = if (isHalved) 2 else 1
+                val customCover = if (edit.isCollage) edit.panels.getOrNull(index)?.coverSec else null
+                val dur = max(0.1, one.durationMs / 1000.0)
+                val startOffset = if (customCover != null) panelStartOffset(customCover, clipCover, dur) else 0.0
+                val useMainTimeline = index == 0 && customCover == null
                 Source(
                     openFrames(
                         context, one, divider, gl.hasMipmaps, Handler(callbacks.looper), startUs,
                         lengthUs,
-                        if (index == 0) MainFrames(clip.usedUs, frames.sources, frames.order.takeIf { isReordered }) else null,
+                        if (useMainTimeline) MainFrames(clip.usedUs, frames.sources, frames.order.takeIf { isReordered }) else null,
                         repeats.getOrElse(index) { emptyList() },
+                        fullVideo = customCover != null,
                     ).kept(),
-                    // The main video ends together with the clip.
-                    if (index == 0) Double.POSITIVE_INFINITY else max(0.1, one.durationMs / 1000.0),
+                    // The main video ends together with the clip unless phase-shifted for a custom cover frame.
+                    if (useMainTimeline) Double.POSITIVE_INFINITY else dur,
+                    startOffset = startOffset,
                 )
             }
 
@@ -156,7 +164,7 @@ internal object EditRenderer {
     /** The used frames of the main video, when they are shown and, if not forward, in which order. */
     private class MainFrames(val storedUs: List<Long>, val shown: List<Double>, val order: List<Int>?)
 
-    /** The other videos of a collage have no [main] and start at their beginning. */
+    /** The other videos of a collage (or a phase-shifted panel) have no [main] and start at their beginning. */
     private fun openFrames(
         context: Context,
         video: StudioVideoInfo,
@@ -167,6 +175,7 @@ internal object EditRenderer {
         lengthUs: Long,
         main: MainFrames?,
         repeated: List<Double>,
+        fullVideo: Boolean = false,
     ): VideoFrames {
         val uri = Uri.parse(video.uriString)
         val width = max(1, video.displayWidth / divider)
@@ -178,7 +187,7 @@ internal object EditRenderer {
                 main.storedUs, main.shown, main.order,
             )
         } else {
-            val endUs = minOf(lengthUs, video.durationMs * 1000)
+            val endUs = if (fullVideo) video.durationMs * 1000 else minOf(lengthUs, video.durationMs * 1000)
             val stored = frameTimesUs(context, uri, 0L, endUs)
             val used = stored.filter { time -> repeated.none { abs(it - time / 1e6) < 0.001 } }.ifEmpty { stored }
             val times = used.map { it / 1e6 }
@@ -187,18 +196,23 @@ internal object EditRenderer {
         }
     }
 
-    /** A video that starts again when it is shorter than the clip. */
-    private class Source(val frames: VideoFrames, private val length: Double) {
+    /** A video that starts again when it is shorter than the clip, or when phase-shifted for a custom resting frame. */
+    private class Source(
+        val frames: VideoFrames,
+        private val length: Double,
+        private val startOffset: Double = 0.0,
+    ) {
         private var round = 0
 
         fun show(time: Double, blended: Boolean): ShownFrame {
-            val wanted = (time / length).toInt()
+            val shifted = time + startOffset
+            val wanted = (shifted / length).toInt()
             if (wanted != round) {
                 frames.finish()
                 frames.restart()
                 round = wanted
             }
-            return frames.show(if (round == 0) time else time - round * length, blended)
+            return frames.show(if (round == 0) shifted else shifted - round * length, blended)
         }
     }
 

@@ -290,6 +290,7 @@
 "collage.center" = "Middle";
 "collage.right" = "Right";
 "collage.resetPanel" = "Reset Panel";
+"collage.coverFrame" = "Rest frame";
 "collage.remove" = "Remove Video";
 "preview.play" = "Play Preview";
 "preview.stop" = "Stop Preview";

@@ -65,7 +65,21 @@ data class PanelFraming(
     val zoom: Double = 1.0,
     val offsetX: Double = 0.0,
     val offsetY: Double = 0.0,
+    /** Optional resting/cover frame (seconds in this video) shown at the Live Photo's main frame. */
+    val coverSec: Double? = null,
 )
+
+/**
+ * Start offset in a looping collage video so that at [clipCover] seconds into the output clip,
+ * this panel lands on [coverSec] while still playing continuously for the full clip.
+ */
+fun panelStartOffset(coverSec: Double, clipCover: Double, duration: Double): Double {
+    val dur = max(0.05, duration)
+    val target = coverSec.coerceIn(0.0, max(0.0, dur - 0.05))
+    val clip = max(0.0, clipCover)
+    val rem = (target - clip) % dur
+    return if (rem < 0.0) rem + dur else rem
+}
 
 /** The part of the canvas for each collage video, from top to bottom or left to right. */
 fun collagePanels(count: Int, layout: CollageLayout): List<PixelRect> {
@@ -122,7 +136,8 @@ fun limitFraming(
     val scale = max(panelWidth / sourceWidth, panelHeight / sourceHeight) * zoom
     val roomX = min(1.0, abs(sourceWidth * scale / panelWidth - 1) / 2)
     val roomY = min(1.0, abs(sourceHeight * scale / panelHeight - 1) / 2)
-    return PanelFraming(zoom, framing.offsetX.coerceIn(-roomX, roomX), framing.offsetY.coerceIn(-roomY, roomY))
+    val safeCover = framing.coverSec?.takeIf { it.isFinite() && it >= 0.0 }
+    return PanelFraming(zoom, framing.offsetX.coerceIn(-roomX, roomX), framing.offsetY.coerceIn(-roomY, roomY), safeCover)
 }
 
 /** How a longer clip is condensed for the iPhone Lock Screen's short wake animation. */
