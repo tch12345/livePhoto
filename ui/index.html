@@ -1198,6 +1198,11 @@
           <button class="btn-secondary" id="btn-clear-cache" type="button" data-i18n="settings.clearCache"></button>
         </div>
       </section>
+      <!-- Only when there is one -->
+      <section class="settings-section" id="p2p-devices" hidden>
+        <h4 class="settings-heading"><span data-i18n="p2p.devices"></span><button class="help-tip" type="button" data-help="p2p.devicesHint" data-i18n-aria-label="help.label">?</button></h4>
+        <div id="p2p-device-list"></div>
+      </section>
       <section class="settings-section">
         <div class="settings-row">
           <h4 class="settings-heading"><span data-i18n="updates.title"></span><button class="help-tip" type="button" data-help="updates.hint" data-i18n-aria-label="help.label">?</button></h4>
@@ -1247,12 +1252,15 @@
             <code class="transfer-url mono" id="p2p-code"></code>
             <button class="btn-secondary btn-sm" id="btn-p2p-copy" type="button" data-i18n="p2p.copy"></button>
           </div>
+          <!-- Remembered devices need no code -->
+          <div class="p2p-choose" id="p2p-choose" hidden></div>
           <form class="p2p-enter" id="p2p-enter" hidden>
             <input class="search-input" id="p2p-input" type="text" autocomplete="off" spellcheck="false" data-i18n-placeholder="p2p.paste" data-i18n-aria-label="p2p.paste" />
             <button class="btn-primary btn-sm" type="submit" data-i18n="p2p.receive"></button>
           </form>
           <div class="p2p-digits mono" id="p2p-digits" hidden></div>
           <progress class="p2p-progress" id="p2p-progress" max="1" value="0" data-i18n-aria-label="p2p.progress" hidden></progress>
+          <label class="p2p-remember" id="p2p-remember-row" hidden><input type="checkbox" id="p2p-remember" /><span data-i18n="p2p.remember"></span></label>
           <div class="transfer-android-actions" id="p2p-answer" hidden>
             <button class="btn-secondary btn" id="btn-p2p-decline" type="button" data-i18n="p2p.decline"></button>
             <button class="btn-primary btn" id="btn-p2p-allow" type="button" data-i18n="p2p.allow"></button>

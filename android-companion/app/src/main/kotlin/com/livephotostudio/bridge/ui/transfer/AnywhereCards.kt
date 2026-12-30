@@ -4,18 +4,23 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -31,6 +36,8 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -44,16 +51,24 @@ import com.livephotostudio.bridge.ui.BridgeUiEvent
 import com.livephotostudio.bridge.ui.components.ActionButton
 import com.livephotostudio.bridge.ui.components.ActionCard
 import com.livephotostudio.bridge.ui.components.AppCard
+import com.livephotostudio.bridge.ui.components.AppSwitch
+import com.livephotostudio.bridge.ui.components.HelpTip
 import com.livephotostudio.bridge.ui.components.SendIcon
 import com.livephotostudio.bridge.ui.theme.App
+import com.livephotostudio.core.P2pDevice
 
 /** Send or receive with a device on any network. */
 @Composable
-internal fun AnywhereCards(isWide: Boolean, onSend: () -> Unit, onEvent: (BridgeUiEvent) -> Unit) =
+internal fun AnywhereCards(isWide: Boolean, devices: List<P2pDevice>, onSend: () -> Unit, onEvent: (BridgeUiEvent) -> Unit) =
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        val sendTo = { id: String? ->
+            onEvent(BridgeUiEvent.AnywhereSendTo(id))
+            onSend()
+        }
+        if (devices.isNotEmpty()) DevicesCard(devices, sendTo, onEvent)
         CardPair(
             isWide,
-            { ActionCard(SendIcon, stringResource(R.string.anywhere_send), stringResource(R.string.anywhere_send_line), R.string.anywhere_help, onSend, it) },
+            { ActionCard(SendIcon, stringResource(R.string.anywhere_send), stringResource(R.string.anywhere_send_line), R.string.anywhere_help, { sendTo(null) }, it) },
             {
                 ActionCard(
                     Icons.Rounded.QrCodeScanner, stringResource(R.string.anywhere_receive), stringResource(R.string.anywhere_receive_line),
@@ -77,6 +92,37 @@ internal fun AnywhereCards(isWide: Boolean, onSend: () -> Unit, onEvent: (Bridge
         }
     }
 
+/** Remembered devices need no code. */
+@Composable
+private fun DevicesCard(devices: List<P2pDevice>, onSendTo: (String) -> Unit, onEvent: (BridgeUiEvent) -> Unit) = AppCard {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(stringResource(R.string.anywhere_devices), style = MaterialTheme.typography.titleSmall)
+        HelpTip(R.string.anywhere_devices_help)
+    }
+    devices.forEach { device ->
+        val sendTo = stringResource(R.string.anywhere_send_to, device.name)
+        val receiveFrom = stringResource(R.string.anywhere_receive_from, device.name)
+        val forget = "${stringResource(R.string.anywhere_forget)}: ${device.name}"
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                device.name, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            TextButton({ onSendTo(device.id) }, Modifier.semantics { contentDescription = sendTo }) {
+                Text(stringResource(R.string.anywhere_send))
+            }
+            TextButton(
+                { onEvent(BridgeUiEvent.AnywhereReceiveFrom(device.id)) }, Modifier.semantics { contentDescription = receiveFrom },
+            ) {
+                Text(stringResource(R.string.anywhere_receive))
+            }
+            IconButton({ onEvent(BridgeUiEvent.AnywhereForget(device.id)) }) {
+                Icon(Icons.Rounded.Close, forget, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+    }
+}
+
 /** The code, the six digits or the progress. */
 @Composable
 internal fun AnywhereSession(step: AnywhereStep, onEvent: (BridgeUiEvent) -> Unit) {
@@ -98,11 +144,22 @@ internal fun AnywhereSession(step: AnywhereStep, onEvent: (BridgeUiEvent) -> Uni
                     Line(stringResource(R.string.status_working))
                 }
                 is AnywhereStep.Code -> CodeToScan(step)
+                is AnywhereStep.WaitingFor -> {
+                    CircularProgressIndicator(Modifier.size(32.dp))
+                    val text = if (step.isSending) R.string.anywhere_wait_receiver else R.string.anywhere_wait_sender
+                    Line(stringResource(text, step.device))
+                }
                 is AnywhereStep.Compare -> {
                     Line(stringResource(R.string.anywhere_compare, step.device))
                     Digits(step.digits)
+                    var remembers by rememberSaveable { mutableStateOf(false) }
+                    val remember = stringResource(R.string.anywhere_remember)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(remember, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                        AppSwitch(remembers, { remembers = it }, remember)
+                    }
                     ActionButton(
-                        stringResource(R.string.anywhere_allow), { onEvent(BridgeUiEvent.AnywhereAnswer(true)) }, Modifier.fillMaxWidth(),
+                        stringResource(R.string.anywhere_allow), { onEvent(BridgeUiEvent.AnywhereAnswer(true, remembers)) }, Modifier.fillMaxWidth(),
                         isMain = true,
                     )
                 }

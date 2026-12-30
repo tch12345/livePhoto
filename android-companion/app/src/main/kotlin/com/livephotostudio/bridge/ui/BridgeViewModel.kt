@@ -3,6 +3,8 @@ package com.livephotostudio.bridge.ui
 import android.app.Application
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.net.ConnectivityManager
+import android.net.Network
 import android.net.Uri
 import android.os.Build
 import androidx.lifecycle.AndroidViewModel
@@ -62,6 +64,7 @@ import com.livephotostudio.bridge.qr.QrCodeBitmap
 import com.livephotostudio.core.PanelFraming
 import com.livephotostudio.core.P2pEvent
 import com.livephotostudio.core.P2pKind
+import com.livephotostudio.core.P2pMe
 import com.livephotostudio.core.P2pLink
 import com.livephotostudio.core.PixelRect
 import com.livephotostudio.core.Playback
@@ -131,8 +134,17 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
     private var isHeld = false
     private val photoTools = PhotoTools(appContext, mediaRepository, historyStore)
     private var toolJob: Job? = null
-    private val anywhere = AnywhereTransfer(::onAnywhereEvent)
+    private val anywhere = AnywhereTransfer(
+        // Never part of a backup: it holds the secrets shared with the remembered devices.
+        P2pMe(Build.MODEL, File(appContext.noBackupFilesDir, "anywhere-devices.json").path),
+        ::onAnywhereEvent,
+    )
+    private val networkWatch = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) = anywhere.networkChanged()
+    }
     private var anywhereJob: Job? = null
+    private var anywhereReceiver: String? = null
+    private var isSendingAnywhere = false
     private val sentDir = File(appContext.cacheDir, "anywhere-out")
     private val receivedDir = File(appContext.cacheDir, "anywhere-in")
 
@@ -153,6 +165,8 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
         File(appContext.cacheDir, "photo-tools").deleteRecursively()
         sentDir.deleteRecursively()
         receivedDir.deleteRecursively()
+        _uiState.update { it.copy(rememberedDevices = anywhere.devices()) }
+        appContext.getSystemService(ConnectivityManager::class.java)?.registerDefaultNetworkCallback(networkWatch)
         journal.collectAfterLaunch()?.let { cutOff ->
             showStudioError(appContext.getString(R.string.studio_error_interrupted, cutOff.percent, cutOff.peakMb))
         }
@@ -298,8 +312,14 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
             is BridgeUiEvent.AnywhereReceive -> receiveAnywhere(event.code)
             is BridgeUiEvent.AnywhereAnswer -> {
                 _uiState.update { it.copy(anywhere = AnywhereStep.Preparing) }
-                anywhere.answer(event.allow)
+                anywhere.answer(event.allow, event.remember)
             }
+            is BridgeUiEvent.AnywhereSendTo -> anywhereReceiver = event.id
+            is BridgeUiEvent.AnywhereReceiveFrom -> {
+                beginAnywhere()
+                anywhere.receiveFrom(event.id, receivedDir.apply { mkdirs() })
+            }
+            is BridgeUiEvent.AnywhereForget -> _uiState.update { it.copy(rememberedDevices = anywhere.forget(event.id)) }
             BridgeUiEvent.AnywhereStop -> stopAnywhere()
 
             // Cross-tab & Recent actions
@@ -1411,6 +1431,7 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
     private fun beginAnywhere() {
         stopHostServer()
         stopAnywhere()
+        isSendingAnywhere = false
         _uiState.update {
             it.copy(
                 selectedTab = BridgeTab.TRANSFER, transferPeer = TransferPeer.ANYWHERE,
@@ -1421,6 +1442,8 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun sendAnywhere(uriString: String?) {
         beginAnywhere()
+        isSendingAnywhere = true
+        val receiver = anywhereReceiver
         anywhereJob = viewModelScope.launch {
             try {
                 if (uriString != null) {
@@ -1439,7 +1462,7 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
                 val copy = mediaRepository.copyToTempFile(media.uriString, "anywhere-")
                 if (!copy.renameTo(file)) throw IOException(anywhereProblem("storage"))
                 ensureActive()
-                anywhere.send(file, kind, media.displayName.substringBeforeLast('.'))
+                anywhere.send(file, kind, media.displayName.substringBeforeLast('.'), receiver)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -1450,7 +1473,7 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun receiveAnywhere(code: String) {
         beginAnywhere()
-        anywhere.receive(code, receivedDir.apply { mkdirs() }, Build.MODEL)
+        anywhere.receive(code, receivedDir.apply { mkdirs() })
     }
 
     /** Called on a thread of the core. */
@@ -1458,6 +1481,7 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
         fun show(step: AnywhereStep) = _uiState.update { it.copy(anywhere = step) }
         when (event) {
             is P2pEvent.Waiting -> show(AnywhereStep.Code(event.ticket, QrCodeBitmap.generate(event.ticket)))
+            is P2pEvent.WaitingFor -> show(AnywhereStep.WaitingFor(event.deviceName, isSendingAnywhere))
             is P2pEvent.PairingRequest -> show(AnywhereStep.Compare(event.deviceName, event.digits))
             is P2pEvent.WaitingForSender -> show(AnywhereStep.Waiting(event.digits))
             is P2pEvent.Transferring -> {
@@ -1503,7 +1527,7 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun endAnywhere(notice: TransferNotice?) {
         sentDir.deleteRecursively()
-        _uiState.update { it.copy(anywhere = null, transferNotice = notice) }
+        _uiState.update { it.copy(anywhere = null, transferNotice = notice, rememberedDevices = anywhere.devices()) }
     }
 
     private fun stopAnywhere() {
@@ -1527,6 +1551,7 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
             "too_large" -> R.string.p2p_too_large
             "storage" -> R.string.p2p_storage
             "damaged" -> R.string.p2p_damaged
+            "absent" -> R.string.p2p_absent
             else -> R.string.p2p_interrupted
         },
     )
@@ -1628,6 +1653,7 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
         super.onCleared()
         previewExtractJob?.cancel()
         anywhere.stop()
+        appContext.getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(networkWatch)
         activeServer?.stop()
         activeServer = null
         hostedTempFile?.delete()

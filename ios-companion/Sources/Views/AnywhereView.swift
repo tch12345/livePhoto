@@ -9,6 +9,7 @@ struct AnywhereView: View {
 
     @State private var code = ""
     @State private var isCopied = false
+    @State private var remembers = false
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     var body: some View {
@@ -45,6 +46,7 @@ struct AnywhereView: View {
 
     @ViewBuilder
     private var actions: some View {
+        if !transfer.devices.isEmpty { devices }
         let columns = Array(repeating: GridItem(.flexible(), spacing: 14), count: horizontalSizeClass == .regular ? 2 : 1)
         LazyVGrid(columns: columns, spacing: 14) {
             if let offered = transfer.offered {
@@ -53,7 +55,7 @@ struct AnywhereView: View {
                     title: L10n.tr("anywhere.sendThis"),
                     subtitle: offered.title,
                     helpKey: "anywhere.help",
-                    action: { Task { await transfer.send(offered) } }
+                    action: { send(to: nil) }
                 )
             }
             ActionCard(
@@ -61,7 +63,10 @@ struct AnywhereView: View {
                 title: L10n.tr("anywhere.send"),
                 subtitle: L10n.tr("anywhere.sendLine"),
                 helpKey: "anywhere.help",
-                action: onPick
+                action: {
+                    transfer.receiver = nil
+                    onPick()
+                }
             )
             ActionCard(
                 icon: "qrcode.viewfinder",
@@ -85,6 +90,47 @@ struct AnywhereView: View {
             .disabled(code.isEmpty)
         }
         .frame(minHeight: 44)
+        .quietCard()
+    }
+
+    /// The Live Photo this page was opened for, or one to choose. A remembered device needs no code.
+    private func send(to device: P2pDevice?) {
+        transfer.receiver = device
+        if let offered = transfer.offered {
+            Task { await transfer.send(offered) }
+        } else {
+            onPick()
+        }
+    }
+
+    private var devices: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 4) {
+                Text(L10n.tr("anywhere.devices")).font(.subheadline.weight(.semibold))
+                HelpTip("anywhere.devicesHelp")
+            }
+            ForEach(transfer.devices, id: \.id) { device in
+                HStack(spacing: 8) {
+                    Text(device.name).lineLimit(1)
+                    Spacer(minLength: 0)
+                    Button(L10n.tr("anywhere.send")) { send(to: device) }
+                        .accessibilityLabel(L10n.tr("anywhere.sendTo", device.name))
+                    Button(L10n.tr("anywhere.receive")) { Task { await transfer.receive(from: device) } }
+                        .accessibilityLabel(L10n.tr("anywhere.receiveFrom", device.name))
+                    Menu {
+                        Button(L10n.tr("anywhere.forget"), role: .destructive) { transfer.forget(device) }
+                    } label: {
+                        Image(systemName: "ellipsis").frame(width: 32, height: 44).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel("\(L10n.tr("anywhere.forget")): \(device.name)")
+                }
+                .font(.subheadline)
+                .buttonStyle(.bordered)
+                .frame(minHeight: 44)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .quietCard()
     }
 
@@ -115,13 +161,21 @@ struct AnywhereView: View {
                 Text(L10n.tr("anywhere.compare", device))
                     .font(.subheadline)
                 number(digits)
+                Toggle(L10n.tr("anywhere.remember"), isOn: $remembers)
+                    .font(.subheadline)
+                    .frame(minHeight: 44)
+                    .onAppear { remembers = false }
                 Button {
-                    transfer.answer(true)
+                    transfer.answer(true, remember: remembers)
                 } label: {
                     Text(L10n.tr("anywhere.allow")).frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.large)
+            case .waitingFor(let device, let isSending):
+                ProgressView().controlSize(.large)
+                Text(L10n.tr(isSending ? "anywhere.waitReceiver" : "anywhere.waitSender", device))
+                    .font(.subheadline)
             case .waiting(let digits):
                 Text(L10n.tr("anywhere.waiting"))
                     .font(.subheadline)

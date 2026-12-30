@@ -419,6 +419,14 @@
 "anywhere.saved" = "已将“%@”存入相册";
 "anywhere.openedVideo" = "已在工作台中打开“%@”";
 "anywhere.saveAgain" = "重新保存";
+"anywhere.remember" = "记住这台设备";
+"anywhere.devices" = "已记住的设备";
+"anywhere.devicesHelp" = "再次向这些设备发送时无需代码。在两台设备上打开 LivePhoto Studio：一台发送，另一台接收。每台设备各自决定，因此首次反向发送时仍需核对数字。移除后需要新的代码。";
+"anywhere.forget" = "移除";
+"anywhere.sendTo" = "发送到 %@";
+"anywhere.receiveFrom" = "从 %@ 接收";
+"anywhere.waitReceiver" = "在“%@”上打开“任意网络”，点“接收”。";
+"anywhere.waitSender" = "现在从“%@”发送。";
 "error.p2p.invalid_code" = "这不是 LivePhoto Studio 的代码";
 "error.p2p.offline" = "没有连接。请检查网络后重试";
 "error.p2p.unreachable" = "无法连接另一台设备。请让代码保持显示，并检查两边的网络";
@@ -431,4 +439,5 @@
 "error.p2p.too_large" = "文件超过 2 GB，请改用同一 Wi-Fi";
 "error.p2p.storage" = "无法保存文件，请检查剩余空间";
 "error.p2p.damaged" = "文件已损坏并被删除，请重新发送";
+"error.p2p.absent" = "另一台设备没有及时加入。请在那里打开应用后重试";
 "error.p2p.interrupted" = "连接在传完之前中断，未完成的文件已删除";

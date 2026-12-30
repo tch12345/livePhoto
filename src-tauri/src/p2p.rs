@@ -5,7 +5,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use livephoto_core::HistoryRecord;
-use livephoto_p2p::{start_receive, start_send, Event, Kind, Offer, Problem, Relay, Session, Timing};
+use livephoto_p2p::{
+    forget_device, remembered_devices, start_receive, start_send, Device, Event, Kind, Me, Offer, Problem, Relay, Session, Source, Timing,
+};
 use serde::Serialize;
 use tauri::State;
 
@@ -30,6 +32,14 @@ impl Drop for P2pTransfer {
     }
 }
 
+fn devices_file(state: &AppState) -> PathBuf {
+    state.paths.app_support_dir.join("devices.json")
+}
+
+fn me(state: &AppState) -> Me {
+    Me { name: DEVICE_NAME.into(), devices: devices_file(state) }
+}
+
 fn problem(problem: Problem) -> CommandError {
     CommandError::new(&format!("p2p_{}", problem.code()), problem)
 }
@@ -50,6 +60,8 @@ fn keep_last(at_end: impl Fn() + Send + Sync + 'static) -> (Arc<Mutex<Option<Eve
 }
 
 fn stem(name: &str) -> String {
+    // Another device may use the other kind of slash.
+    let name = name.rsplit(['/', '\\']).next().unwrap_or_default();
     let stem = Path::new(name).file_stem().map_or_else(String::new, |stem| stem.to_string_lossy().into_owned());
     // The name can come from another device, and Windows allows less than macOS.
     let clean: String = stem.chars().map(|c| if c.is_control() || r#"/\:*?"<>|"#.contains(c) { '_' } else { c }).collect();
@@ -58,7 +70,7 @@ fn stem(name: &str) -> String {
 }
 
 /// Offers a Live Photo to iPhones and computers, and the same as a Motion Photo to Android. With `motion_jpg_path` it
-/// offers only that finished Motion Photo.
+/// offers only that finished Motion Photo. `device_id` is a remembered device; without it there is a new code.
 #[tauri::command]
 pub async fn start_p2p_send(
     image_path: Option<String>,
@@ -66,9 +78,10 @@ pub async fn start_p2p_send(
     motion_jpg_path: Option<String>,
     keyframe_offset_sec: Option<f64>,
     title: Option<String>,
+    device_id: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<(), CommandError> {
-    let (slot, paths) = (state.p2p.clone(), state.paths.clone());
+    let (slot, paths, me) = (state.p2p.clone(), state.paths.clone(), me(&state));
     tauri::async_runtime::spawn_blocking(move || {
         let staging = paths.create_staging_dir()?;
         let made = staging.join("android.jpg");
@@ -88,7 +101,8 @@ pub async fn start_p2p_send(
         let folder = staging.clone();
         let (last, keep) = keep_last(move || drop(fs::remove_dir_all(&folder)));
         let started = offers.and_then(|offers| {
-            start_send(offers, stem(&title.unwrap_or_default()), Relay::Standard, Timing::default(), keep).map_err(problem)
+            let (title, to) = (stem(&title.unwrap_or_default()), device_id.as_deref());
+            start_send(offers, title, me, to, Relay::Standard, Timing::default(), keep).map_err(problem)
         });
         if started.is_err() {
             let _ = fs::remove_dir_all(&staging);
@@ -100,20 +114,28 @@ pub async fn start_p2p_send(
     .map_err(CommandError::internal)?
 }
 
+/// From a remembered device, or with the one-time code of any other.
 #[tauri::command]
-pub fn start_p2p_receive(code: String, state: State<'_, AppState>) -> Result<(), CommandError> {
+pub fn start_p2p_receive(
+    code: Option<String>,
+    device_id: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<(), CommandError> {
+    let from = device_id.map_or_else(|| Source::Code(code.unwrap_or_default()), Source::Device);
     let (last, keep) = keep_last(|| {});
     let folder = state.paths.imports_dir();
-    let session = start_receive(&code, folder, DEVICE_NAME.into(), ACCEPTS.to_vec(), Relay::Standard, keep).map_err(problem)?;
+    let (me, accepts) = (me(&state), ACCEPTS.to_vec());
+    let session = start_receive(&from, folder, me, accepts, Relay::Standard, Timing::default(), keep).map_err(problem)?;
     *state.p2p.lock().map_err(CommandError::internal)? = Some(P2pTransfer { session, last });
     Ok(())
 }
 
-/// The answer to the question whether both screens show the same digits.
+/// The answer to the question whether both screens show the same digits. With `remember` this device is not asked
+/// about again.
 #[tauri::command]
-pub fn answer_p2p(allow: bool, state: State<'_, AppState>) -> Result<(), CommandError> {
+pub fn answer_p2p(allow: bool, remember: bool, state: State<'_, AppState>) -> Result<(), CommandError> {
     if let Some(transfer) = state.p2p.lock().map_err(CommandError::internal)?.as_ref() {
-        transfer.session.answer(allow);
+        transfer.session.answer(allow, remember);
     }
     Ok(())
 }
@@ -130,6 +152,19 @@ pub fn get_p2p_status(state: State<'_, AppState>) -> Result<Option<Event>, Comma
     let Some(transfer) = slot.as_ref() else { return Ok(None) };
     let last = transfer.last.lock().map_err(CommandError::internal)?.clone();
     Ok(last)
+}
+
+#[tauri::command]
+pub fn list_p2p_devices(state: State<'_, AppState>) -> Vec<Device> {
+    remembered_devices(&devices_file(&state))
+}
+
+/// Returns the devices that are left.
+#[tauri::command]
+pub fn forget_p2p_device(id: String, state: State<'_, AppState>) -> Result<Vec<Device>, CommandError> {
+    let file = devices_file(&state);
+    forget_device(&file, &id).map_err(problem)?;
+    Ok(remembered_devices(&file))
 }
 
 #[derive(Debug, Serialize)]
@@ -188,7 +223,7 @@ mod tests {
     fn names_from_other_devices_make_safe_file_names() {
         assert_eq!(stem("Sunset.HEIC"), "Sunset");
         assert_eq!(stem("a:b*c.mov"), "a_b_c");
-        assert_eq!(stem("..\\..\\evil.x"), "_.._evil");
+        assert_eq!(stem("..\\..\\evil.x"), "evil");
         assert_eq!(stem("../../evil.x"), "evil");
         assert_eq!(stem(""), "LivePhoto");
         assert_eq!(stem("....x"), "LivePhoto");

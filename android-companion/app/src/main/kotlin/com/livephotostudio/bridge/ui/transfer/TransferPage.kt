@@ -127,7 +127,7 @@ internal fun TransferPage(
                         when (state.transferPeer) {
                             TransferPeer.IPHONE -> IphoneCards(isWide, send, receive) { onEvent(BridgeUiEvent.StartHostReceive) }
                             TransferPeer.COMPUTER -> ComputerCards(state.manualUrl, isWide, send, receive, onEvent)
-                            TransferPeer.ANYWHERE -> AnywhereCards(isWide, { send(SendWay.ANYWHERE) }, onEvent)
+                            TransferPeer.ANYWHERE -> AnywhereCards(isWide, state.rememberedDevices, { send(SendWay.ANYWHERE) }, onEvent)
                         }
                     }
                 }

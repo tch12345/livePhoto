@@ -1,4 +1,5 @@
 import Foundation
+import Network
 import Photos
 import UIKit
 
@@ -10,6 +11,8 @@ final class AnywhereTransfer: ObservableObject {
         case busy(String)
         /// The other device needs this code.
         case code(String)
+        /// A remembered device has to join.
+        case waitingFor(device: String, isSending: Bool)
         /// The sender decides whether both screens show the same digits.
         case compare(device: String, digits: String)
         case waiting(digits: String)
@@ -36,6 +39,12 @@ final class AnywhereTransfer: ObservableObject {
     /// Something arrived and could not be saved yet. It is kept until it was, or until the next transfer.
     @Published private(set) var canSaveAgain = false
 
+    /// The devices that may receive without comparing the digits.
+    @Published private(set) var devices: [P2pDevice] = []
+
+    /// The remembered device the next thing goes to. Without one there is a new code.
+    var receiver: P2pDevice?
+
     var onSaved: ((ImportedLivePhotoResult) -> Void)?
     var onVideo: ((URL, String) -> Void)?
 
@@ -47,11 +56,41 @@ final class AnywhereTransfer: ObservableObject {
     private var folder: URL?
     /// Counts the transfers, so a late event of an older one is ignored.
     private var run = 0
+    private let network = NWPathMonitor()
     private var background = UIBackgroundTaskIdentifier.invalid
 
     init(exporter: any LivePhotoExporting = LivePhotoExporter(), assembler: any LivePhotoAssembling = LivePhotoAssembler()) {
         self.exporter = exporter
         self.assembler = assembler
+        devices = rememberedP2pDevices(devicesFile: Self.me.devicesFile)
+        // From Wi-Fi to 5G or back: iOS does not tell the Rust core in every case.
+        network.pathUpdateHandler = { [weak self] _ in
+            MainActor.assumeIsolated { self?.session?.networkChanged() }
+        }
+        network.start(queue: .main)
+    }
+
+    deinit {
+        network.cancel()
+    }
+
+    /// The folder stays out of backups, because the file holds the secrets shared with the remembered devices.
+    private static let me: P2pMe = {
+        var folder = URL.applicationSupportDirectory.appendingPathComponent("anywhere", isDirectory: true)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? folder.setResourceValues(values)
+        return P2pMe(name: UIDevice.current.model, devicesFile: folder.appendingPathComponent("devices.json").path)
+    }()
+
+    func forget(_ device: P2pDevice) {
+        do {
+            try forgetP2pDevice(devicesFile: Self.me.devicesFile, id: device.id)
+        } catch {
+            fail(error)
+        }
+        devices = rememberedP2pDevices(devicesFile: Self.me.devicesFile)
     }
 
     var isActive: Bool {
@@ -111,7 +150,7 @@ final class AnywhereTransfer: ObservableObject {
                 try? FileManager.default.removeItem(at: folder)
                 return
             }
-            session = try startP2pSend(offers: offers, title: title, observer: Listener(self, mine))
+            session = try startP2pSend(offers: offers, title: title, me: Self.me, to: receiver?.id, observer: Listener(self, mine))
         } catch {
             if mine == run { fail(error) }
         }
@@ -120,6 +159,14 @@ final class AnywhereTransfer: ObservableObject {
     // MARK: Receiving
 
     func receive(code: String) async {
+        await receive(from: .code(code: code.trimmingCharacters(in: .whitespacesAndNewlines)))
+    }
+
+    func receive(from device: P2pDevice) async {
+        await receive(from: .device(id: device.id))
+    }
+
+    private func receive(from source: P2pSource) async {
         let mine = begin(L10n.tr("anywhere.connecting"), isSending: false)
         let access = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
         guard mine == run else { return }
@@ -128,8 +175,8 @@ final class AnywhereTransfer: ObservableObject {
                 throw CompanionError.photoLibrary(L10n.tr("error.photosAddDenied"))
             }
             session = try startP2pReceive(
-                code: code.trimmingCharacters(in: .whitespacesAndNewlines), folder: try newFolder().path,
-                deviceName: UIDevice.current.model, accepts: [.livePhoto, .motionPhoto, .video], observer: Listener(self, mine)
+                from: source, folder: try newFolder().path,
+                me: Self.me, accepts: [.livePhoto, .motionPhoto, .video], observer: Listener(self, mine)
             )
         } catch {
             fail(error)
@@ -197,8 +244,8 @@ final class AnywhereTransfer: ObservableObject {
 
     // MARK: While it runs
 
-    func answer(_ allow: Bool) {
-        session?.answer(allow: allow)
+    func answer(_ allow: Bool, remember: Bool = false) {
+        session?.answer(allow: allow, remember: remember)
         step = .busy(L10n.tr("anywhere.preparing"))
     }
 
@@ -211,11 +258,13 @@ final class AnywhereTransfer: ObservableObject {
         guard transfer == run else { return }
         switch event {
         case .waiting(let ticket, _): step = .code(ticket)
+        case .waitingFor(let device): step = .waitingFor(device: device, isSending: isSending)
         case .pairingRequest(let device, let digits): step = .compare(device: device, digits: digits)
         case .waitingForSender(let digits): step = .waiting(digits: digits)
         case .transferring(let done, let total, let link):
             step = .moving(done: Double(done) / Double(max(total, 1)), isRelayed: link == .relay)
         case .completed(let kind, let title, let paths):
+            devices = rememberedP2pDevices(devicesFile: Self.me.devicesFile)
             guard !isSending else { return end(.done(L10n.tr("anywhere.sent"))) }
             arrival = Arrival(kind: kind, title: title.isEmpty ? "Live Photo" : title, files: paths.map(URL.init(fileURLWithPath:)))
             Task { await save(transfer) }
@@ -291,6 +340,7 @@ final class AnywhereTransfer: ObservableObject {
         "too_large": "error.p2p.too_large",
         "storage": "error.p2p.storage",
         "damaged": "error.p2p.damaged",
+        "absent": "error.p2p.absent",
         "interrupted": "error.p2p.interrupted",
     ]
 }

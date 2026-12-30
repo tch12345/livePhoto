@@ -50,8 +50,26 @@ exists it also passes the encrypted bytes on. It cannot read them, but it sees b
    or the whole folder is deleted.
 7. The receiver confirms, and only then does the sender say "Sent".
 
-**No "trusted devices" yet.** The first plan had them, but a key that is new for every transfer cannot be recognised again. It would need a lasting key in
-Keychain and Keystore, and a list to remove devices from. See section 7.
+### Remembered devices
+While the sender compares the digits, "Remember this device" can be switched on. Next time there is no code and nobody compares digits,
+also after both apps were closed: the sender picks the device by name, and the other one taps Receive next to the name of the sender.
+- **Meeting without a code.** Both work out the same meeting key and token from their lasting secret. The sender listens with that key, and the receiver
+  calls it at every relay the app knows, again and again for up to 5 minutes. It does not matter who starts. Both apps must be open. No server of our own is needed.
+- A meeting key stays the same for a pair of devices, so a relay could notice that the same pair meets again. It learns no names and cannot read anything.
+  A transfer with a code still uses a new key every time.
+- Both devices make the same lasting secret from their encrypted connection. It is never sent. A name proves nothing: only the secret does.
+- The next time the receiver adds one mark for every device it remembers. A mark is good for that connection only, and tells a stranger nothing but how many there are.
+- The choice counts in one direction. When a phone sends back to the Mac, it asks once too, until its owner also chooses to remember.
+- Only a finished transfer is remembered. At most 32 devices. Removing one on either side means a new code and digits in both directions.
+  The other side is not told: its old entry stays until it is removed there too, and leads to "did not join in time".
+- The list is in Settings on the computer, and under Anywhere on the phones.
+- The first plan had a lasting device key in Keychain and Keystore. That key would make a device recognisable to everyone it meets, and the Mac app, which is signed new with
+  every build, would ask for the Keychain password again and again. The secrets are in a file (`devices.json`) that only the app or the user account can read, and outside of phone backups.
+
+### When the network changes
+- The sender finds the nearest relay once and stays with it, so a code on the screen stays right when the phone goes from Wi-Fi to 5G.
+- The phones tell the core about every change (`network_changed`). iOS and Android do not do that for Rust code in every case.
+- The receiver calls the sender at once, without waiting for a relay of its own, and tries a second time when nobody answers.
 
 ## 3. What arrives
 
@@ -81,23 +99,26 @@ A phone cannot use every form, so the sender prepares two: the Live Photo as it 
 
 ## 5. Tests
 `cargo test -p livephoto-p2p` runs two devices in one process: files byte for byte, the same digits on both sides, refusing, expired codes, a second
-receiver, three wrong secrets, one wrong and then the right one, a file of another kind, stopping halfway and nothing left behind.
+receiver, remembering and forgetting, sending again without a code (either side first), a device that does not come, three wrong secrets, one wrong and then the right one, a file of another kind, stopping halfway and nothing left behind.
 ```bash
 cargo test -p livephoto-p2p --test transfer -- --ignored   # the same over the internet and the public relays
 ```
 
 ## 6. Not proven yet
+On 30 December 2026 the first try with an iPhone on 5G failed and the second one worked. The user had changed from Wi-Fi to 5G with the app open.
+The message was not seen, so the cause is likely but not proven. The changes above were made for it and need the same test again.
 - [ ] iPhone (5G) ↔ Android (Wi-Fi), both directions. Then the wallpaper on the iPhone and the moving photo in the Gallery
 - [ ] Mac ↔ iPhone (5G) and Windows ↔ Android (5G)
-- [ ] Large videos on a slow relay, and a change from Wi-Fi to 5G in the middle
+- [ ] A change from Wi-Fi to 5G with the code on the screen, and in the middle of a transfer
+- [ ] Remembering, and sending again without a code, between two real devices
+- [ ] Large videos on a slow relay
 - [ ] The share sheet on a real iPhone and Android phone
 
 ## 7. Later, after section 6
 1. **Share sheet of Photos on the iPhone.** An `AppIntent` does *not* appear there by itself: the user first has to build a shortcut with "Show in Share Sheet".
    It also needs the metadata step that only Xcode runs. A real share extension needs signing with Xcode.
 2. **Several items with one code.** The list of files allows it; the kinds and the screens do not yet.
-3. **Trusted devices**, as above.
-4. **Edit a finished Live Photo or Motion Photo again** in the Studio.
-5. **"Send Anywhere" directly after creating** on the phones. On the computer "Send to Phone" already has it.
-6. **Finder action** "Send with LivePhoto Studio".
-7. **A relay of our own** before many people use it.
+3. **Edit a finished Live Photo or Motion Photo again** in the Studio.
+4. **"Send Anywhere" directly after creating** on the phones. On the computer "Send to Phone" already has it.
+5. **Finder action** "Send with LivePhoto Studio".
+6. **A relay of our own** before many people use it.

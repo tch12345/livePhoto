@@ -419,6 +419,14 @@
 "anywhere.saved" = "Saved “%@” to Photos";
 "anywhere.openedVideo" = "Opened “%@” in the Studio";
 "anywhere.saveAgain" = "Save Again";
+"anywhere.remember" = "Remember this device";
+"anywhere.devices" = "Remembered Devices";
+"anywhere.devicesHelp" = "You can send to these again without a code. Open LivePhoto Studio on both devices: one sends, the other receives. Each device decides for itself, so the first time in the other direction there is a number to compare. Remove one, and it needs a new code.";
+"anywhere.forget" = "Remove";
+"anywhere.sendTo" = "Send to %@";
+"anywhere.receiveFrom" = "Receive from %@";
+"anywhere.waitReceiver" = "On “%@”, open Anywhere and tap Receive.";
+"anywhere.waitSender" = "Now send it from “%@”.";
 "error.p2p.invalid_code" = "This is not a LivePhoto Studio code";
 "error.p2p.offline" = "No connection. Check the internet and try again";
 "error.p2p.unreachable" = "The other device could not be reached. Keep its code on screen and check both internet connections";
@@ -431,4 +439,5 @@
 "error.p2p.too_large" = "This is larger than 2 GB. Use the same Wi-Fi instead";
 "error.p2p.storage" = "The file could not be saved. Check the free space";
 "error.p2p.damaged" = "The file arrived damaged and was deleted. Send it again";
+"error.p2p.absent" = "The other device did not join in time. Open the app there and try again";
 "error.p2p.interrupted" = "The connection ended before everything arrived. Unfinished files were deleted";

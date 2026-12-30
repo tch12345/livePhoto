@@ -6,10 +6,12 @@
 //!
 //! - `ticket`: the one-time code
 //! - `wire`: the messages, the proof and the six digits
+//! - `devices`: the devices that may receive without comparing digits
 //! - `files`: what may be sent, and writing it safely
 //! - `net`: the endpoint and its name lookup
 //! - `session`: one transfer from start to end
 
+mod devices;
 mod files;
 mod net;
 mod session;
@@ -20,9 +22,10 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+pub use devices::{forget_device, remembered_devices, Device, Me};
 pub use files::MAX_TOTAL_BYTES;
 pub use net::Relay;
-pub use session::{start_receive, start_send, Session, Timing};
+pub use session::{start_receive, start_send, Session, Source, Timing};
 pub use ticket::is_ticket;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -56,9 +59,11 @@ pub enum Link {
 pub enum Event {
     /// The sender shows this code.
     Waiting { ticket: String, expires_in_sec: u64 },
-    /// The sender has to compare the digits and call `answer`.
+    /// A remembered device has to join: the receiver by asking for it, the sender by sending. Instead of `Waiting`.
+    WaitingFor { device_name: String },
+    /// The sender has to compare the digits and call `answer`. Not for a remembered device.
     PairingRequest { device_name: String, digits: String },
-    /// The receiver shows the digits until the sender has answered.
+    /// The receiver shows the digits until the sender has answered. Not for a remembered device.
     WaitingForSender { digits: String },
     Transferring { bytes_done: u64, bytes_total: u64, link: Link },
     /// Everything arrived. `files` is empty for the sender; the receiver owns them and their folder now.
@@ -95,6 +100,8 @@ pub enum Problem {
     Storage,
     #[error("what arrived is not what was sent")]
     Damaged,
+    #[error("the remembered device did not join in time")]
+    Absent,
     #[error("the connection ended")]
     Interrupted,
 }

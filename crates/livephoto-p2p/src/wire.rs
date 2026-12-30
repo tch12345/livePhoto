@@ -5,10 +5,14 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::files::FileInfo;
+use crate::devices::Key;
 use crate::ticket::Token;
 use crate::{Kind, Problem};
 
 pub(crate) const ALPN: &[u8] = b"livephoto-studio/p2p/1";
+const PROOF: &[u8] = b"livephoto-p2p-proof-v1";
+const MARK: &[u8] = b"livephoto-p2p-mark-v1";
+const LASTING: &[u8] = b"livephoto-p2p-lasting-v1";
 const MAX_FRAME_BYTES: usize = 64 * 1024;
 
 /// The first message of the receiver.
@@ -18,13 +22,16 @@ pub(crate) struct Hello {
     pub proof: String,
     /// What the receiver can use, best first.
     pub accepts: Vec<Kind>,
+    /// One mark for every device the receiver remembers. The sender finds its own; the others tell it nothing.
+    #[serde(default)]
+    pub marks: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub(crate) enum FromSender {
-    /// The proof was right. The person at the sender compares the digits now.
-    Paired,
+    /// The proof was right. Unless this device is remembered, the person at the sender compares the digits now.
+    Paired { is_known: bool },
     Manifest(Manifest),
     /// Follows the bytes of each file.
     FileEnd { sha256: String },
@@ -34,6 +41,8 @@ pub(crate) enum FromSender {
 pub(crate) struct Manifest {
     pub kind: Kind,
     pub title: String,
+    /// The name of the sender, when the person there chose to remember this device.
+    pub remember_as: Option<String>,
     pub files: Vec<FileInfo>,
 }
 
@@ -53,6 +62,7 @@ const TOLD: &[Problem] = &[
     Problem::TooLarge,
     Problem::Storage,
     Problem::Damaged,
+    Problem::Absent,
 ];
 
 pub(crate) fn close(connection: &Connection, problem: Problem) {
@@ -105,8 +115,9 @@ impl Channel {
         Ok(Self { secret, sender, receiver })
     }
 
-    fn mac(&self, token: &Token) -> Hmac<Sha256> {
-        let mut mac = Hmac::<Sha256>::new_from_slice(token.as_ref()).expect("any key length works");
+    fn mac(&self, key: &[u8; 32], purpose: &[u8]) -> Hmac<Sha256> {
+        let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("any key length works");
+        mac.update(purpose);
         for part in [&self.secret, self.sender.as_bytes(), self.receiver.as_bytes()] {
             mac.update(part);
         }
@@ -115,14 +126,32 @@ impl Channel {
 
     /// Shows that the receiver knows the one-time secret, for this connection only.
     pub fn proof(&self, token: &Token) -> String {
-        hex(&self.mac(token).finalize().into_bytes())
+        hex(&self.mac(token, PROOF).finalize().into_bytes())
     }
 
     /// Takes the same time for every wrong proof.
     pub fn is_proof(&self, token: &Token, proof: &str) -> bool {
+        self.is_mac(token, PROOF, proof)
+    }
+
+    /// Shows that the receiver was remembered before, for this connection only.
+    pub fn mark(&self, key: &Key) -> String {
+        hex(&self.mac(key, MARK).finalize().into_bytes())
+    }
+
+    pub fn is_mark(&self, key: &Key, mark: &str) -> bool {
+        self.is_mac(key, MARK, mark)
+    }
+
+    /// The secret for the next time. Both ends make it by themselves.
+    pub fn lasting_key(&self) -> Key {
+        Key::new(self.mac(&self.secret, LASTING).finalize().into_bytes().into())
+    }
+
+    fn is_mac(&self, key: &[u8; 32], purpose: &[u8], mac: &str) -> bool {
         data_encoding::HEXLOWER
-            .decode(proof.as_bytes())
-            .is_ok_and(|proof| self.mac(token).verify_slice(&proof).is_ok())
+            .decode(mac.as_bytes())
+            .is_ok_and(|mac| self.mac(key, purpose).verify_slice(&mac).is_ok())
     }
 
     /// Six digits that both screens show. Another device in between would see different ones.

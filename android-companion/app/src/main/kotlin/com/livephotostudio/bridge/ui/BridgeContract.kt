@@ -27,6 +27,7 @@ import com.livephotostudio.bridge.domain.needsEncoding
 import com.livephotostudio.bridge.media.MadePhoto
 import com.livephotostudio.bridge.media.PreviewClip
 import com.livephotostudio.core.FrameMotion
+import com.livephotostudio.core.P2pDevice
 import com.livephotostudio.core.Playback
 import com.livephotostudio.core.TrimClip
 import com.livephotostudio.core.TrimFeel
@@ -46,6 +47,9 @@ sealed interface AnywhereStep {
 
     /** The other device needs this code. */
     data class Code(val ticket: String, val picture: Bitmap?) : AnywhereStep
+
+    /** A remembered device has to join. */
+    data class WaitingFor(val device: String, val isSending: Boolean) : AnywhereStep
 
     /** The sender decides whether both screens show the same digits. */
     data class Compare(val device: String, val digits: String) : AnywhereStep
@@ -146,6 +150,7 @@ data class BridgeUiState(
     val transferNotice: TransferNotice? = null,
     /** null while nothing is sent or received over any network. */
     val anywhere: AnywhereStep? = null,
+    val rememberedDevices: List<P2pDevice> = emptyList(),
     // Check of a finished photo
     val isCheckOpen: Boolean = false,
     val isCheckingPhoto: Boolean = false,
@@ -294,7 +299,11 @@ sealed class BridgeUiEvent {
     /** Sends the picked file, or first the one at [uriString]. */
     data class AnywhereSend(val uriString: String? = null) : BridgeUiEvent()
     data class AnywhereReceive(val code: String) : BridgeUiEvent()
-    data class AnywhereAnswer(val allow: Boolean) : BridgeUiEvent()
+    data class AnywhereAnswer(val allow: Boolean, val remember: Boolean = false) : BridgeUiEvent()
+    /** The remembered device the next thing goes to; null for a new code. */
+    data class AnywhereSendTo(val id: String?) : BridgeUiEvent()
+    data class AnywhereReceiveFrom(val id: String) : BridgeUiEvent()
+    data class AnywhereForget(val id: String) : BridgeUiEvent()
     data object AnywhereStop : BridgeUiEvent()
 
     // Cross-tab actions (from Studio result or Recent history)

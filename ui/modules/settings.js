@@ -122,6 +122,7 @@
       showToast(t('error.loadSettings', { error: describeError(err) }), 'error');
     }
     renderSettings();
+    await LP.showDevices();
   }
 
   function renderSettings() {
