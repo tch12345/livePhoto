@@ -7,7 +7,7 @@
   const { t } = I18n;
 
   const LP = window.LP;
-  const { DEVICE_POLL_MS, invokeCommand, FULL_PANEL, state, dom, describeError, showToast, updateLockScreenClock } = LP;
+  const { DEVICE_POLL_MS, invokeCommand, state, dom, describeError, showToast, updateLockScreenClock } = LP;
   // Event Binding & Boot
   // =========================================================================
 
@@ -142,9 +142,7 @@
       LP.setPanelFraming(state.activeCollageSlot, { zoom: Number(dom.rangePanelZoom.value) / 100 });
     });
     dom.btnPanelReset?.addEventListener('click', () => {
-      const slot = state.activeCollageSlot;
-      LP.setPanelFraming(slot, FULL_PANEL);
-      LP.refreshPanelStill(slot);
+      LP.resetPanel(state.activeCollageSlot);
     });
     dom.framingPresetButtons?.forEach((btn) => {
       btn.addEventListener('click', () => LP.applyFramingPreset(btn.dataset.framePreset));

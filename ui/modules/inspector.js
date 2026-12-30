@@ -406,7 +406,7 @@
       keepOriginalChosen: state.keepOriginalChosen,
       edit: { ...state.edit },
       // The still picture of a video changes with the main frame, so it is not part of a step.
-      collageSlots: state.collageSlots.map((slot) => slot && { ...slot, thumbUrl: undefined }),
+      collageSlots: state.collageSlots.map((slot) => slot && { ...slot, thumbUrl: undefined, stillUrl: undefined }),
       collagePanels: state.collagePanels.map((panel) => ({ ...panel })),
       collageLayout: state.collageLayout,
       autoAdjustSnapshot: state.autoAdjustSnapshot,

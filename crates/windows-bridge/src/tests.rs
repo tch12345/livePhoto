@@ -203,7 +203,7 @@ fn each_collage_panel_has_its_own_size_and_position() {
     let framed = ClipEdit {
         collage_layout: CollageLayout::Columns,
         collage_panels: vec![
-            PanelFraming { zoom: 2.0, offset_x: 0.25, offset_y: -0.1, cover_sec: None },
+            PanelFraming { zoom: 2.0, offset_x: 0.25, offset_y: -0.1, ..PanelFraming::default() },
             PanelFraming { zoom: 0.5, ..PanelFraming::default() },
         ],
         ..ClipEdit::UNCHANGED
@@ -216,6 +216,74 @@ fn each_collage_panel_has_its_own_size_and_position() {
     assert!(panels[0].contains("y='clip((ih-oh)/2-(-192.00),0,ih-oh)'"), "{filter}");
     assert!(panels[1].contains("scale=146:960:") && panels[1].contains("pad=w='max(iw,290)'"), "{filter}");
     assert!(panels[2].contains("scale=292:1920:") && panels[2].contains("(iw-ow)/2-(0.00)"), "{filter}");
+}
+
+#[test]
+fn each_collage_panel_is_turned_by_itself() {
+    let turned = |quarter_turns, mirrored| PanelFraming { quarter_turns, mirrored, ..PanelFraming::default() };
+    let filters = |edit: &ClipEdit| {
+        let filter = collage_filter(ClipEdit::CANVAS, 3, 30.0, 2.4, 1.8, edit, &[], &[]);
+        filter.split(';').take(3).map(ToString::to_string).collect::<Vec<_>>()
+    };
+    let edit = ClipEdit {
+        quarter_turns: 1,
+        collage_videos: vec!["a.mov".into(), "b.mov".into()],
+        collage_panels: vec![turned(0, false), turned(3, true), turned(0, true)],
+        ..ClipEdit::UNCHANGED
+    };
+    // The turn comes first, so size and position count from the turned picture.
+    let parts = filters(&edit.sanitized());
+    assert!(parts[0].starts_with("[0:v]transpose=clock,format="), "{parts:?}");
+    assert!(parts[1].starts_with("[1:v]transpose=cclock,hflip,format="), "{parts:?}");
+    assert!(parts[2].starts_with("[2:v]hflip,format="), "{parts:?}");
+    // A turn of the first panel adds to the one of the main video, and nothing is turned without a choice.
+    let first = ClipEdit { collage_panels: vec![turned(1, false)], ..edit };
+    let parts = filters(&first.sanitized());
+    assert!(parts[0].starts_with("[0:v]hflip,vflip,format="), "{parts:?}");
+    assert!(parts[1].starts_with("[1:v]format=") && parts[2].starts_with("[2:v]format="), "{parts:?}");
+}
+
+#[test]
+fn an_added_video_is_turned_like_the_main_one() {
+    if hidden_command(find_tool("ffmpeg")).arg("-version").output().is_err() {
+        eprintln!("Skipping an_added_video_is_turned_like_the_main_one (FFmpeg not installed)");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("lp-collage-turn-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let path = |name: &str| dir.join(name).to_string_lossy().into_owned();
+    // Every corner has its own brightness.
+    let clip = path("corners.mov");
+    run_command_checked("ffmpeg", &["-y", "-v", "error", "-f", "lavfi", "-i",
+        "color=black:size=320x240:rate=30:duration=1,format=yuv420p,geq=lum='40+60*gt(X,160)+120*gt(Y,120)':cb=128:cr=128",
+        "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "12", &clip], "write_failed").unwrap();
+    for (quarter_turns, mirrored) in [(1, false), (3, true), (2, false)] {
+        let edit = ClipEdit {
+            quarter_turns,
+            mirrored,
+            collage_videos: vec![clip.clone(), clip.clone()],
+            collage_panels: vec![
+                PanelFraming::default(),
+                PanelFraming { quarter_turns, mirrored, ..PanelFraming::default() },
+                PanelFraming::default(),
+            ],
+            ..ClipEdit::UNCHANGED
+        };
+        let movie = path("turned.mov");
+        render_wallpaper_edit(&clip, &movie, 0.0, 1.0, 0.5, &edit, ClipEdit::CANVAS, &[]).unwrap();
+        let gray = run_command_checked("ffmpeg", &["-v", "error", "-i", &movie, "-frames:v", "1", "-vf", "format=gray",
+            "-f", "rawvideo", "-"], "read_failed").unwrap();
+        // The three panels are 632 high, with bars of 12 between them.
+        let corners = |panel: usize| {
+            [(200, 100), (684, 100), (200, 532), (684, 532)].map(|(x, y)| i32::from(gray[(panel * 644 + y) * 884 + x]))
+        };
+        let apart = |a: [i32; 4], b: [i32; 4]| a.iter().zip(b).map(|(a, b)| (a - b).abs()).max().unwrap();
+        let (main, added, plain) = (corners(0), corners(1), corners(2));
+        assert!(apart(main, added) < 8, "{quarter_turns} {mirrored}: {main:?} {added:?}");
+        assert!(apart(added, plain) > 40, "{quarter_turns} {mirrored}: not turned {added:?} {plain:?}");
+    }
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]

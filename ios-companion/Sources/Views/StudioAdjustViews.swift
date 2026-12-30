@@ -10,6 +10,15 @@ struct StudioFramingView: View {
         VStack(alignment: .leading, spacing: 10) {
             slots
             if viewModel.edit.isCollage {
+                // Beside the videos, because they change the selected one.
+                buttons {
+                    actionButton("collage.resetPanel") { viewModel.resetPanel() }
+                        .disabled(!viewModel.canResetPanel)
+                    if viewModel.activePanel > 0 {
+                        actionButton("collage.remove") { viewModel.removeCollageVideo(viewModel.activePanel) }
+                    }
+                    turnButtons
+                }
                 Picker(L10n.tr("collage.layout"), selection: Binding(get: { viewModel.edit.columns }, set: viewModel.setColumns)) {
                     Text(L10n.tr("collage.rows")).tag(false)
                     Text(L10n.tr("collage.columns")).tag(true)
@@ -19,15 +28,6 @@ struct StudioFramingView: View {
             sizeSlider
             if viewModel.edit.isCollage {
                 coverFrameSlider
-                buttons {
-                    actionButton("collage.resetPanel") { viewModel.resetPanel() }
-                        .disabled(!viewModel.canResetPanel)
-                    if viewModel.activePanel > 0 {
-                        actionButton("collage.remove") { viewModel.removeCollageVideo(viewModel.activePanel) }
-                    } else {
-                        turnButtons
-                    }
-                }
             } else {
                 buttons {
                     actionButton("adjust.fill") { viewModel.setFraming(Framing()) }
@@ -175,7 +175,7 @@ struct StudioFramingView: View {
         HStack(spacing: 8) { content() }
     }
 
-    /// They turn the main video.
+    /// They turn the selected video.
     @ViewBuilder
     private var turnButtons: some View {
         iconButton("adjust.turn", "rotate.right", viewModel.turnRight)

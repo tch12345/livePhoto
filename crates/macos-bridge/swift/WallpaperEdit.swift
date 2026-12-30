@@ -15,6 +15,11 @@ struct PanelFraming: Decodable {
     var offset_x = 0.0
     var offset_y = 0.0
     var cover_sec: Double? = nil
+    /// Of an added video. The main one is turned by `WallpaperEdit.turn`.
+    var quarter_turns = 0
+    var mirrored = false
+
+    var turn: Turn { Turn(quarters: quarter_turns, mirrored: mirrored) }
 }
 
 /// `read_divider` in crates/livephoto-core: 2 when half of the video is enough for its panel.
@@ -449,7 +454,7 @@ private final class LoopingSource {
     /// the clip it shows `coverSec`, when one was chosen.
     init(
         url: URL, clipLength: Double, repeated: [Double], coverSec: Double?, clipCover: Double,
-        panel: CGSize, zoom: Double, turn: Turn = Turn()
+        panel: CGSize, zoom: Double, turn: Turn
     ) throws {
         asset = AVURLAsset(url: url)
         let loaded = try loadAssetMetadata(asset)
@@ -639,7 +644,7 @@ private func renderEditedMovie(
     )
     // Each video has its own size and position in its own panel.
     let framings = panels.indices.map { edit.collagePanels.indices.contains($0) ? edit.collagePanels[$0] : PanelFraming() }
-    func looping(_ url: URL, _ index: Int, repeated: [Double], turn: Turn = Turn()) throws -> LoopingSource {
+    func looping(_ url: URL, _ index: Int, repeated: [Double], turn: Turn) throws -> LoopingSource {
         try LoopingSource(
             url: url, clipLength: length, repeated: repeated, coverSec: framings[index].cover_sec, clipCover: cover,
             panel: panels[index].size, zoom: framings[index].zoom, turn: turn
@@ -653,7 +658,10 @@ private func renderEditedMovie(
         schedule: schedule, plan: plan, turn: edit.turn
     )
     let extras = try edit.collage.enumerated().map { index, url in
-        try looping(url, index + 1, repeated: repeatedFrames.indices.contains(index + 1) ? repeatedFrames[index + 1] : [])
+        try looping(
+            url, index + 1, repeated: repeatedFrames.indices.contains(index + 1) ? repeatedFrames[index + 1] : [],
+            turn: framings[index + 1].turn
+        )
     }
     defer {
         source?.cancel()

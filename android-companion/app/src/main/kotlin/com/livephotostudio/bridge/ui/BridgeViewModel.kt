@@ -38,7 +38,9 @@ import com.livephotostudio.bridge.domain.recommendedTrimWindow
 import com.livephotostudio.bridge.domain.rotated
 import com.livephotostudio.bridge.domain.sourceMoment
 import com.livephotostudio.bridge.domain.startingEdit
+import com.livephotostudio.bridge.domain.shownVideos
 import com.livephotostudio.bridge.domain.turned
+import com.livephotostudio.bridge.domain.withFraming
 import com.livephotostudio.bridge.media.AudioWaveform
 import com.livephotostudio.bridge.media.ClipFrames
 import com.livephotostudio.bridge.media.Filmstrip
@@ -204,8 +206,10 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
                 if (event.replay) playPreview()
             }
             is BridgeUiEvent.StudioPictureMoved -> movePicture(event)
-            BridgeUiEvent.StudioRotate -> _uiState.value.studioVideo?.let { video -> turnVideo { it.rotated(video) } }
-            BridgeUiEvent.StudioFlip -> turnVideo { it.flipped() }
+            BridgeUiEvent.StudioRotate -> _uiState.value.studioVideo?.let { video ->
+                turnVideo { edit -> editedPanel(edit).let { edit.rotated(if (it == 0) video else edit.collageVideos[it - 1], it) } }
+            }
+            BridgeUiEvent.StudioFlip -> turnVideo { it.flipped(editedPanel(it)) }
             is BridgeUiEvent.StudioPanelSelected -> _uiState.update { it.copy(studioPanel = event.panel) }
             is BridgeUiEvent.StudioCollageVideoPicked -> addCollageVideo(event.uriString)
             is BridgeUiEvent.StudioCollageVideoRemoved -> removeCollageVideo(event.panel)
@@ -861,12 +865,17 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
         val changed = limited(change(before.studioEdit), video)
         if (changed == before.studioEdit) return
         stopPreview()
+        val framingChanged = changed.framing != before.studioEdit.framing ||
+            changed.panels != before.studioEdit.panels ||
+            changed.collageVideos != before.studioEdit.collageVideos ||
+            changed.layout != before.studioEdit.layout ||
+            changed.blurredBackground != before.studioEdit.blurredBackground
         _uiState.update {
             it.copy(
                 studioEdit = changed,
                 studioPanel = it.studioPanel.coerceAtMost(changed.collageVideos.size),
                 studioCreatedResult = null,
-                studioPreviewMode = StudioPreviewMode.LOCK_SCREEN,
+                studioPreviewMode = if (framingChanged) StudioPreviewMode.LOCK_SCREEN else it.studioPreviewMode,
             )
         }
         shortenClip()
@@ -892,11 +901,10 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
             framing, one.displayWidth.toDouble(), one.displayHeight.toDouble(), panel.width, panel.height, edit.isCollage,
         )
         val rects = edit.panelRects()
-        val main = edit.turned(video)
+        val videos = edit.shownVideos(video)
         if (!edit.isCollage) {
-            return edit.copy(framing = limit(edit.framing, main, rects[0]))
+            return edit.copy(framing = limit(edit.framing, videos[0], rects[0]))
         }
-        val videos = listOf(main) + edit.collageVideos
         return edit.copy(
             panels = edit.panels.mapIndexed { index, framing ->
                 if (index < videos.size) limit(framing, videos[index], rects[index]) else PanelFraming()
@@ -904,15 +912,15 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
         )
     }
 
+    /** The video that the buttons and fingers change. */
+    private fun editedPanel(edit: ClipEdit) = if (edit.isCollage) _uiState.value.studioPanel else 0
+
     private fun movePicture(event: BridgeUiEvent.StudioPictureMoved) = changeEdit { edit ->
-        val panel = if (edit.isCollage) _uiState.value.studioPanel else 0
+        val panel = editedPanel(edit)
         val old = edit.framingOf(panel)
-        val moved = old.copy(zoom = old.zoom * event.zoom, offsetX = old.offsetX + event.x, offsetY = old.offsetY + event.y)
-        if (edit.isCollage) {
-            edit.copy(panels = edit.panels.mapIndexed { index, one -> if (index == panel) moved else one })
-        } else {
-            edit.copy(framing = moved)
-        }
+        edit.withFraming(
+            panel, old.copy(zoom = old.zoom * event.zoom, offsetX = old.offsetX + event.x, offsetY = old.offsetY + event.y),
+        )
     }
 
     private fun addCollageVideo(uriString: String) {
@@ -955,7 +963,6 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
         val plan = state.studioPlan ?: return
         val isLockScreen = state.studioPreviewMode == StudioPreviewMode.LOCK_SCREEN
         val inCollage = isLockScreen && state.activeEdit.isCollage
-        val added = if (inCollage) state.activeEdit.collageVideos else emptyList()
         if (state.isCreating) return
         playbackJob = viewModelScope.launch {
             _uiState.update { it.copy(isLoadingPlayback = true) }
@@ -964,7 +971,7 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
                 val edit = state.activeEdit
                 val isReordered = edit.direction != Playback.FORWARD
                 val coverUs = plan.keyframeOffsetMs * 1000L + 1000L
-                val clips = (listOf(edit.turned(video)) + added).mapIndexed { index, one ->
+                val clips = edit.shownVideos(video).take(if (inCollage) ClipEdit.MAX_VIDEOS else 1).mapIndexed { index, one ->
                     // A panel with its own rest frame begins where the export begins, and its video goes round.
                     val videoSec = maxOf(0.1, one.durationMs / 1000.0)
                     val rest = if (inCollage) edit.panels.getOrNull(index)?.coverSec else null

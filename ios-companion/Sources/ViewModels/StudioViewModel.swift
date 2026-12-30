@@ -47,7 +47,7 @@ final class StudioViewModel: ObservableObject {
     /// Copies the date, place and camera of the video into the Live Photo.
     @Published var keepsInfo = true
     /// Pictures of the whole video. A place without its own picture yet shows the one before it.
-    var filmstrip: [UIImage] { sourceFilmstrip.map(turned) }
+    var filmstrip: [UIImage] { sourceFilmstrip.map { turned($0) } }
     @Published private var sourceFilmstrip: [UIImage] = []
     /// Normalized mono audio peaks across the whole video (0...1), empty when silent.
     @Published private(set) var waveform: [Float] = []
@@ -65,7 +65,7 @@ final class StudioViewModel: ObservableObject {
     @Published private(set) var isFindingMoment = false
     /// What the search found, shown beside its button.
     @Published private(set) var momentNote: String?
-    var previewImage: UIImage? { sourceImage.map(turned) }
+    var previewImage: UIImage? { sourceImage.map { turned($0) } }
     var rawPreviewImage: UIImage? { sourceImage }
     var isVisuallyEdited: Bool { !losslessPassthrough && (edit.isFramed || edit.isTurned) }
     @Published private var sourceImage: UIImage?
@@ -129,9 +129,10 @@ final class StudioViewModel: ObservableObject {
     var shownSize: PixelSize { activeEdit.turnedSize(width: metadata?.width ?? 9, height: metadata?.height ?? 16) }
 
     /// Only the way it is drawn changes, so a turn needs no new picture.
-    private func turned(_ picture: UIImage) -> UIImage {
-        guard activeEdit.isTurned, let image = picture.cgImage else { return picture }
-        return UIImage(cgImage: image, scale: picture.scale, orientation: UIImage.Orientation(activeEdit.turn))
+    private func turned(_ picture: UIImage, panel: Int = 0) -> UIImage {
+        let turn = activeEdit.turn(of: panel)
+        guard turn != .up, let image = picture.cgImage else { return picture }
+        return UIImage(cgImage: image, scale: picture.scale, orientation: UIImage.Orientation(turn))
     }
 
     var readiness: WallpaperReadinessReport? {
@@ -166,7 +167,7 @@ final class StudioViewModel: ObservableObject {
     }
 
     var maxClipDurationSec: Double {
-        min(edit.wakeFit != .off ? ClipEdit.limits.wakeMaxSourceSec : 6.0, totalDurationSec)
+        min(edit.wakeFit != .off ? ClipEdit.limits.wakeMaxSourceSec : ClipEdit.limits.maxClipSec, totalDurationSec)
     }
 
     /// The frame rate the clip is written at.
@@ -321,15 +322,16 @@ final class StudioViewModel: ObservableObject {
             .insetBy(dx: -0.5, dy: -0.5).contains(CGRect(origin: .zero, size: ClipEdit.canvas))
     }
 
-    /// Upright size of a video, the main one first.
+    /// Size of a video as it is shown, the main one first.
     func pictureSize(_ index: Int) -> CGSize {
         if index == 0 { return shownSize.cgSize }
         let meta = (collage.indices.contains(index - 1) ? collage[index - 1].metadata : nil)
-        return CGSize(width: meta?.width ?? 9, height: meta?.height ?? 16)
+        return activeEdit.turnedSize(CGSize(width: meta?.width ?? 9, height: meta?.height ?? 16), of: index)
     }
 
     func stillImage(_ index: Int) -> UIImage? {
-        index == 0 ? previewImage : (collage.indices.contains(index - 1) ? collage[index - 1].still : nil)
+        if index == 0 { return previewImage }
+        return collage.indices.contains(index - 1) ? collage[index - 1].still.map { turned($0, panel: index) } : nil
     }
 
     func panelName(_ index: Int) -> String {
@@ -354,15 +356,16 @@ final class StudioViewModel: ObservableObject {
         didEdit()
     }
 
+    /// Turns the selected video.
     func turnRight() {
         guard metadata != nil, !isCreating else { return }
-        edit.rotateRight(source: pictureSize(0))
+        edit.rotateRight(source: pictureSize(safePanelIndex), panel: safePanelIndex)
         didEdit()
     }
 
     func flip() {
         guard metadata != nil, !isCreating else { return }
-        edit.flip()
+        edit.flip(panel: safePanelIndex)
         didEdit()
     }
 
@@ -396,7 +399,7 @@ final class StudioViewModel: ObservableObject {
         }
     }
 
-    /// Reset in a collage. The turn belongs to the main video.
+    /// Reset in a collage, the turn included. That of the main video is kept outside its panel.
     func resetPanel() {
         let idx = safePanelIndex
         guard edit.panels.indices.contains(idx) else { return }
@@ -497,10 +500,10 @@ final class StudioViewModel: ObservableObject {
         }
     }
 
-    private func didEdit() {
+    private func didEdit(requiresLockScreen: Bool = true) {
         stopPlayback()
         lastResult = nil
-        if previewMode != .lockScreen { previewMode = .lockScreen }
+        if requiresLockScreen, previewMode != .lockScreen { previewMode = .lockScreen }
         keepStepSoon()
     }
 
@@ -610,25 +613,24 @@ final class StudioViewModel: ObservableObject {
         } else {
             edit.settle = 0
         }
-        didEdit()
+        didEdit(requiresLockScreen: false)
         playPreview()
     }
 
     func setSettle(_ strength: Double) {
         guard abs(strength - edit.settle) > 0.001 else { return }
         edit.settle = min(ClipEdit.limits.maxStrength, max(0, strength))
-        didEdit()
+        didEdit(requiresLockScreen: false)
     }
 
     func replayMotion() {
-        if previewMode != .lockScreen { previewMode = .lockScreen }
         playPreview()
     }
 
     func setPlayback(_ playback: Playback) {
         guard playback != edit.playback else { return }
         edit.playback = playback
-        didEdit()
+        didEdit(requiresLockScreen: false)
         showMainFrame()
         playPreview()
     }
@@ -636,7 +638,7 @@ final class StudioViewModel: ObservableObject {
     func setWakeFit(_ mode: WakeFit) {
         guard mode != edit.wakeFit else { return }
         edit.wakeFit = mode
-        didEdit()
+        didEdit(requiresLockScreen: false)
         replayMotion()
     }
 
@@ -644,7 +646,7 @@ final class StudioViewModel: ObservableObject {
         let clamped = min(ClipEdit.limits.wakeMaxTargetSec, max(ClipEdit.limits.wakeMinTargetSec, (seconds * 10).rounded() / 10))
         guard abs(clamped - edit.wakeTargetSec) > 0.001 else { return }
         edit.wakeTargetSec = clamped
-        didEdit()
+        didEdit(requiresLockScreen: false)
     }
 
     func playPreview() {

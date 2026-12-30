@@ -75,8 +75,10 @@ Each video has its own zoom and position (`PanelFraming`), as a share of its pan
 - The preview must match the export. `PHONE_SHAPE` in `app.js` copies `ClipEdit::CANVAS`.
 - `playback` (`Playback` in `models.rs`) plays the clip backwards or there and back. The clip keeps its length and cover time and has no sound.
   The order is repair, direction, curve. A collage always plays forward. `EditedClip.source_keyframe_sec` is the moment of the source shown as the cover.
-- `quarter_turns` and `mirrored` turn the main video first, clockwise and then left to right, before everything else. A turned clip keeps its own
+- `quarter_turns` and `mirrored` turn a video first, clockwise and then left to right, before everything else. A turned clip keeps its own
   shape. `Turn` (Swift), `turn_filter` (FFmpeg) and `turnPicture` (`app.js`) do the same; `turn` in `spec/adjustments.json` has the results.
+  In a collage every video has its own turn: the main one in `ClipEdit`, an added one in its `PanelFraming`. `panel_turn` gives the right one, and
+  zoom and position count from the turned picture. The buttons act on the selected video.
 - A page plays a file as it is. For another direction, a turned video or a collage `preview_playback` renders a movie into the cache, from the same `clipEdit()` as the export. The iPhone does the same (`renderPlayback`), so the videos of a collage cannot drift apart.
 - The iPhone stretches the movie itself (`PreviewPace.swift`) and plays it at normal speed. Setting `player.rate` again and again made it stop.
 - `playPreview` is the only player on the stage. While a handle is dragged, `scrubTo` (`media.js`) puts the same `<video>` on the moment under it;
@@ -99,7 +101,9 @@ The Mac renderer, FFmpeg and the page still have their own copies of the drawing
   Everything is Material 3 with the colours and text styles of `MaterialTheme`: `PageScaffold` (top bar) inside one `Scaffold` with
   `NavigationBar` or `NavigationRail`, `ElevatedCard`, `ModalBottomSheet`. Never draw a copy of an iPhone control.
 - **Studio on the phones:** the page never scrolls as a whole. The preview stays on top, the tools scroll in their card, and the bar at the bottom
-  has the verdict (it opens the checks and options), "Fix" and Create. From 760 wide on, checks and options stand beside it.
+  has the verdict (it opens the checks and options), "Fix" and Create. While a video is open it is the only bar there: the tabs come back when the video is closed
+  (X on the iPhone, X or Back on Android). From 760 wide on, checks and options stand beside it.
+- **Longest clip on the phones:** 6 s, with Lock Fit 15 s. Both come from Rust (`EditLimits`).
 - **Trimmer on the phones** (`ClipTrimmer.swift` and `.kt`): one track, one pair of frame buttons for the part touched last. The phone taps once
   for a grab, a wall, or a crossed line (`TrimFeel`), never for every frame.
 - "Keep original video" on the iPhone switches all adjustments off.

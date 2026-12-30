@@ -130,10 +130,55 @@
     return t(names[last ? 2 : slot]);
   }
 
+  /** How a video is turned. That of the main video is kept with the edit, because it has it without a collage too. */
+  function panelTurn(slot) {
+    return slot === 0 ? state.edit : state.collagePanels[slot];
+  }
+
+  /** Changes the turn of one video. `next` gives the new turn from the old one. */
+  async function turnPanel(slot, next, startsAgain) {
+    const { quarterTurns, mirrored } = next(panelTurn(slot));
+    const { offsetX } = state.collagePanels[slot];
+    // Another shape leaves another amount of room, and a mirrored picture keeps the part that is shown.
+    const position = startsAgain ? { offsetX: 0, offsetY: 0 } : { offsetX: 0 - offsetX };
+    if (slot === 0) state.edit = { ...state.edit, quarterTurns, mirrored };
+    LP.stopPreviewPlayback();
+    setPanelFraming(slot, slot === 0 ? position : { ...position, quarterTurns, mirrored });
+    LP.debouncedEvaluateWallpaper();
+    await (slot === 0 ? LP.showTurned() : showPanelStill(slot - 1));
+  }
+
+  /** Shows a picture of an added video turned as its panel is. Without `url` it is the picture it already has. */
+  async function showPanelStill(slotIdx, url = state.collageSlots[slotIdx]?.stillUrl) {
+    const slot = state.collageSlots[slotIdx];
+    if (!slot || !url) return;
+    slot.stillUrl = url;
+    const panel = state.collagePanels[slotIdx + 1];
+    const picture = await LP.turnPicture(url, panel);
+    const { quarterTurns, mirrored } = state.collagePanels[slotIdx + 1];
+    const isCurrent = state.collageSlots[slotIdx] === slot && slot.stillUrl === url
+      && quarterTurns === panel.quarterTurns && mirrored === panel.mirrored;
+    if (!isCurrent) return;
+    slot.thumbUrl = picture;
+    renderCollageUI();
+  }
+
+  /** Size, position, turn and rest frame of one panel as they were at first. */
+  async function resetPanel(slot) {
+    const { quarterTurns, mirrored } = panelTurn(slot);
+    if (slot === 0) state.edit = { ...state.edit, quarterTurns: 0, mirrored: false };
+    LP.stopPreviewPlayback();
+    setPanelFraming(slot, FULL_PANEL);
+    LP.debouncedEvaluateWallpaper();
+    if (slot === 0 && (quarterTurns !== 0 || mirrored)) await LP.showTurned();
+    else await LP.refreshPanelStill(slot);
+  }
+
   /** Size of a video at 100% in a panel, where 1 is the panel's width or height. */
   function panelFill(slot, panelWidth, panelHeight) {
-    const video = slot === 0 ? state.metadata && LP.shownVideo() : state.collageSlots[slot - 1];
-    if (!video?.width || !video?.height) return { width: 1, height: 1 };
+    const source = slot === 0 ? state.metadata : state.collageSlots[slot - 1];
+    if (!source?.width || !source?.height) return { width: 1, height: 1 };
+    const video = panelTurn(slot).quarterTurns % 2 === 1 ? { width: source.height, height: source.width } : source;
     const scale = Math.max(panelWidth / video.width, panelHeight / video.height);
     return { width: (video.width * scale) / panelWidth, height: (video.height * scale) / panelHeight };
   }
@@ -143,10 +188,9 @@
     const roomX = Math.min(1, Math.max(0, fill.width * framing.zoom - 1) / 2);
     const roomY = Math.min(1, Math.max(0, fill.height * framing.zoom - 1) / 2);
     return {
-      zoom: framing.zoom,
+      ...framing,
       offsetX: clamp(framing.offsetX, -roomX, roomX),
       offsetY: clamp(framing.offsetY, -roomY, roomY),
-      coverSec: framing.coverSec ?? null,
     };
   }
 
@@ -265,7 +309,8 @@
       if (dom.valPanelCover) dom.valPanelCover.textContent = `${cover.toFixed(2)}s`;
       dom.rangePanelZoom.value = String(Math.round(framing.zoom * 100));
       dom.valPanelZoom.textContent = `${Math.round(framing.zoom * 100)}%`;
-      dom.btnPanelReset.disabled = framing.zoom === 1 && framing.offsetX === 0 && framing.offsetY === 0 && framing.coverSec == null;
+      dom.btnPanelReset.disabled = framing.zoom === 1 && framing.offsetX === 0 && framing.offsetY === 0 && framing.coverSec == null
+        && panelTurn(active).quarterTurns === 0 && !panelTurn(active).mirrored;
     }
     if (dom.timelineCollageBar) {
       dom.timelineCollageBar.hidden = !hasCollage;
@@ -329,7 +374,10 @@
       dom.dockCollageBadge.textContent = String(1 + extras.length);
     }
     if (dom.btnCollageClear) dom.btnCollageClear.hidden = !hasCollage;
-    if (dom.dockFramingTop) dom.dockFramingTop.inert = hasCollage;
+    // The size, position and background of a single video do nothing in a collage. Its turn buttons work on the selected one.
+    if (dom.dockFramingTop) dom.dockFramingTop.hidden = hasCollage;
+    const place = hasCollage ? dom.collageFraming : dom.fitButtons;
+    if (place && dom.turnButtons.parentElement !== place) place.insertBefore(dom.turnButtons, hasCollage ? dom.btnPanelReset : null);
     dom.previewMediaWrap.classList.toggle('has-collage', hasCollage);
     for (const [button, layout] of [[dom.btnCollageRows, 'rows'], [dom.btnCollageColumns, 'columns']]) {
       button?.classList.toggle('active', state.collageLayout === layout);
@@ -396,7 +444,7 @@
         });
         thumbUrl = frame?.data_url || '';
       } catch (_) {}
-      state.collageSlots[slotIdx] = { path: selectedPath, name, thumbUrl, width: metadata.width, height: metadata.height, duration: metadata.duration_sec, fps: metadata.fps };
+      state.collageSlots[slotIdx] = { path: selectedPath, name, thumbUrl, stillUrl: thumbUrl, width: metadata.width, height: metadata.height, duration: metadata.duration_sec, fps: metadata.fps };
       state.collagePanels[slotIdx + 1] = FULL_PANEL;
       state.activeCollageSlot = slotIdx + 1;
       state.activeFramingPreset = null;
@@ -440,7 +488,7 @@
     switchView, updateTitleBarActions, closeCurrentVideo, setDockTab, activeCollagePaths,
     resetCollage, filledCollageSlots, collageSlotLabel, panelFill, insidePanel,
     panelDuration, panelFps, panelCoverSec, setPanelCover, stepPanelCover,
-    layoutCollagePanels, setPanelFraming, selectCollageSlot, setCollageLayout,
+    layoutCollagePanels, setPanelFraming, turnPanel, showPanelStill, resetPanel, selectCollageSlot, setCollageLayout,
     renderCollageFraming, renderCollageStage, renderCollageUI, pickCollageVideo,
     removeCollageVideo, clearCollage,
   });

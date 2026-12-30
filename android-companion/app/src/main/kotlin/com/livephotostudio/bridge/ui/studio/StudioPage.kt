@@ -66,6 +66,7 @@ import com.livephotostudio.bridge.domain.StudioVideoInfo
 import com.livephotostudio.bridge.domain.Turn
 import com.livephotostudio.bridge.domain.lockScreenFix
 import com.livephotostudio.bridge.domain.trimClip
+import com.livephotostudio.bridge.domain.turnOf
 import com.livephotostudio.bridge.domain.turned
 import com.livephotostudio.bridge.ui.BridgeUiEvent
 import com.livephotostudio.bridge.ui.BridgeUiState
@@ -165,6 +166,9 @@ internal fun StudioPage(
                 studioVideo = edit.turned(video),
                 studioRawCoverPreview = state.studioCoverPreview,
                 studioCoverPreview = remember(state.studioCoverPreview, edit.turn) { state.studioCoverPreview?.turned(edit.turn) },
+                studioPanelStills = remember(state.studioCollageStills, edit.collageVideos, edit.panels.map { it.quarterTurns to it.mirrored }) {
+                    edit.collageVideos.mapIndexed { index, one -> state.studioCollageStills[one.uriString]?.turned(edit.turnOf(index + 1)) }
+                },
                 studioFilmstrip = remember(state.studioFilmstrip, edit.turn) { state.studioFilmstrip.map { it.turned(edit.turn) } },
             )
             Workspace(shown, edit.turned(video), plan, bar, onPickCollageVideo, onOpenInGallery, onEvent)

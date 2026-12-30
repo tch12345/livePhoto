@@ -27,9 +27,8 @@
   }
 
   /** Turns a still picture like `Turn` in WallpaperEdit.swift: clockwise first, then mirrored. */
-  async function turnPicture(url) {
-    if (!isTurned()) return url;
-    const { quarterTurns, mirrored } = state.edit;
+  async function turnPicture(url, { quarterTurns, mirrored } = state.edit) {
+    if (quarterTurns === 0 && !mirrored) return url;
     const image = new Image();
     image.src = url;
     await image.decode();
@@ -45,15 +44,20 @@
   }
 
   /** Turns what is on screen, so a mirrored video has to turn the other way underneath. */
+  function nextTurn({ quarterTurns, mirrored }, { quarters = 0, mirror = false }) {
+    return { quarterTurns: (quarterTurns + (mirrored ? 4 - quarters : quarters)) % 4, mirrored: mirror ? !mirrored : mirrored };
+  }
+
+  /** Turns the video, or the selected one of a collage. */
   async function turnVideo({ quarters = 0, mirror = false }) {
     if (!state.metadata || state.isConverting) return;
-    const { quarterTurns, mirrored, offsetX, zoom } = state.edit;
+    if (LP.activeCollagePaths().length > 0) {
+      await LP.turnPanel(state.activeCollageSlot, (turn) => nextTurn(turn, { quarters, mirror }), quarters !== 0);
+      return;
+    }
+    const { offsetX, zoom } = state.edit;
     const wholeVideo = Math.abs(zoom - fitZoom()) < 0.01;
-    state.edit = {
-      ...state.edit,
-      quarterTurns: (quarterTurns + (mirrored ? 4 - quarters : quarters)) % 4,
-      mirrored: mirror ? !mirrored : mirrored,
-    };
+    state.edit = { ...state.edit, ...nextTurn(state.edit, { quarters, mirror }) };
     // Another shape leaves another amount of room, and "Whole Video" stays the whole video.
     setEdit(quarters === 0 ? { offsetX: -offsetX } : { offsetX: 0, offsetY: 0, zoom: wholeVideo && zoom !== 1 ? fitZoom() : zoom });
     await showTurned();
@@ -111,8 +115,8 @@
       collage_videos: LP.activeCollagePaths(),
       collage_layout: state.collageLayout,
       collage_panels: LP.filledCollageSlots().map((slot) => {
-        const { zoom, offsetX, offsetY, coverSec } = state.collagePanels[slot];
-        return { zoom, offset_x: offsetX, offset_y: offsetY, cover_sec: coverSec ?? null };
+        const { zoom, offsetX, offsetY, coverSec, quarterTurns, mirrored } = state.collagePanels[slot];
+        return { zoom, offset_x: offsetX, offset_y: offsetY, cover_sec: coverSec ?? null, quarter_turns: quarterTurns, mirrored };
       }),
     };
   }
@@ -187,7 +191,8 @@
 
     LP.stopPreviewPlayback();
     LP.discardLastResult();
-    if (state.lockscreenMode) renderAdjust();
+    const framingChanged = change.zoom !== undefined || change.offsetX !== undefined || change.offsetY !== undefined || change.blurredBackground !== undefined;
+    if (state.lockscreenMode || !framingChanged) renderAdjust();
     else LP.setLockscreenMode(true);
     LP.debouncedEvaluateWallpaper();
   }

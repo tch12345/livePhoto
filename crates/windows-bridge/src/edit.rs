@@ -68,9 +68,9 @@ pub(crate) fn edit_filter(
     )
 }
 
-/// Turns the main video clockwise, then mirrors it, like `Turn` in WallpaperEdit.swift.
-fn turn_filter(edit: &ClipEdit) -> &'static str {
-    match (edit.quarter_turns % 4, edit.mirrored) {
+/// Turns a video clockwise, then mirrors it, like `Turn` in WallpaperEdit.swift. `turn` is [`ClipEdit::panel_turn`].
+fn turn_filter(turn: (u8, bool)) -> &'static str {
+    match turn {
         (0, false) => "",
         (0, true) => "hflip,",
         (1, false) => "transpose=clock,",
@@ -267,7 +267,7 @@ pub(crate) fn sdr_for_panel(sdr: &str, video: (u32, u32), panel: (u32, u32), zoo
 }
 
 /// Builds an FFmpeg `filter_complex` string that puts 2 or 3 videos one above the other or side by side
-/// in an iPhone Lock Screen collage (`cw × ch`, black dividers), each with its own size and position.
+/// in an iPhone Lock Screen collage (`cw × ch`, black dividers), each with its own turn, size and position.
 /// The same panels as `collagePanels` in WallpaperEdit.swift.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn collage_filter(
@@ -304,9 +304,10 @@ pub(crate) fn collage_filter(
             .flatten()
             .map(|offset| format!("trim=start={offset:.4}:duration={duration:.4},setpts=PTS-STARTPTS,"))
             .unwrap_or_default();
+        let turn = turn_filter(edit.panel_turn(i as usize));
         let blend = if meets { format!("{},", blended(60)) } else { String::new() };
         parts.push(format!(
-            "[{i}:v]{even}{phase_trim}{blend}format=yuv420p,{},setsar=1{divider}[p{i}]",
+            "[{i}:v]{turn}{even}{phase_trim}{blend}format=yuv420p,{},setsar=1{divider}[p{i}]",
             panel_filter((pw, ph), framing)
         ));
         stack_inputs.push_str(&format!("[p{i}]"));
@@ -404,7 +405,8 @@ pub fn render_wallpaper_edit(
         let mut sizes = vec![sanitized.turned_size(source.width, source.height)];
         for (index, extra) in sanitized.collage_videos.iter().enumerate() {
             let meta = probe_video(extra)?;
-            sizes.push((meta.width, meta.height));
+            let is_on_side = sanitized.panel_turn(index + 1).0 % 2 == 1;
+            sizes.push(if is_on_side { (meta.height, meta.width) } else { (meta.width, meta.height) });
             let extra_dur = meta.duration_sec.max(0.1);
             let extra_offset = panel_cover(index + 1)
                 .map(|target| livephoto_core::panel_start_offset(target, cover, extra_dur));
@@ -434,8 +436,7 @@ pub fn render_wallpaper_edit(
             let length = spans[index].1;
             let panel = if columns { (length, height) } else { (width, length) };
             let sdr = sdr_for_panel(&to_sdr(video), sizes[index], panel, zoom);
-            let turn = if index == 0 { turn_filter(&sanitized) } else { "" };
-            filter = filter.replace(&format!("[{index}:v]"), &format!("[{index}:v]{sdr}{turn}"));
+            filter = filter.replace(&format!("[{index}:v]"), &format!("[{index}:v]{sdr}"));
         }
         let mut args: Vec<String> = vec!["-y".into(), "-v".into(), "error".into()];
         if main_offset.is_some() {
@@ -496,7 +497,7 @@ pub fn render_wallpaper_edit(
             &sanitized,
             repair.as_ref(),
         )
-        .replace("[0:v]", &format!("[0:v]{sdr}{}", turn_filter(&sanitized)));
+        .replace("[0:v]", &format!("[0:v]{sdr}{}", turn_filter(sanitized.panel_turn(0))));
 
         run_command_checked(
             "ffmpeg",
@@ -577,7 +578,7 @@ pub fn write_high_res_cover(
         let canvas = livephoto_core::high_res_cover_size(clip_edit, source.width, source.height);
         let static_edit = ClipEdit { settle: 0.0, playback: Playback::Forward, ..clip_edit.sanitized() };
         let filter = edit_filter(static_edit.turned_size(source.width, source.height), canvas, 30.0, 1.0, 0.5, &static_edit, None)
-            .replace("[0:v]", &format!("[0:v]{}{}", to_sdr(source_video_path), turn_filter(&static_edit)));
+            .replace("[0:v]", &format!("[0:v]{}{}", to_sdr(source_video_path), turn_filter(static_edit.panel_turn(0))));
         run_command_checked(
             "ffmpeg",
             &[

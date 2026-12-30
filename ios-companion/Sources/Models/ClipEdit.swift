@@ -57,7 +57,8 @@ struct ClipEdit: Equatable, Sendable {
     var curve = MotionCurve.easeOut
     /// The chosen direction. `direction` is the one that is used.
     var playback = Playback.forward
-    /// The main video is first turned clockwise this many quarter turns, then `mirrored` left to right.
+    /// The main video is first turned clockwise this many quarter turns, then `mirrored` left to right. An added video has
+    /// the same two values in its panel.
     var quarterTurns = 0
     var mirrored = false
 
@@ -70,11 +71,33 @@ struct ClipEdit: Equatable, Sendable {
     }
 
     var isTurned: Bool { quarterTurns % 4 != 0 || mirrored }
-    /// Both steps in one.
-    var turn: CGImagePropertyOrientation {
+    var turn: CGImagePropertyOrientation { turn(of: 0) }
+
+    private func steps(of panel: Int) -> (quarters: Int, mirrored: Bool) {
+        if panel == 0 { return (quarterTurns % 4, mirrored) }
+        guard panels.indices.contains(panel) else { return (0, false) }
+        return (Int(panels[panel].quarterTurns) % 4, panels[panel].mirrored)
+    }
+
+    private mutating func setSteps(_ quarters: Int, _ mirrored: Bool, of panel: Int) {
+        if panel == 0 {
+            (quarterTurns, self.mirrored) = (quarters, mirrored)
+        } else {
+            (panels[panel].quarterTurns, panels[panel].mirrored) = (UInt8(quarters), mirrored)
+        }
+    }
+
+    /// How a video is turned, the main one first. Both steps in one.
+    func turn(of panel: Int) -> CGImagePropertyOrientation {
+        let (quarters, mirrored) = steps(of: panel)
         let turns: [CGImagePropertyOrientation] = mirrored
             ? [.upMirrored, .leftMirrored, .downMirrored, .rightMirrored] : [.up, .right, .down, .left]
-        return turns[quarterTurns % 4]
+        return turns[quarters]
+    }
+
+    /// The size of a video after turning.
+    func turnedSize(_ size: CGSize, of panel: Int) -> CGSize {
+        steps(of: panel).quarters % 2 == 1 ? CGSize(width: size.height, height: size.width) : size
     }
 
     /// The size of the main video after turning. A turned video without framing keeps this shape.
@@ -82,20 +105,23 @@ struct ClipEdit: Equatable, Sendable {
         quarterTurns % 2 == 1 ? PixelSize(width: height, height: width) : PixelSize(width: width, height: height)
     }
 
-    /// Turns what is on the screen, so a mirrored video has to turn the other way underneath.
-    mutating func rotateRight(source: CGSize) {
+    /// Turns what is on the screen, so a mirrored video has to turn the other way underneath. `source` is the size before.
+    mutating func rotateRight(source: CGSize, panel: Int = 0) {
         let showsAll = !isCollage && abs(panels[0].zoom - Framing.fitZoom(source: source, panel: Self.canvas)) < 0.01
-        quarterTurns = (quarterTurns + (mirrored ? 3 : 1)) % 4
+        let (quarters, mirrored) = steps(of: panel)
+        setSteps((quarters + (mirrored ? 3 : 1)) % 4, mirrored, of: panel)
         // The other shape leaves another amount of room, and the whole video stays the whole video.
         let turned = CGSize(width: source.height, height: source.width)
-        var next = Framing(zoom: panels[0].zoom, coverSec: panels[0].coverSec)
+        var next = panels[panel]
+        (next.offsetX, next.offsetY) = (0, 0)
         if showsAll, next.zoom != 1 { next.zoom = Framing.fitZoom(source: turned, panel: Self.canvas) }
-        panels[0] = next.limited(source: turned, panel: panelRects[0].size, inCollage: isCollage)
+        panels[panel] = next.limited(source: turned, panel: panelRects[panel].size, inCollage: isCollage)
     }
 
-    mutating func flip() {
-        mirrored.toggle()
-        if panels[0].offsetX != 0 { panels[0].offsetX *= -1 }
+    mutating func flip(panel: Int = 0) {
+        let (quarters, mirrored) = steps(of: panel)
+        setSteps(quarters, !mirrored, of: panel)
+        if panels[panel].offsetX != 0 { panels[panel].offsetX *= -1 }
     }
 
     /// The videos of a collage always play forward.

@@ -325,8 +325,8 @@ fn blackbox_collage_columns_frame_each_video_by_itself() {
         collage_layout: CollageLayout::Columns,
         collage_panels: vec![
             PanelFraming { zoom: 1.5, ..PanelFraming::default() },
-            PanelFraming { zoom: 1.5, offset_x: 0.2, offset_y: 0.1, cover_sec: None },
-            PanelFraming { zoom: 1.0, offset_x: 0.0, offset_y: 1.0, cover_sec: None },
+            PanelFraming { zoom: 1.5, offset_x: 0.2, offset_y: 0.1, ..PanelFraming::default() },
+            PanelFraming { zoom: 1.0, offset_x: 0.0, offset_y: 1.0, ..PanelFraming::default() },
         ],
         ..ClipEdit::UNCHANGED
     };
@@ -357,6 +357,50 @@ fn blackbox_collage_columns_frame_each_video_by_itself() {
     };
     let (right, wrong) = (difference(58, 192), difference(-58, -192).min(difference(0, 0)));
     assert!(right < wrong * 0.6, "moved the wrong way or not at all: {right} against {wrong}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn blackbox_collage_turns_each_video_by_itself() {
+    let Ok(video) = std::env::var("LP_BLACKBOX_VIDEO") else {
+        eprintln!("Skipping blackbox_collage_turns (LP_BLACKBOX_VIDEO not set)");
+        return;
+    };
+    let dir = std::env::temp_dir().join(format!("lp-turns-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    // The same video three times: the main one turned, an added one turned the same way, and one as it is.
+    for (quarter_turns, mirrored) in [(1, true), (2, false)] {
+        let edit = ClipEdit {
+            quarter_turns,
+            mirrored,
+            collage_videos: vec![video.clone(), video.clone()],
+            collage_panels: vec![
+                PanelFraming::default(),
+                PanelFraming { quarter_turns, mirrored, ..PanelFraming::default() },
+                PanelFraming::default(),
+            ],
+            ..ClipEdit::UNCHANGED
+        };
+        let movie = dir.join(format!("turned{quarter_turns}.mov"));
+        let edited = render_wallpaper_edit(&video, movie.to_str().unwrap(), 0.0, 1.5, 1.0, &edit, ClipEdit::CANVAS, &[]).unwrap();
+        let made = convert_video_to_live_photo(
+            &edited.video_path, dir.join("out").to_str().unwrap(), 0.0, edited.duration_sec, edited.keyframe_sec, true).unwrap();
+        assert_eq!((made.width, made.height, made.frame_count), (884, 1920, 45));
+        assert_lock_screen_metadata(&made.video_path, ClipEdit::CANVAS, 45);
+
+        let (width, _, pixels) = brightness(&made.image_path, &dir.join("cover.bmp"));
+        // The three panels are 632 high, with bars of 12 between them.
+        let apart = |a: usize, b: usize| {
+            let points = (20..612).step_by(4).flat_map(|y| (20..864).step_by(4).map(move |x| (x, y)));
+            let (sum, count) = points.fold((0.0, 0), |(sum, count), (x, y)| {
+                let at = |panel: usize| pixels[(panel * 644 + y) * width + x];
+                (sum + (at(a) - at(b)).abs(), count + 1)
+            });
+            sum / f64::from(count)
+        };
+        let (same, other) = (apart(0, 1), apart(1, 2));
+        assert!(same < 4.0 && same < other * 0.4, "{quarter_turns} {mirrored}: {same} against {other}");
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 

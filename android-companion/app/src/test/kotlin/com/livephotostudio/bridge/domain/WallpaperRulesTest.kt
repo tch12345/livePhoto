@@ -23,7 +23,7 @@ class WallpaperRulesTest {
     @Test
     fun iphoneAnswer_followsTheSharedRules() {
         assertEquals(number(spec, "ideal_min_sec") * 1000, StudioTrimDefaults.GOLDEN_MIN_MS.toDouble(), 0.0)
-        assertEquals(number(spec, "ideal_max_sec") * 1000, StudioTrimDefaults.MAX_CLIP_MS.toDouble(), 0.0)
+        assertEquals(number(spec, "ideal_max_sec") * 1000, StudioTrimDefaults.GOLDEN_MAX_MS.toDouble(), 0.0)
 
         assertEquals(number(spec, "max_mbps") * 1e6, LockScreen.LIMITS.maxBitRate, 0.0)
         assertEquals(number(spec, "encoded_mbps") * 1e6, LockScreen.LIMITS.encodedBitRate, 0.0)

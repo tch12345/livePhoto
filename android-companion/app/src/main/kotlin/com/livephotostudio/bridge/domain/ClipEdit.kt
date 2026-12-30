@@ -38,7 +38,7 @@ fun ClipTiming.sourceMoment(time: Double): Double = sourceMoments(this, listOf(t
 
 /** What the user changed. The Rust core does the maths, the same as in every other app. */
 data class ClipEdit(
-    /** Only the main video is turned, also in a collage. */
+    /** Of the main video. Each added one has its own in [panels], see [turnOf]. */
     val turn: Turn = Turn(),
     val framing: PanelFraming = PanelFraming(),
     val blurredBackground: Boolean = true,
@@ -93,7 +93,7 @@ data class ClipEdit(
     /** Where a video is drawn, measured from the corner of its own panel. */
     fun drawn(panel: Int, video: StudioVideoInfo): PixelRect {
         val rect = panelRects()[panel]
-        val shown = if (panel == 0) turned(video) else video
+        val shown = turned(video, panel)
         return placePicture(
             shown.displayWidth.toDouble(),
             shown.displayHeight.toDouble(),

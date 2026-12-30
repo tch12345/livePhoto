@@ -30,7 +30,8 @@ pub enum CollageLayout {
 }
 
 /// Size and position of one video in its panel. Zoom 1 fills it. The offset is a share of the panel, positive is right and
-/// down. `cover_sec` is the frame of a collage video that is shown at the main frame.
+/// down. `cover_sec` is the frame of a collage video that is shown at the main frame. An added video is first turned
+/// clockwise by `quarter_turns`, then `mirrored` left to right; the turn of the main video is kept with the edit.
 #[uniffi::remote(Record)]
 pub struct PanelFraming {
     #[uniffi(default = 1.0)]
@@ -41,6 +42,10 @@ pub struct PanelFraming {
     pub offset_y: f64,
     #[uniffi(default = None)]
     pub cover_sec: Option<f64>,
+    #[uniffi(default = 0)]
+    pub quarter_turns: u8,
+    #[uniffi(default = false)]
+    pub mirrored: bool,
 }
 
 /// In pixels, y counted downwards.
@@ -92,6 +97,8 @@ pub struct EditLimits {
     pub smooth_strength: f64,
     pub wake_min_target_sec: f64,
     pub wake_max_target_sec: f64,
+    /// The longest clip that can be chosen, without and with Lock Fit.
+    pub max_clip_sec: f64,
     pub wake_max_source_sec: f64,
     pub wake_fps: f64,
     /// What the Lock Screen plays before the main frame, in a condensed clip.
@@ -108,6 +115,7 @@ fn edit_limits() -> EditLimits {
         smooth_strength: livephoto_core::SMOOTH_STRENGTH,
         wake_min_target_sec: ClipEdit::WAKE_DURATION_SEC,
         wake_max_target_sec: ClipEdit::WAKE_MAX_TARGET_SEC,
+        max_clip_sec: ClipEdit::MAX_CLIP_SEC,
         wake_max_source_sec: ClipEdit::WAKE_MAX_SOURCE_SEC,
         wake_fps: ClipEdit::WAKE_FPS,
         wake_window_sec: ClipEdit::WAKE_WINDOW_SEC,
@@ -148,7 +156,7 @@ fn place_panels(count: i32, layout: CollageLayout) -> Vec<PixelRect> {
     livephoto_core::panel_rects(count.max(1) as u32, layout)
 }
 
-/// Where the whole picture lands, from the corner of its panel.
+/// Where the whole picture lands, from the corner of its panel. The source is its size after turning.
 #[uniffi::export]
 fn place_picture(
     source_width: f64,

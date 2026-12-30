@@ -8,7 +8,7 @@ Create **Motion Photos for Samsung One UI and Google Photos** directly from any 
 
 ### 1. Standalone Studio (工作台 — On-Device Video → Motion Photo)
 - **Zero PC, Zero Re-encoding**: Uses Android's built-in `MediaMetadataRetriever`, `MediaExtractor`, and `MediaMuxer` (API 26+) to losslessly remux your chosen clip (`[start, end]`) starting on a clean keyframe while preserving original video/audio tracks and orientation metadata.
-- **Interactive Trim & Cover Selection**: Scrub Clip Start, Clip Duration (`0.5–3.0s` with `1.5–3.0s` golden range guidance), and Cover Frame with live preview extraction and one-tap **Optimal 2.5s** (75% cover keyframe).
+- **Interactive Trim & Cover Selection**: Scrub Clip Start, Clip Duration (`0.5–6.0s`, with Lock Fit up to `15s`, with `1.5–3.0s` golden range guidance), and Cover Frame with live preview extraction and one-tap **Optimal 2.5s** (75% cover keyframe).
 - **Dual Samsung SEFT + Google XMP Packaging**: Packages the full-resolution 95% JPEG cover and trimmed MP4 with the shared Rust core, in small pieces from file to file, with BOTH Samsung Gallery SEFT (`MotionPhoto_Data` + `MotionPhoto_Version="mpv3"` + `SEFH`/`SEFT`) AND Google XMP v2 `Container:Directory` + legacy MicroVideo v1, then re-verifies the bytes before saving to `DCIM/LivePhotoStudio/MVIMG_*.jpg`.
 - **Remove Sound**: Leaves the audio track out, for a copied and for an encoded clip.
 - **Keep Place and Camera**: Copies the GPS place and the camera make and model of the video into the photo's EXIF when the video names them. The date is always today, so galleries show the new photo first. The app does not ask for `ACCESS_MEDIA_LOCATION`, so Android may hide the place of gallery videos.
@@ -17,7 +17,7 @@ Create **Motion Photos for Samsung One UI and Google Photos** directly from any 
 - **Playback Direction**: Forward, Reverse or Bounce, with the rule every app shares (`playback` in `spec/adjustments.json`). Reverse and Bounce are encoded once, have no sound, and do not apply to a collage.
 - **Batch**: Converts several videos one after the other with their recommended clips, then adds all finished photos to the Gallery.
 - **Marks for Xiaomi, OPPO and vivo**: Every photo also gets the marks those galleries are said to look for (`spec/android-brands.json`). They have not been tried on such phones.
-- **Rotate 90° and Flip Left to Right**: Turns the main video before everything else (`turn` in `spec/adjustments.json`). Without framing the clip keeps its own, turned shape. It is encoded once and keeps its sound.
+- **Rotate 90° and Flip Left to Right**: Turns the video, in a collage the selected one, before everything else (`turn` in `spec/adjustments.json`). Without framing the clip keeps its own, turned shape. It is encoded once and keeps its sound.
 - **Undo and Redo**: For the clip, the main frame, framing, turns, collage, motion, direction and "Keep original video". A whole drag is one step.
 - **Tools in Recent**: Save a GIF, all frames, or the photo and the video as two files, or make a copy with another cover. Everything is saved as new files.
 - **Android Share Sheet Integration**: Sharing a video from Gallery opens directly in **Studio** (and also preloads it for Transfer); sharing a JPEG Motion Photo opens directly in **Transfer**.

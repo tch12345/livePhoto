@@ -47,6 +47,7 @@ struct StudioView: View {
                         Label(L10n.tr("studio.menu.close"), systemImage: "xmark.circle")
                     }
                     .accessibilityLabel(L10n.tr("studio.menu.close"))
+                    .disabled(viewModel.isCreating)
 
                     Menu {
                         Button {
@@ -72,6 +73,8 @@ struct StudioView: View {
                 }
             }
         }
+        // One bar at the lower edge while a video is edited, as in Photos. Closing the video brings the tabs back.
+        .toolbar(horizontalSizeClass == .compact && viewModel.metadata != nil ? .hidden : .automatic, for: .tabBar)
         .sheet(isPresented: $viewModel.isPickingFromPhotos) {
             StudioVideoPicker(
                 onPicked: { result in

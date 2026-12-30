@@ -61,6 +61,7 @@ import com.livephotostudio.bridge.domain.StudioVideoInfo
 import com.livephotostudio.bridge.domain.Turn
 import com.livephotostudio.bridge.domain.fitZoom
 import com.livephotostudio.bridge.domain.sourceMoment
+import com.livephotostudio.bridge.domain.withFraming
 import com.livephotostudio.bridge.ui.BridgeUiEvent
 import com.livephotostudio.bridge.ui.BridgeUiState
 import com.livephotostudio.bridge.ui.components.ActionButton
@@ -119,20 +120,12 @@ internal fun FramingTools(
     val edit = state.studioEdit
     val panel = if (edit.isCollage) state.studioPanel else 0
     val framing = edit.framingOf(panel)
-    fun frame(next: PanelFraming) = onEvent(
-        BridgeUiEvent.StudioEditChanged(
-            if (edit.isCollage) {
-                edit.copy(panels = edit.panels.mapIndexed { index, one -> if (index == panel) next else one })
-            } else {
-                edit.copy(framing = next)
-            },
-        ),
-    )
+    fun frame(next: PanelFraming) = onEvent(BridgeUiEvent.StudioEditChanged(edit.withFraming(panel, next)))
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             val videos = listOf(video) + edit.collageVideos
-            videos.forEachIndexed { index, one ->
+            videos.indices.forEach { index ->
                 val customCover = if (edit.isCollage) edit.panels.getOrNull(index)?.coverSec else null
                 val slotLabel = if (customCover != null) {
                     "${panelName(edit, index)} · ${"%.2fs".format(customCover)}"
@@ -140,7 +133,7 @@ internal fun FramingTools(
                     panelName(edit, index)
                 }
                 VideoSlot(
-                    picture = if (index == 0) state.studioCoverPreview else state.studioCollageStills[one.uriString],
+                    picture = if (index == 0) state.studioCoverPreview else state.studioPanelStills.getOrNull(index - 1),
                     name = slotLabel,
                     isActive = edit.isCollage && index == panel,
                     enabled = enabled,
@@ -149,6 +142,39 @@ internal fun FramingTools(
                 )
             }
             if (videos.size < ClipEdit.MAX_VIDEOS) AddSlot(enabled, onAddVideo, Modifier.weight(1f))
+        }
+
+        // Beside the videos, because it changes the selected one.
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (edit.isCollage) {
+                ActionButton(
+                    stringResource(R.string.collage_reset),
+                    onClick = {
+                        val reset = edit.withFraming(panel, PanelFraming())
+                        onEvent(BridgeUiEvent.StudioEditChanged(if (panel == 0) reset.copy(turn = Turn()) else reset))
+                    },
+                    modifier = Modifier.weight(1f),
+                    enabled = enabled && (framing != PanelFraming() || panel == 0 && !edit.turn.isNone),
+                )
+                if (panel > 0) {
+                    ActionButton(
+                        stringResource(R.string.collage_remove),
+                        onClick = { onEvent(BridgeUiEvent.StudioCollageVideoRemoved(panel)) },
+                        modifier = Modifier.weight(1f),
+                        enabled = enabled,
+                    )
+                }
+            } else {
+                ActionButton(stringResource(R.string.adjust_fill), { frame(PanelFraming()) }, Modifier.weight(1f), enabled = enabled)
+                ActionButton(stringResource(R.string.adjust_fit), { frame(PanelFraming(fitZoom(video))) }, Modifier.weight(1f), enabled = enabled)
+            }
+            // They turn the selected video.
+            FilledTonalIconButton({ onEvent(BridgeUiEvent.StudioRotate) }, enabled = enabled) {
+                Icon(Icons.Rounded.Rotate90DegreesCw, stringResource(R.string.adjust_turn))
+            }
+            FilledTonalIconButton({ onEvent(BridgeUiEvent.StudioFlip) }, enabled = enabled) {
+                Icon(Icons.Rounded.Flip, stringResource(R.string.adjust_mirror))
+            }
         }
 
         if (edit.isCollage) {
@@ -193,44 +219,6 @@ internal fun FramingTools(
                 },
                 onHold = onHold,
             )
-        }
-
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (edit.isCollage) {
-                ActionButton(
-                    stringResource(R.string.collage_reset),
-                    onClick = {
-                        val panels = edit.panels.mapIndexed { index, one -> if (index == panel) PanelFraming() else one }
-                        onEvent(
-                            BridgeUiEvent.StudioEditChanged(
-                                edit.copy(panels = panels, turn = if (panel == 0) Turn() else edit.turn),
-                            ),
-                        )
-                    },
-                    modifier = Modifier.weight(1f),
-                    enabled = enabled && (framing != PanelFraming() || panel == 0 && !edit.turn.isNone),
-                )
-                if (panel > 0) {
-                    ActionButton(
-                        stringResource(R.string.collage_remove),
-                        onClick = { onEvent(BridgeUiEvent.StudioCollageVideoRemoved(panel)) },
-                        modifier = Modifier.weight(1f),
-                        enabled = enabled,
-                    )
-                }
-            } else {
-                ActionButton(stringResource(R.string.adjust_fill), { frame(PanelFraming()) }, Modifier.weight(1f), enabled = enabled)
-                ActionButton(stringResource(R.string.adjust_fit), { frame(PanelFraming(fitZoom(video))) }, Modifier.weight(1f), enabled = enabled)
-            }
-            // Only the main video can be turned.
-            if (panel == 0) {
-                FilledTonalIconButton({ onEvent(BridgeUiEvent.StudioRotate) }, enabled = enabled) {
-                    Icon(Icons.Rounded.Rotate90DegreesCw, stringResource(R.string.adjust_turn))
-                }
-                FilledTonalIconButton({ onEvent(BridgeUiEvent.StudioFlip) }, enabled = enabled) {
-                    Icon(Icons.Rounded.Flip, stringResource(R.string.adjust_mirror))
-                }
-            }
         }
 
         if (!edit.isCollage) {

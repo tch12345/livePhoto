@@ -150,6 +150,31 @@ class TurnTest {
     }
 
     @Test
+    fun eachVideoOfACollageTurnsByItself() {
+        val rest = PanelFraming(1.5, 0.2, -0.1, coverSec = 0.7)
+        val edit = ClipEdit(collageVideos = List(2) { video() }, panels = List(3) { rest })
+        for (panel in 0..2) {
+            val rotated = edit.rotated(video(), panel)
+            assertEquals(List(3) { if (it == panel) Turn(1) else Turn() }, (0..2).map(rotated::turnOf))
+            // The size and the rest frame stay, the position starts again.
+            val framing = rotated.framingOf(panel)
+            assertEquals(listOf(1.5, 0.0, 0.0, 0.7), listOf(framing.zoom, framing.offsetX, framing.offsetY, framing.coverSec))
+            val shown = rotated.shownVideos(video())
+            for (index in 0..2) {
+                assertEquals(index == panel, shown[index].displayWidth == video().displayHeight)
+                if (index != panel) assertEquals(rest, rotated.framingOf(index))
+            }
+            // Turning four times or flipping twice gives the picture back, also when it is mirrored.
+            val flipped = edit.flipped(panel)
+            assertEquals(Turn(0, true), flipped.turnOf(panel))
+            assertEquals(-0.2, flipped.framingOf(panel).offsetX, 1e-9)
+            assertEquals(edit, flipped.flipped(panel))
+            assertEquals(Turn(3, true), flipped.rotated(video(), panel).turnOf(panel))
+            assertEquals(Turn(), (1..4).fold(edit) { one, _ -> one.rotated(video(), panel) }.turnOf(panel))
+        }
+    }
+
+    @Test
     fun everyTurnIsOneStepForUndo() {
         val plan = recommendedTrimWindow(5000)
         val steps = UndoSteps<StudioStep>()

@@ -33,7 +33,7 @@ Built natively for both **iPhone** (`TabView`) and **iPad** (`NavigationSplitVie
 
 ---
 
-**Rotate and flip** (under Framing) turn the main video; it is encoded once and keeps its sound.
+**Rotate and flip** (under Framing) turn the video, in a collage the selected one; it is encoded once and keeps its sound.
 
 **Undo and Redo** cover trimming, the main frame, framing, collage, motion and "Keep original video" (⌘Z and ⇧⌘Z on a keyboard).
 

@@ -110,12 +110,13 @@ Update this list when the user confirms something.
 - HDR videos in the Android app: the emulator cannot decode them. A 1080p collage with three videos, its preview and the note after a closed export worked there (Android 14).
 - Clips changed with Fit and Motion as a wallpaper on a real iPhone. With a curve they failed until 29 December 2026 (10 MB limit); not tried since.
 - Large clips made smaller by the app (1440×2560 to 1080×1920), and 3:4 or landscape clips longer than 1920, set as a wallpaper on a real iPhone.
-- Reverse, Bounce, turned videos and copies with another cover as a wallpaper on a real iPhone.
+- Reverse, Bounce, turned videos (also inside a collage) and copies with another cover as a wallpaper on a real iPhone.
 - The marks for Xiaomi, OPPO and vivo: written from public notes, never tried on such a phone. OPPO's own box in the MP4 is not written.
 - "Create Live Photo" in the Finder menu.
 - The newer Android and iPhone screens (batch, undo, tools, direction) with real fingers, pickers and share sheets.
 - Framing, collage and motion on a real Android device: only the drawing and timing were checked, on a Mac with fake codecs.
 - Dragging and pinching the picture in the iPhone app, the new trimmer and its taps on real phones.
+- Android with one bar at the lower edge, and Back closing the video: compiled only, never seen on a device.
 - How the Material 3 Android screens look: they compile and their logic is tested, but nobody has seen them on a device yet.
 - AirDrop to an iPhone, and import into Photos.
 - HDR: on the Mac and in the iPhone code a generated HLG clip keeps its brightness, and cover and movie match (28 December 2026). Not checked:

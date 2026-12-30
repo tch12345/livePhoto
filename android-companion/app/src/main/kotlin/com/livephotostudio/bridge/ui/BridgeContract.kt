@@ -79,6 +79,8 @@ data class BridgeUiState(
     val studioPanel: Int = 0,
     /** Still pictures of the added collage videos, by address. */
     val studioCollageStills: Map<String, Bitmap> = emptyMap(),
+    /** The same pictures turned as they are shown, one for each added video. The page makes them. */
+    val studioPanelStills: List<Bitmap?> = emptyList(),
     val studioPlayback: StudioPlayback? = null,
     val isLoadingPlayback: Boolean = false,
     val studioLoop: Boolean = false,
@@ -175,6 +177,9 @@ data class BridgeUiState(
     /** The share of the clip that has to pass before the main frame. */
     fun neededLeadIn(plan: StudioTrimPlan): Double = leadInShare(timing(plan), writtenFps)
 
+    /** A video is open on the page in front. Its own bar is then the only one at the lower edge of a phone. */
+    val isEditingVideo: Boolean get() = selectedTab == BridgeTab.STUDIO && studioVideo != null
+
     fun trimRange(video: StudioVideoInfo): TrimRange {
         val total = video.durationMs / 1000.0
         return TrimRange(
@@ -228,7 +233,7 @@ sealed class BridgeUiEvent {
     data class StudioPanelSelected(val panel: Int) : BridgeUiEvent()
     data class StudioCollageVideoPicked(val uriString: String) : BridgeUiEvent()
     data class StudioCollageVideoRemoved(val panel: Int) : BridgeUiEvent()
-    /** A quarter turn clockwise of what is on the screen. */
+    /** A quarter turn clockwise of what is on the screen. Both turn the selected video. */
     data object StudioRotate : BridgeUiEvent()
     /** Left to right. */
     data object StudioFlip : BridgeUiEvent()

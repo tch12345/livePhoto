@@ -429,6 +429,30 @@ private enum WallpaperRulesCheck {
             let (before, after) = (place([0.25, 0.4]), places[next.turn.rawValue]!([0.25, 0.4]))
             expect(after.map { ($0 * 100).rounded() }, [1 - before[1], before[0]].map { ($0 * 100).rounded() }, "\(name), Rotate")
         }
+        // Each video of a collage turns by itself, with the same results.
+        for item in try JSONDecoder().decode(Adjustments.self, from: Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[2]))).turn {
+            var collage = ClipEdit()
+            collage.panels = [Framing(), Framing(zoom: 1.5, offsetX: 0.1, coverSec: 0.7), Framing(zoom: 1.2)]
+            (collage.panels[1].quarterTurns, collage.panels[1].mirrored) = (UInt8(item.quarter_turns), item.mirrored)
+            let name = "panel turned \(item.quarter_turns), mirrored \(item.mirrored)"
+            var alone = ClipEdit()
+            (alone.quarterTurns, alone.mirrored) = (item.quarter_turns, item.mirrored)
+            let source = CGSize(width: 1920, height: 1080), shown = collage.turnedSize(source, of: 1)
+            expect(collage.turn(of: 1), alone.turn, name)
+            expect([Int(shown.width), Int(shown.height)], item.size, "\(name), size")
+            var next = collage
+            next.rotateRight(source: shown, panel: 1)
+            alone.rotateRight(source: shown)
+            expect(next.turn(of: 1), alone.turn, "\(name), Rotate")
+            expect([next.panels[1].offsetX, next.panels[1].zoom, next.panels[1].coverSec], [0, 1.5, 0.7], "\(name), Rotate keeps size and rest frame")
+            next = collage
+            next.flip(panel: 1)
+            next.flip(panel: 1)
+            expect(next, collage, "\(name), flipped twice")
+            expect([next.panels[0], next.panels[2]], [Framing(), Framing(zoom: 1.2)], "\(name), the others stay")
+            expect(next.isTurned, false, "\(name), the main video stays")
+        }
+        expect([ClipEdit.limits.maxClipSec, ClipEdit.limits.wakeMaxSourceSec], [6, 15], "longest clip")
         var whole = ClipEdit()
         whole.panels[0].zoom = Framing.fitZoom(source: CGSize(width: 1920, height: 1080), panel: ClipEdit.canvas)
         whole.rotateRight(source: CGSize(width: 1920, height: 1080))

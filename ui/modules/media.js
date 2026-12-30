@@ -295,7 +295,7 @@
       const timeSec = custom != null ? clamp(custom, 0, Math.max(0.1, slot.duration || 2)) : collageStillSec(slot.duration);
       try {
         const frame = await invokeCommand('extract_frame_preview', { path: slot.path, timeSec, maxWidth: 900 });
-        if (reqId === state.frameReqId) slot.thumbUrl = frame.data_url;
+        if (reqId === state.frameReqId) await LP.showPanelStill(idx, frame.data_url);
       } catch (err) {
         console.error(err); // the earlier picture stays
       }
@@ -337,8 +337,7 @@
     try {
       const frame = await invokeCommand('extract_frame_preview', { path: video.path, timeSec, maxWidth: 900 });
       if (req !== panelStillReqs[slot] || state.collageSlots[slot - 1]?.path !== video.path) return;
-      video.thumbUrl = frame.data_url;
-      LP.renderCollageUI();
+      await LP.showPanelStill(slot - 1, frame.data_url);
       if (state.fullscreenOpen) LP.syncFullscreenPreview();
     } catch (err) {
       console.error(err);
@@ -564,10 +563,9 @@
     video.hidden = true;
   }
 
-  /** Shows a changed motion on the Lock Screen at once, from the start. */
+  /** Shows a changed motion immediately in the user's current preview mode. */
   function replayMotion() {
     if (!state.metadata || state.isConverting) return;
-    if (state.previewMode === 'original') LP.setLockscreenMode(true);
     stopPreviewPlayback();
     playPreview();
   }

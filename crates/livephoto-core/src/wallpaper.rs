@@ -896,8 +896,8 @@ mod tests {
             collage_videos: vec![" ".into(), "a.mov".into(), "b.mov".into(), "c.mov".into()],
             collage_layout: CollageLayout::Columns,
             collage_panels: vec![
-                PanelFraming { zoom: f64::NAN, offset_x: f64::INFINITY, offset_y: -9.0, cover_sec: Some(-1.0) },
-                PanelFraming { zoom: 0.1, offset_x: 0.25, offset_y: 9.0, cover_sec: Some(0.9) },
+                PanelFraming { zoom: f64::NAN, offset_x: f64::INFINITY, offset_y: -9.0, cover_sec: Some(-1.0), quarter_turns: 4, mirrored: false },
+                PanelFraming { zoom: 0.1, offset_x: 0.25, offset_y: 9.0, cover_sec: Some(0.9), quarter_turns: 7, mirrored: true },
                 PanelFraming { zoom: 90.0, ..PanelFraming::default() },
                 PanelFraming::default(),
             ],
@@ -906,11 +906,51 @@ mod tests {
         assert_eq!((edit.zoom, edit.offset_x, edit.offset_y, edit.settle), (1.0, 0.0, -4.0, 0.8));
         assert_eq!(edit.collage_videos, vec!["a.mov".to_string(), "b.mov".to_string()]);
         assert_eq!(edit.collage_layout, CollageLayout::Columns);
-        let panel = |zoom, offset_x, offset_y, cover_sec| PanelFraming { zoom, offset_x, offset_y, cover_sec };
+        let panel = |zoom, offset_x, offset_y, cover_sec| PanelFraming { zoom, offset_x, offset_y, cover_sec, ..Default::default() };
         assert_eq!(
             edit.collage_panels,
-            [panel(1.0, 0.0, -1.0, None), panel(0.5, 0.25, 1.0, Some(0.9)), panel(4.0, 0.0, 0.0, None)]
+            [
+                panel(1.0, 0.0, -1.0, None),
+                PanelFraming { quarter_turns: 3, mirrored: true, ..panel(0.5, 0.25, 1.0, Some(0.9)) },
+                panel(4.0, 0.0, 0.0, None),
+            ]
         );
+        assert_eq!([0, 1, 2, 3].map(|panel| edit.panel_turn(panel)), [(1, false), (3, true), (0, false), (0, false)]);
+    }
+
+    #[test]
+    fn a_turn_of_the_first_panel_is_added_to_the_main_video_once() {
+        // A corner of the picture, (0, 0) to (1, 1), after turning clockwise and then mirroring.
+        let place = |(turns, mirrored): (u8, bool)| {
+            let (x, y) = (0..turns).fold((0, 0), |(x, y), _| (1 - y, x));
+            let (right_x, right_y) = (0..turns).fold((1, 0), |(x, y), _| (1 - y, x));
+            let flip = |x: i32| if mirrored { 1 - x } else { x };
+            [(flip(x), y), (flip(right_x), right_y)]
+        };
+        let after = |corners: [(i32, i32); 2], (turns, mirrored): (u8, bool)| {
+            corners.map(|corner| {
+                let (x, y) = (0..turns).fold(corner, |(x, y), _| (1 - y, x));
+                (if mirrored { 1 - x } else { x }, y)
+            })
+        };
+        let turns = || (0..4u8).flat_map(|turn| [(turn, false), (turn, true)]);
+        for main in turns() {
+            for own in turns() {
+                let edit = ClipEdit {
+                    quarter_turns: main.0,
+                    mirrored: main.1,
+                    collage_videos: vec!["a.mov".into()],
+                    collage_panels: vec![PanelFraming { quarter_turns: own.0, mirrored: own.1, ..Default::default() }],
+                    ..ClipEdit::UNCHANGED
+                };
+                let once = edit.sanitized();
+                assert_eq!(place(once.panel_turn(0)), after(place(main), own), "{main:?} then {own:?}");
+                assert_eq!(once.collage_panels, [PanelFraming::default()]);
+                assert_eq!(once.sanitized().panel_turn(0), once.panel_turn(0), "turned twice");
+                // Without a collage there are no panels.
+                assert_eq!(ClipEdit { collage_videos: vec![], ..edit }.sanitized().panel_turn(0), main);
+            }
+        }
     }
 
     #[test]
@@ -968,6 +1008,8 @@ mod tests {
         let edit: ClipEdit = serde_json::from_str(&new).unwrap();
         assert_eq!(edit.collage_layout, CollageLayout::Columns);
         assert_eq!(edit.collage_panels, [PanelFraming { offset_x: 0.2, ..PanelFraming::default() }]);
+        let turned = new.replace(r#"{"offset_x":0.2}"#, r#"{},{"quarter_turns":1,"mirrored":true}"#);
+        assert_eq!(serde_json::from_str::<ClipEdit>(&turned).unwrap().panel_turn(1), (1, true));
     }
 
     #[test]

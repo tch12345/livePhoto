@@ -36,6 +36,7 @@ import com.livephotostudio.bridge.domain.StudioCanvas
 import com.livephotostudio.bridge.domain.StudioPreviewMode
 import com.livephotostudio.bridge.domain.StudioTrimPlan
 import com.livephotostudio.bridge.domain.StudioVideoInfo
+import com.livephotostudio.bridge.domain.shownVideos
 import com.livephotostudio.bridge.domain.sourceMoment
 import com.livephotostudio.bridge.media.blurredBackdrop
 import com.livephotostudio.bridge.ui.BridgeUiEvent
@@ -133,7 +134,7 @@ internal fun StudioPicture(
 
     Box(modifier.then(touch)) {
         Canvas(Modifier.fillMaxSize()) {
-            val videos = listOf(video) + edit.collageVideos
+            val videos = edit.shownVideos(video)
             val scale = size.width / StudioCanvas.WIDTH
             drawIntoCanvas { target ->
                 val canvas = target.nativeCanvas
@@ -146,8 +147,8 @@ internal fun StudioPicture(
                     canvas.draw(raw, RectF(left, top, size.width - left, size.height - top), paint, 1f)
                     return@drawIntoCanvas
                 }
-                val stills = videos.mapIndexed { index, one ->
-                    val picture = if (index == 0) still else state.studioCollageStills[one.uriString]
+                val stills = List(videos.size) { index ->
+                    val picture = if (index == 0) still else state.studioPanelStills.getOrNull(index - 1)
                     picture?.let { Layer(it, if (index == 0) backdrop else null) }
                 }
                 val playback = state.studioPlayback

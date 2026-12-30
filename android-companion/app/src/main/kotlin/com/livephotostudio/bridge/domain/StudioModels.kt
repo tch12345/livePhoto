@@ -21,7 +21,9 @@ object StudioTrimDefaults {
     const val MIN_CLIP_MS: Long = 500L
     val GOLDEN_MIN_MS: Long = (LockScreen.LIMITS.idealMinSec * 1000).roundToLong()
     const val RECOMMENDED_CLIP_MS: Long = 2500L
-    val MAX_CLIP_MS: Long = (LockScreen.LIMITS.idealMaxSec * 1000).roundToLong()
+    val GOLDEN_MAX_MS: Long = (LockScreen.LIMITS.idealMaxSec * 1000).roundToLong()
+    /** The longest clip without Lock Fit, the same as on the iPhone. */
+    val MAX_CLIP_MS: Long = (ClipEdit.LIMITS.maxClipSec * 1000).roundToLong()
     const val RECOMMENDED_KEYFRAME_RATIO: Double = 0.75
 }
 
@@ -93,7 +95,7 @@ data class StudioTrimPlan(
 
     val keyframeOffsetSec: Double get() = keyframeOffsetMs / 1000.0
 
-    val isGoldenRange: Boolean get() = clipDurationMs in StudioTrimDefaults.GOLDEN_MIN_MS..StudioTrimDefaults.MAX_CLIP_MS
+    val isGoldenRange: Boolean get() = clipDurationMs in StudioTrimDefaults.GOLDEN_MIN_MS..StudioTrimDefaults.GOLDEN_MAX_MS
 }
 
 data class StudioCreatedResult(

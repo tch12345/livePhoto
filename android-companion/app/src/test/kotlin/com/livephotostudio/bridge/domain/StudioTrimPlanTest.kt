@@ -37,18 +37,18 @@ class StudioTrimPlanTest {
     }
 
     @Test
-    fun clampTrimWindow_clampsDurationTo500Through3000Ms() {
+    fun clampTrimWindow_clampsDurationTo500Through6000Ms() {
         val tooLong = clampTrimWindow(
             durationMs = 10_000L,
             startMs = 1000L,
-            clipDurationMs = 6000L,
+            clipDurationMs = 9000L,
             keyframeMs = 2500L,
         )
-        assertEquals(3000L, tooLong.clipDurationMs)
+        assertEquals(6000L, tooLong.clipDurationMs)
         assertEquals(1000L, tooLong.startMs)
-        assertEquals(4000L, tooLong.endMs)
+        assertEquals(7000L, tooLong.endMs)
         assertEquals(2500L, tooLong.keyframeMs)
-        assertTrue(tooLong.isGoldenRange)
+        assertFalse(tooLong.isGoldenRange)
 
         val tooShort = clampTrimWindow(
             durationMs = 10_000L,
@@ -118,7 +118,8 @@ class StudioTrimPlanTest {
     @Test
     fun aCondensedClipMayBeLonger() {
         val edit = ClipEdit(wakeFit = WakeFit.CLIP)
-        assertEquals(3000L, ClipEdit().longestClipMs)
+        assertEquals(6000L, ClipEdit().longestClipMs)
+        assertEquals(6000L, clampTrimWindow(20_000L, 0L, 8000L, 5000L, ClipEdit().longestClipMs).clipDurationMs)
         assertEquals(8000L, clampTrimWindow(20_000L, 0L, 8000L, 6000L, edit.longestClipMs).clipDurationMs)
         assertEquals(15_000L, clampTrimWindow(20_000L, 0L, 18_000L, 6000L, edit.longestClipMs).clipDurationMs)
         // It is judged with the length it gets, so its own length is nothing to fix.

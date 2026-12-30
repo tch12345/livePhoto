@@ -179,6 +179,8 @@ internal fun BridgeShell(
     val pages = rememberSaveableStateHolder()
     // Back returns to the first tab before it leaves the app.
     BackHandler(state.selectedTab != BridgeTab.STUDIO) { onEvent(BridgeUiEvent.SelectTab(BridgeTab.STUDIO)) }
+    // Then it closes the video. While one is written it only leaves the app, and the work goes on.
+    BackHandler(state.isEditingVideo && !state.isCreating) { onEvent(BridgeUiEvent.StudioClearVideo) }
 
     val page = @Composable {
         pages.SaveableStateProvider(state.selectedTab) {
@@ -193,9 +195,13 @@ internal fun BridgeShell(
         }
     }
     Scaffold(
-        bottomBar = { if (!isWide) TabBar(state, onEvent) },
-        // The bar of each page leaves room for the status bar.
-        contentWindowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom),
+        bottomBar = { if (!isWide && !state.isEditingVideo) TabBar(state, onEvent) },
+        // The bar of each page leaves room for the status bar, and that of an open video for the lower edge.
+        contentWindowInsets = if (!isWide && state.isEditingVideo && !state.isBatchOpen) {
+            WindowInsets(0)
+        } else {
+            WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom)
+        },
     ) { room ->
         Row(
             Modifier.fillMaxSize().padding(room).consumeWindowInsets(room)

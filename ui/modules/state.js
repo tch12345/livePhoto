@@ -41,7 +41,7 @@
   let mockCommand = null;
 
   const FILMSTRIP_FRAMES = 12;
-  const FULL_PANEL = Object.freeze({ zoom: 1, offsetX: 0, offsetY: 0, coverSec: null });
+  const FULL_PANEL = Object.freeze({ zoom: 1, offsetX: 0, offsetY: 0, coverSec: null, quarterTurns: 0, mirrored: false });
   const newPanels = () => [FULL_PANEL, FULL_PANEL, FULL_PANEL];
 
   // =========================================================================
@@ -280,6 +280,8 @@
     btnCollageRemove2: $('btn-collage-remove-2'),
     btnCollageClear: $('btn-collage-clear'),
     dockFramingTop: $('dock-framing-top'),
+    fitButtons: $('fit-buttons'),
+    turnButtons: $('turn-buttons'),
     collageLayout: $('collage-layout'),
     btnCollageRows: $('btn-collage-rows'),
     btnCollageColumns: $('btn-collage-columns'),

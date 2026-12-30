@@ -22,6 +22,7 @@ import com.livephotostudio.bridge.domain.StudioTrimPlan
 import com.livephotostudio.bridge.domain.StudioVideoInfo
 import com.livephotostudio.bridge.domain.evenlySpaced
 import com.livephotostudio.core.panelStartOffset
+import com.livephotostudio.bridge.domain.shownVideos
 import com.livephotostudio.bridge.domain.turned
 import com.livephotostudio.bridge.domain.uprightMatrix
 import com.livephotostudio.core.readDivider
@@ -79,7 +80,7 @@ internal object EditRenderer {
         try {
             val movie = MovieWriter(context, video, startUs, outLengthUs, frames.times.size / outLength, size, removeSound || wanted.condenses, output).kept()
             val gl = GlContext(movie.surface).kept()
-            val videos = listOf(main) + edit.collageVideos
+            val videos = edit.shownVideos(video)
             val composer = FrameComposer(edit, videos, size).kept()
             // Several frames of a clip in another order are in memory at once, so a large video is halved. Its cover is read before,
             // at its full size and by the same way, because two decoders of a large video may be too many.

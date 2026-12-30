@@ -1,5 +1,7 @@
 //! Whether the Lock Screen will move a clip. The apps only word the answers.
 
+use std::path::Path;
+
 use livephoto_core::{Adaptation, CheckStatus, ExportChoices, MotionAnalysis, Verdict, VideoMetadata, WakeFit, WallpaperReadiness};
 
 use crate::photo::PhotoFileError;
@@ -267,7 +269,7 @@ pub struct LiveAudit {
 }
 
 /// Reads the movie's tables and the photo, and judges them with what the platform measured: the clip, the times of its
-/// shown frames and its motion.
+/// shown frames and its motion. An empty `photo_path` means that there is no photo.
 #[uniffi::export]
 fn audit_live_photo(
     movie_path: String,
@@ -278,8 +280,9 @@ fn audit_live_photo(
 ) -> Result<LiveAudit, PhotoFileError> {
     let packets = frame_times.len() as u32;
     let motion = motion.as_ref().map(measured);
+    let photo = Some(Path::new(&photo_path)).filter(|path| !path.as_os_str().is_empty());
     let report = livephoto_core::audit_live_photo_files(
-        movie_path.as_ref(), Some(photo_path.as_ref()), movie.into(), frame_times, packets, motion)?;
+        movie_path.as_ref(), photo, movie.into(), frame_times, packets, motion)?;
     Ok(LiveAudit {
         verdict: report.verdict(),
         score: report.score.into(),
@@ -299,4 +302,27 @@ fn audit_live_photo(
             })
             .collect(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_empty_photo_path_means_no_photo() {
+        let movie = std::env::temp_dir().join(format!("lp-no-photo-{}.mov", std::process::id()));
+        std::fs::write(&movie, b"\0\0\0\x08free").unwrap();
+        let facts = || ClipFacts {
+            width: 1080, height: 1920, fps: 30.0, duration_sec: 2.0, file_size_bytes: 8, is_passthrough_compatible: true,
+        };
+        let times: Vec<f64> = (0..60).map(|frame| f64::from(frame) / 30.0).collect();
+        let path = movie.to_string_lossy().into_owned();
+        let found = audit_live_photo(path, String::new(), facts(), times.clone(), None).unwrap();
+        let wanted =
+            livephoto_core::audit_live_photo_files(&movie, None, facts().into(), times, 60, None).unwrap();
+        std::fs::remove_file(&movie).unwrap();
+        let found: Vec<_> = found.flags.iter().map(|flag| (&flag.id, flag.status, &flag.measured)).collect();
+        let wanted: Vec<_> = wanted.flags.iter().map(|flag| (&flag.id, flag.status, &flag.measured)).collect();
+        assert_eq!(found, wanted);
+    }
 }

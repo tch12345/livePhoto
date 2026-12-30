@@ -46,7 +46,7 @@ pub fn panel_rects(count: u32, layout: CollageLayout) -> Vec<PixelRect> {
     spans.into_iter().map(rect).collect()
 }
 
-/// Where the whole picture is drawn, from the corner of its panel. It can be larger than the panel. In a collage it
+/// Where the whole picture is drawn, from the corner of its panel. `source` is its size after turning. It can be larger than the panel. In a collage it
 /// `stays_inside`: an empty strip never shows.
 pub fn drawn_rect(source: (f64, f64), panel: (f64, f64), framing: PanelFraming, stays_inside: bool) -> PixelRect {
     if source.0 <= 0.0 || source.1 <= 0.0 {
@@ -69,10 +69,10 @@ pub fn fit_zoom(source: (f64, f64), panel: (f64, f64)) -> f64 {
 }
 
 /// Keeps a change from a finger or a slider within its limits: the picture cannot leave its panel, and in a collage it
-/// always fills it.
+/// always fills it. `source` is the size after turning.
 pub fn limited_framing(framing: PanelFraming, source: (f64, f64), panel: (f64, f64), in_collage: bool) -> PanelFraming {
     if source.0 <= 0.0 || source.1 <= 0.0 {
-        return PanelFraming::default();
+        return PanelFraming { quarter_turns: framing.quarter_turns % 4, mirrored: framing.mirrored, ..Default::default() };
     }
     let smallest = if in_collage { 1.0 } else { fit_zoom(source, panel) / 2.0 };
     let zoom = framing.zoom.clamp(smallest, MAX_ZOOM);
@@ -87,6 +87,8 @@ pub fn limited_framing(framing: PanelFraming, source: (f64, f64), panel: (f64, f
         offset_x: limited(framing.offset_x, drawn.width, panel.0),
         offset_y: limited(framing.offset_y, drawn.height, panel.1),
         cover_sec: framing.cover_sec.filter(|cover| cover.is_finite() && *cover >= 0.0),
+        quarter_turns: framing.quarter_turns % 4,
+        mirrored: framing.mirrored,
     }
 }
 
@@ -112,7 +114,7 @@ mod tests {
             let (source, panel, offset, drawn) =
                 (numbers(&case["source"]), numbers(&case["panel"]), numbers(&case["offset"]), numbers(&case["drawn"]));
             let framing = PanelFraming {
-                zoom: case["zoom"].as_f64().unwrap(), offset_x: offset[0], offset_y: offset[1], cover_sec: None,
+                zoom: case["zoom"].as_f64().unwrap(), offset_x: offset[0], offset_y: offset[1], ..Default::default()
             };
             let rect =
                 drawn_rect((source[0], source[1]), (panel[0], panel[1]), framing, case["stays_inside"].as_bool().unwrap());
@@ -125,7 +127,7 @@ mod tests {
     #[test]
     fn a_picture_cannot_be_pushed_off_the_screen() {
         let (wide, tall, screen) = ((1920.0, 1080.0), (1080.0, 1920.0), (884.0, 1920.0));
-        let pushed = PanelFraming { zoom: 1.0, offset_x: 9.0, offset_y: -9.0, cover_sec: Some(f64::NAN) };
+        let pushed = PanelFraming { zoom: 1.0, offset_x: 9.0, offset_y: -9.0, cover_sec: Some(f64::NAN), ..Default::default() };
         let limited = limited_framing(pushed, wide, screen, false);
         // A wide video that fills a tall screen reaches far beyond it, and its edge must still be reachable.
         assert!((limited.offset_x - 1.4306).abs() < 0.001 && limited.offset_y == 0.0 && limited.cover_sec.is_none());
@@ -137,5 +139,11 @@ mod tests {
         assert_eq!((zoom(9.0, false), zoom(0.01, true)), (MAX_ZOOM, 1.0));
         assert!((zoom(0.01, false) - fit_zoom(tall, screen) / 2.0).abs() < 1e-9);
         assert_eq!(limited_framing(pushed, (0.0, 0.0), screen, false), PanelFraming::default());
+        // A finger that moves or resizes a picture never turns it back.
+        let turned = PanelFraming { quarter_turns: 7, mirrored: true, ..pushed };
+        for source in [wide, (0.0, 0.0)] {
+            let limited = limited_framing(turned, source, screen, true);
+            assert_eq!((limited.quarter_turns, limited.mirrored), (3, true));
+        }
     }
 }

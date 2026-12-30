@@ -1004,8 +1004,7 @@ struct VideoStudioEngine: VideoStudioProcessing {
         /// Without framing the cover keeps the full size of the video.
         func divider(_ index: Int, _ track: AVAssetTrack, _ transform: CGAffineTransform) -> Int {
             guard edit.isFramed else { return 1 }
-            var size = track.naturalSize.applying(transform)
-            if index == 0, edit.quarterTurns % 2 == 1 { size = CGSize(width: size.height, height: size.width) }
+            let size = edit.turnedSize(track.naturalSize.applying(transform), of: index)
             return Int(readDivider(
                 videoWidth: abs(size.width), videoHeight: abs(size.height),
                 panelWidth: panels[index].width, panelHeight: panels[index].height, zoom: edit.panels[index].zoom
@@ -1042,7 +1041,9 @@ struct VideoStudioEngine: VideoStudioProcessing {
                     panelStartOffset(coverSec: $0, clipCover: coverOffset, videoDuration: item.duration)
                 } ?? 0
                 : 0
-            return try LoopingSource(video: item, startOffset: offset, divider: divider(idx + 1, item.track, item.transform))
+            return try LoopingSource(
+                video: item, startOffset: offset, divider: divider(idx + 1, item.track, item.transform), turn: edit.turn(of: idx + 1)
+            )
         }
         defer {
             source?.cancel()
@@ -1690,7 +1691,7 @@ private final class LoopingSource {
     private var source: FrameSource
     private var round = 0
 
-    init(video: CollageVideo, startOffset: Double = 0, divider: Int, turn: CGImagePropertyOrientation = .up) throws {
+    init(video: CollageVideo, startOffset: Double = 0, divider: Int, turn: CGImagePropertyOrientation) throws {
         self.video = video
         self.startOffset = max(0, startOffset)
         self.divider = divider
