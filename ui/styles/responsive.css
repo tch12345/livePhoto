@@ -261,7 +261,7 @@
   }
 
   .studio-bottom-dock {
-    padding: 10px 12px 12px;
+    padding: 10px 12px 18px;
   }
 
   .dock-tabs-bar {
@@ -402,7 +402,7 @@
   }
 
   .dock-xypad-surface {
-    height: 118px;
+    min-height: 118px;
   }
 }
 
@@ -493,5 +493,22 @@
   .search-input,
   .select-wrap select {
     font-size: 16px;
+  }
+}
+
+/* Three columns in a small window: the Motion controls need every pixel */
+@media (min-width: 900px) and (max-width: 1159px) {
+  .dock-curve-layout {
+    grid-template-columns: minmax(0, 0.92fr) minmax(0, 1fr);
+    gap: 14px;
+  }
+
+  .dock-curve-layout .seg-btn {
+    padding-inline: 4px;
+    font-size: 11px;
+  }
+
+  .dock-curve-side .adjust-label {
+    width: 50px;
   }
 }
