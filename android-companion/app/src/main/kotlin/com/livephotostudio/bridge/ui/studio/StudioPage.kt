@@ -3,34 +3,27 @@ package com.livephotostudio.bridge.ui.studio
 import android.graphics.Bitmap
 import android.graphics.Matrix
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.relocation.BringIntoViewRequester
-import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Redo
 import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.ChevronLeft
-import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.Folder
@@ -38,18 +31,20 @@ import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.QrCode
 import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material.icons.rounded.Warning
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -57,47 +52,36 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.min
 import com.livephotostudio.bridge.R
-import com.livephotostudio.bridge.domain.ClipTrim
 import com.livephotostudio.bridge.domain.StudioTool
-import com.livephotostudio.bridge.domain.StudioTrimDefaults
 import com.livephotostudio.bridge.domain.StudioTrimPlan
 import com.livephotostudio.bridge.domain.StudioVideoInfo
 import com.livephotostudio.bridge.domain.Turn
-import com.livephotostudio.bridge.domain.turned
 import com.livephotostudio.bridge.domain.lockScreenFix
-import com.livephotostudio.core.CheckStatus
+import com.livephotostudio.bridge.domain.trimClip
+import com.livephotostudio.bridge.domain.turned
 import com.livephotostudio.bridge.ui.BridgeUiEvent
 import com.livephotostudio.bridge.ui.BridgeUiState
 import com.livephotostudio.bridge.ui.batch.BatchPage
 import com.livephotostudio.bridge.ui.batch.batchSummary
+import com.livephotostudio.bridge.ui.components.ActionButton
 import com.livephotostudio.bridge.ui.components.AppCard
-import com.livephotostudio.bridge.ui.components.AppSlider
 import com.livephotostudio.bridge.ui.components.FoldOut
 import com.livephotostudio.bridge.ui.components.HelpTip
 import com.livephotostudio.bridge.ui.components.MovingPhotoIcon
 import com.livephotostudio.bridge.ui.components.NoticeRow
-import com.livephotostudio.bridge.ui.components.PageHeader
-import com.livephotostudio.bridge.ui.components.PillButton
-import com.livephotostudio.bridge.ui.components.PillStyle
+import com.livephotostudio.bridge.ui.components.PageScaffold
 import com.livephotostudio.bridge.ui.components.Segmented
 import com.livephotostudio.bridge.ui.components.SymbolButton
 import com.livephotostudio.bridge.ui.theme.App
-import com.livephotostudio.bridge.ui.theme.Type
-import com.livephotostudio.bridge.ui.theme.digits
 import com.livephotostudio.bridge.ui.theme.weight
-import kotlin.math.roundToLong
-
-/** The Create bar and the page's buttons leave less room for the preview. */
-private val BAR_HEIGHT = 138.dp
 
 /** Where a video comes from. */
 enum class VideoSource { GALLERY, FILES }
@@ -114,8 +98,6 @@ private fun SourceMenu(
     if (!isOpen) return
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        containerColor = App.colors.card,
-        contentColor = App.colors.label,
     ) {
         Column(Modifier.padding(bottom = 24.dp)) {
             for ((source, text, icon) in listOf(
@@ -123,7 +105,7 @@ private fun SourceMenu(
                 Triple(VideoSource.FILES, R.string.menu_files, Icons.Rounded.Folder),
             )) {
                 ListItem(
-                    headlineContent = { Text(stringResource(text), style = Type.body) },
+                    headlineContent = { Text(stringResource(text), style = MaterialTheme.typography.bodyLarge) },
                     leadingContent = { Icon(icon, null, tint = App.colors.accent) },
                     colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                     modifier = Modifier.clickable(role = Role.Button) {
@@ -134,7 +116,7 @@ private fun SourceMenu(
             }
             if (onPickSeveral != null) {
                 ListItem(
-                    headlineContent = { Text(stringResource(R.string.batch_choose), style = Type.body) },
+                    headlineContent = { Text(stringResource(R.string.batch_choose), style = MaterialTheme.typography.bodyLarge) },
                     leadingContent = { Icon(Icons.Rounded.VideoLibrary, null, tint = App.colors.accent) },
                     colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                     modifier = Modifier.clickable(role = Role.Button) {
@@ -150,7 +132,6 @@ private fun SourceMenu(
 @Composable
 internal fun StudioPage(
     state: BridgeUiState,
-    isWide: Boolean,
     onPickVideo: (VideoSource) -> Unit,
     onPickVideos: () -> Unit,
     onPickCollageVideo: (VideoSource) -> Unit,
@@ -159,59 +140,62 @@ internal fun StudioPage(
 ) {
     if (state.isBatchOpen) {
         BackHandler { onEvent(BridgeUiEvent.BatchClosed) }
-        BatchPage(state, isWide, onPickVideos, onEvent)
+        BatchPage(state, onPickVideos, onEvent)
         return
     }
     // A list that was begun is shown again.
     val openBatch = { if (state.batchItems.isEmpty()) onPickVideos() else onEvent(BridgeUiEvent.BatchOpened) }
     val video = state.studioVideo
     val plan = state.studioPlan
-    val header = @Composable {
-        PageHeader(
-            stringResource(R.string.app_name),
-            isWide,
-            actions = if (video == null) {
-                null
-            } else {
-                {
-                    var isChoosing by remember { mutableStateOf(false) }
-                    val ink = App.colors.label
-                    SymbolButton(
-                        Icons.AutoMirrored.Rounded.Undo, stringResource(R.string.edit_undo),
-                        { onEvent(BridgeUiEvent.StudioUndo) }, color = ink, enabled = state.canUndo && !state.isCreating,
-                    )
-                    SymbolButton(
-                        Icons.AutoMirrored.Rounded.Redo, stringResource(R.string.edit_redo),
-                        { onEvent(BridgeUiEvent.StudioRedo) }, color = ink, enabled = state.canRedo && !state.isCreating,
-                    )
-                    SymbolButton(
-                        Icons.Rounded.Close, stringResource(R.string.studio_close),
-                        { onEvent(BridgeUiEvent.StudioClearVideo) }, color = ink, size = 22.dp, enabled = !state.isCreating,
-                    )
-                    Box {
-                        SymbolButton(
-                            Icons.Rounded.VideoLibrary, stringResource(R.string.studio_change),
-                            { isChoosing = true }, color = ink, size = 22.dp, enabled = !state.isCreating,
-                        )
-                        SourceMenu(isChoosing, { isChoosing = false }, onPickVideo, openBatch)
-                    }
-                }
-            },
-        )
+    val bar = @Composable { onDetails: (() -> Unit)? ->
+        CreateBar(state, { onEvent(BridgeUiEvent.BatchOpened) }, onDetails, { onEvent(BridgeUiEvent.StudioFixClicked) }) {
+            onEvent(BridgeUiEvent.StudioCreateMotionPhoto)
+        }
     }
-    if (video == null || plan == null) {
-        EmptyStudio(state, header, isWide, onPickVideo, openBatch)
-    } else {
-        // The pictures are read as they are in the file, and turned together with everything that shows them.
-        val edit = state.activeEdit
-        val shown = state.copy(
-            studioVideo = edit.turned(video),
-            studioRawCoverPreview = state.studioCoverPreview,
-            studioCoverPreview = remember(state.studioCoverPreview, edit.turn) { state.studioCoverPreview?.turned(edit.turn) },
-            studioFilmstrip = remember(state.studioFilmstrip, edit.turn) { state.studioFilmstrip.map { it.turned(edit.turn) } },
-        )
-        Workspace(shown, edit.turned(video), plan, header, onPickCollageVideo, onOpenInGallery, onEvent)
+    PageScaffold(
+        stringResource(R.string.app_name),
+        actions = { if (video != null) StudioActions(state, onPickVideo, openBatch, onEvent) },
+    ) {
+        if (video == null || plan == null) {
+            EmptyStudio(state, onPickVideo, openBatch)
+        } else {
+            // The pictures are read as they are in the file, and turned together with everything that shows them.
+            val edit = state.activeEdit
+            val shown = state.copy(
+                studioVideo = edit.turned(video),
+                studioRawCoverPreview = state.studioCoverPreview,
+                studioCoverPreview = remember(state.studioCoverPreview, edit.turn) { state.studioCoverPreview?.turned(edit.turn) },
+                studioFilmstrip = remember(state.studioFilmstrip, edit.turn) { state.studioFilmstrip.map { it.turned(edit.turn) } },
+            )
+            Workspace(shown, edit.turned(video), plan, bar, onPickCollageVideo, onOpenInGallery, onEvent)
+        }
     }
+}
+
+@Composable
+private fun StudioActions(
+    state: BridgeUiState,
+    onPickVideo: (VideoSource) -> Unit,
+    onOpenBatch: () -> Unit,
+    onEvent: (BridgeUiEvent) -> Unit,
+) {
+    var isChoosing by remember { mutableStateOf(false) }
+    val isFree = !state.isCreating
+    SymbolButton(
+        Icons.AutoMirrored.Rounded.Undo, stringResource(R.string.edit_undo),
+        { onEvent(BridgeUiEvent.StudioUndo) }, enabled = state.canUndo && isFree,
+    )
+    SymbolButton(
+        Icons.AutoMirrored.Rounded.Redo, stringResource(R.string.edit_redo),
+        { onEvent(BridgeUiEvent.StudioRedo) }, enabled = state.canRedo && isFree,
+    )
+    SymbolButton(
+        Icons.Rounded.VideoLibrary, stringResource(R.string.studio_change), { isChoosing = true }, enabled = isFree,
+    )
+    SymbolButton(
+        Icons.Rounded.Close, stringResource(R.string.studio_close), { onEvent(BridgeUiEvent.StudioClearVideo) }, enabled = isFree,
+    )
+    SourceMenu(isChoosing, { isChoosing = false }, onPickVideo, onOpenBatch)
 }
 
 private fun Bitmap.turned(turn: Turn): Bitmap = if (turn.isNone) {
@@ -228,25 +212,22 @@ private fun Bitmap.turned(turn: Turn): Bitmap = if (turn.isNone) {
 @Composable
 private fun EmptyStudio(
     state: BridgeUiState,
-    header: @Composable () -> Unit,
-    isWide: Boolean,
     onPickVideo: (VideoSource) -> Unit,
     onOpenBatch: () -> Unit,
 ) {
     var isOpen by rememberSaveable { mutableStateOf(false) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-        header()
         Column(
-            Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = if (isWide) 74.dp else 54.dp, bottom = 40.dp),
+            Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 48.dp, bottom = 40.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(22.dp),
         ) {
             Icon(MovingPhotoIcon, null, tint = App.colors.accent, modifier = Modifier.size(60.dp))
             Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(stringResource(R.string.empty_title), style = Type.title2, textAlign = TextAlign.Center)
+                Text(stringResource(R.string.empty_title), style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center)
                 Text(
                     stringResource(R.string.empty_subtitle),
-                    style = Type.subheadline, color = App.colors.secondary, textAlign = TextAlign.Center,
+                    style = MaterialTheme.typography.bodyMedium, color = App.colors.secondary, textAlign = TextAlign.Center,
                 )
             }
             if (state.isProbing) {
@@ -256,22 +237,21 @@ private fun EmptyStudio(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     CircularProgressIndicator(Modifier.size(32.dp), color = App.colors.secondary, strokeWidth = 3.dp)
-                    Text(stringResource(R.string.empty_reading), style = Type.subheadline, color = App.colors.secondary)
+                    Text(stringResource(R.string.empty_reading), style = MaterialTheme.typography.bodyMedium, color = App.colors.secondary)
                 }
             } else {
                 Column(Modifier.widthIn(max = 420.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    PillButton(
-                        stringResource(R.string.empty_choose), { onPickVideo(VideoSource.GALLERY) }, Modifier.fillMaxWidth(),
-                        style = PillStyle.PRIMARY, icon = Icons.Rounded.VideoLibrary, height = 56.dp, textStyle = Type.headline,
+                    ActionButton(
+                        stringResource(R.string.empty_choose), { onPickVideo(VideoSource.GALLERY) }, Modifier.fillMaxWidth(), isMain = true, icon = Icons.Rounded.VideoLibrary,
                     )
-                    PillButton(
+                    ActionButton(
                         stringResource(R.string.menu_files), { onPickVideo(VideoSource.FILES) }, Modifier.fillMaxWidth(),
-                        icon = Icons.Rounded.CreateNewFolder, height = 52.dp, textStyle = Type.subheadline.weight(FontWeight.SemiBold),
+                        icon = Icons.Rounded.CreateNewFolder,
                     )
                     TextButton(onOpenBatch, Modifier.fillMaxWidth().heightIn(min = 44.dp)) {
                         Text(
                             if (state.batchItems.isEmpty()) stringResource(R.string.batch_choose) else batchSummary(state),
-                            style = Type.subheadline, color = App.colors.accent,
+                            style = MaterialTheme.typography.bodyMedium, color = App.colors.accent,
                         )
                     }
                 }
@@ -300,109 +280,115 @@ private fun ErrorCard(message: String, modifier: Modifier = Modifier) =
 
 // Loaded video
 
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun Workspace(
     state: BridgeUiState,
     video: StudioVideoInfo,
     plan: StudioTrimPlan,
-    header: @Composable () -> Unit,
+    /** The bar at the lower edge. It opens the checks and options when they are not on the page. */
+    bar: @Composable (onDetails: (() -> Unit)?) -> Unit,
     onPickCollageVideo: (VideoSource) -> Unit,
     onOpenInGallery: (String) -> Unit,
     onEvent: (BridgeUiEvent) -> Unit,
 ) {
     val moment = rememberPlayedMoment(state, onEvent)
     var isFullscreen by rememberSaveable { mutableStateOf(false) }
-    // The page must not scroll away under a finger that is adjusting something.
+    var showsDetails by rememberSaveable { mutableStateOf(false) }
+    // The tools must not scroll away under a finger that is adjusting something.
     var isHeld by remember { mutableStateOf(false) }
     val hold: (Boolean) -> Unit = {
         isHeld = it
         onEvent(BridgeUiEvent.StudioHeld(it))
     }
-    val resultPlace = remember { BringIntoViewRequester() }
-    LaunchedEffect(state.studioCreatedResult?.historyId) {
-        if (state.studioCreatedResult != null) resultPlace.bringIntoView()
+    // A result or an error is shown at once, but only when it is new.
+    val news = state.studioCreatedResult?.historyId ?: state.studioError
+    var seen by rememberSaveable { mutableStateOf(news) }
+    LaunchedEffect(news) {
+        if (news != null && news != seen) showsDetails = true
+        seen = news
     }
 
-    val inspector = @Composable {
-        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            state.studioError?.let { ErrorCard(it) }
-            state.studioCreatedResult?.let { result ->
-                ResultCard(
-                    result,
-                    onOpenGallery = { onOpenInGallery(result.contentUri) },
-                    onSendToIphone = {
-                        onEvent(BridgeUiEvent.ScanSendExistingMotionPhoto(result.localCopyPath, result.contentUri))
-                    },
-                    modifier = Modifier.bringIntoViewRequester(resultPlace),
-                )
-            }
-            state.studioReadiness?.let { report ->
-                ChecksCard(
-                    report, video, plan, state.studioMotion,
-                    fix = lockScreenFix(video, plan, state.activeEdit, state.studioKeepOriginal),
-                    keepsOriginal = state.studioKeepOriginal,
-                    enabled = !state.isCreating, onFix = { onEvent(BridgeUiEvent.StudioFixClicked) },
-                )
-            }
-            OutputCard(state, video, onEvent)
-        }
+    val stage = @Composable { modifier: Modifier -> Stage(state, video, plan, moment, { isFullscreen = true }, onEvent, hold, modifier) }
+    val tools = @Composable { modifier: Modifier ->
+        ToolsCard(state, video, plan, moment, isHeld, onPickCollageVideo, onEvent, hold, modifier)
     }
-    val bar = @Composable { CreateBar(state, { onEvent(BridgeUiEvent.BatchOpened) }) { onEvent(BridgeUiEvent.StudioCreateMotionPhoto) } }
-
     BoxWithConstraints(Modifier.fillMaxSize()) {
         // The width that is really free decides, not the kind of device.
-        val hasTwoColumns = maxWidth >= 760.dp
-        val stageHeight = if (hasTwoColumns) {
-            ((maxHeight - BAR_HEIGHT) * 0.46f).coerceIn(260.dp, 400.dp)
-        } else {
-            ((maxHeight - BAR_HEIGHT) * 0.4f).coerceIn(230.dp, 350.dp)
-        }
-        val main = @Composable {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                StageCard(state, video, plan, moment, stageHeight, { isFullscreen = true }, onEvent, hold)
-                ToolsCard(state, video, plan, moment, onPickCollageVideo, onEvent, hold)
-            }
-        }
-        if (hasTwoColumns) {
+        if (maxWidth >= 760.dp) {
             val inspectorWidth = (maxWidth * 0.37f).coerceIn(312.dp, 372.dp)
-            Column {
-                header()
-                Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                    Box(
-                        Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState(), enabled = !isHeld)
-                            .padding(start = 20.dp, top = 16.dp, bottom = 16.dp),
-                    ) { main() }
-                    Column(Modifier.width(inspectorWidth).fillMaxHeight()) {
-                        Box(
-                            Modifier.weight(1f).verticalScroll(rememberScrollState(), enabled = !isHeld)
-                                .padding(end = 20.dp, top = 16.dp, bottom = 16.dp),
-                        ) { inspector() }
-                        bar()
+            Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                StageAndTools(stage, tools, Modifier.weight(1f).padding(bottom = 16.dp))
+                Column(Modifier.width(inspectorWidth).fillMaxHeight()) {
+                    Box(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 16.dp)) {
+                        Details(state, video, plan, onOpenInGallery, onEvent)
                     }
+                    bar(null)
                 }
             }
         } else {
-            Column {
-                Column(
-                    Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState(), enabled = !isHeld),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    header()
-                    Column(
-                        Modifier.widthIn(max = 712.dp).padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        main()
-                        inspector()
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                StageAndTools(stage, tools, Modifier.weight(1f).widthIn(max = 712.dp).padding(start = 16.dp, end = 16.dp, bottom = 8.dp))
+                bar { showsDetails = true }
+            }
+            if (showsDetails) {
+                ModalBottomSheet({ showsDetails = false }) {
+                    Column(Modifier.verticalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, bottom = 24.dp)) {
+                        Text(
+                            stringResource(R.string.details_title), style = MaterialTheme.typography.titleLarge,
+                            modifier = Modifier.padding(bottom = 12.dp),
+                        )
+                        Details(state, video, plan, onOpenInGallery, onEvent)
                     }
                 }
-                bar()
             }
         }
     }
 
     if (isFullscreen) FullscreenPreview(state, video, plan, moment, onEvent) { isFullscreen = false }
+}
+
+/** Nothing here scrolls as a whole: the preview stays in view above the tools. */
+@Composable
+private fun StageAndTools(stage: @Composable (Modifier) -> Unit, tools: @Composable (Modifier) -> Unit, modifier: Modifier) =
+    BoxWithConstraints(modifier) {
+        // The whole timeline has to fit below the preview.
+        val stageHeight = min(maxHeight * 0.58f, maxHeight - TIMELINE_HEIGHT).coerceAtLeast(170.dp)
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            stage(Modifier.height(stageHeight))
+            tools(Modifier.weight(1f))
+        }
+    }
+
+/** The tools card with the timeline, and the space above it. */
+private val TIMELINE_HEIGHT = 286.dp
+
+/** Checks and options: beside the preview, or in a sheet on a phone. */
+@Composable
+private fun Details(
+    state: BridgeUiState,
+    video: StudioVideoInfo,
+    plan: StudioTrimPlan,
+    onOpenInGallery: (String) -> Unit,
+    onEvent: (BridgeUiEvent) -> Unit,
+) = Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    state.studioError?.let { ErrorCard(it) }
+    state.studioCreatedResult?.let { result ->
+        ResultCard(
+            result,
+            onOpenGallery = { onOpenInGallery(result.contentUri) },
+            onSendToIphone = { onEvent(BridgeUiEvent.ScanSendExistingMotionPhoto(result.localCopyPath, result.contentUri)) },
+        )
+    }
+    state.studioReadiness?.let { report ->
+        ChecksCard(
+            report, video, plan, state.studioMotion,
+            fix = lockScreenFix(video, plan, state.activeEdit, state.studioKeepOriginal),
+            keepsOriginal = state.studioKeepOriginal,
+            enabled = !state.isCreating, onFix = { onEvent(BridgeUiEvent.StudioFixClicked) },
+        )
+    }
+    OutputCard(state, video, onEvent)
 }
 
 @Composable
@@ -411,11 +397,13 @@ private fun ToolsCard(
     video: StudioVideoInfo,
     plan: StudioTrimPlan,
     moment: PlayedMoment?,
+    isHeld: Boolean,
     onPickCollageVideo: (VideoSource) -> Unit,
     onEvent: (BridgeUiEvent) -> Unit,
     onHold: (Boolean) -> Unit,
-) = AppCard(spacing = 10.dp) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
+    modifier: Modifier,
+) = ElevatedCard(modifier.fillMaxWidth()) {
+    Row(Modifier.padding(start = 12.dp, end = 4.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         Segmented(
             listOf(
                 StudioTool.TIMELINE to stringResource(R.string.tool_timeline),
@@ -426,33 +414,37 @@ private fun ToolsCard(
             onSelect = { onEvent(BridgeUiEvent.StudioToolSelected(it)) },
             modifier = Modifier.weight(1f),
         )
-        HelpTip(
-            when (state.studioTool) {
-                StudioTool.TIMELINE -> R.string.timeline_help
-                StudioTool.FRAMING -> R.string.framing_help
-                StudioTool.MOTION -> R.string.motion_help
-            },
-        )
+        if (state.studioTool == StudioTool.TIMELINE) {
+            HelpTip(R.string.timeline_help, R.string.best_moment_hint)
+        } else {
+            HelpTip(if (state.studioTool == StudioTool.FRAMING) R.string.framing_help else R.string.motion_help)
+        }
     }
 
-    if (state.studioTool == StudioTool.TIMELINE) {
-        TimelineTools(state, video, plan, onEvent, onHold)
-        return@AppCard
-    }
-    // "Keep original video" copies the video as it is, so nothing here applies to it.
-    if (state.studioKeepOriginal) {
-        Text(stringResource(R.string.tool_keeps_original), style = Type.caption, color = App.colors.secondary)
-    }
-    val enabled = !state.studioKeepOriginal && !state.isCreating
-    Box(Modifier.alpha(if (state.studioKeepOriginal) 0.45f else 1f)) {
-        if (state.studioTool == StudioTool.FRAMING) {
-            var isChoosing by remember { mutableStateOf(false) }
-            FramingTools(state, video, enabled, { isChoosing = true }, onEvent, onHold)
-            Box(Modifier.align(Alignment.TopEnd).padding(top = 60.dp)) {
+    Column(
+        // Every tool starts at its top.
+        Modifier.weight(1f).verticalScroll(key(state.studioTool) { rememberScrollState() }, enabled = !isHeld)
+            .padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        if (state.studioTool == StudioTool.TIMELINE) {
+            // Another video starts with its own view.
+            key(video.uriString) { TimelineTools(state, video, plan, onEvent, onHold) }
+            return@Column
+        }
+        // "Keep original video" copies the video as it is, so nothing here applies to it.
+        if (state.studioKeepOriginal) {
+            Text(stringResource(R.string.tool_keeps_original), style = MaterialTheme.typography.bodySmall, color = App.colors.secondary)
+        }
+        val enabled = !state.studioKeepOriginal && !state.isCreating
+        Box(Modifier.alpha(if (state.studioKeepOriginal) 0.45f else 1f)) {
+            if (state.studioTool == StudioTool.FRAMING) {
+                var isChoosing by remember { mutableStateOf(false) }
+                FramingTools(state, video, enabled, { isChoosing = true }, onEvent, onHold)
                 SourceMenu(isChoosing, { isChoosing = false }, onPickCollageVideo)
+            } else {
+                MotionTools(state, plan, moment, enabled, onEvent, onHold)
             }
-        } else {
-            MotionTools(state, plan, moment, enabled, onEvent, onHold)
         }
     }
 }
@@ -465,106 +457,33 @@ private fun TimelineTools(
     onEvent: (BridgeUiEvent) -> Unit,
     onHold: (Boolean) -> Unit,
 ) {
-    val total = video.durationMs / 1000.0
-    val shortest = minOf(StudioTrimDefaults.MIN_CLIP_MS / 1000.0, total)
-    val longest = minOf(state.activeEdit.longestClipMs / 1000.0, total)
-    val start = plan.startMs / 1000.0
-    val main = plan.keyframeMs / 1000.0
-    val hold: (Boolean) -> Unit = {
-        onHold(it)
-        onEvent(BridgeUiEvent.StudioScrubbing(it))
-    }
-
+    val range = state.trimRange(video)
     ClipTrimmer(
-        ClipTrim(total, shortest, longest, video.fps),
-        ClipTrim.Span(start, plan.endMs / 1000.0),
-        main,
-        isIdeal = state.studioReadiness?.checks?.any { it.id == "duration" && it.status == CheckStatus.PASS } == true,
+        range,
+        plan.trimClip(),
+        state.wakeWindow(plan),
         filmstrip = state.studioFilmstrip,
-        waveform = if (state.studioRemoveSound) emptyList() else state.studioWaveform,
-        onChange = { span, part -> onEvent(BridgeUiEvent.StudioRangeChanged(span, part)) },
-        onHold = hold,
-    )
-
-    // A video hardly longer than the clip leaves nothing to choose.
-    if (video.durationMs > 3500) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        waveform = if (state.studioRemoveSound || state.cannotHaveSound) emptyList() else state.studioWaveform,
+        enabled = !state.isCreating,
+        feel = { clip, part -> state.feel(range, clip, part) },
+        onChange = { clip, part -> onEvent(BridgeUiEvent.StudioClipChanged(clip, part)) },
+        onHold = {
+            onHold(it)
+            onEvent(BridgeUiEvent.StudioScrubbing(it))
+        },
+    ) {
+        // A video hardly longer than the clip leaves nothing to choose.
+        if (video.durationMs > 3500) {
             TextButton(
                 { onEvent(BridgeUiEvent.StudioFindBestMoment) },
-                Modifier.heightIn(min = 44.dp),
                 enabled = !state.isFindingMoment && !state.isCreating && !state.isBatchRunning,
-                contentPadding = PaddingValues(horizontal = 4.dp),
-                colors = ButtonDefaults.textButtonColors(contentColor = App.colors.accent),
             ) {
                 Text(
-                    stringResource(if (state.isFindingMoment) R.string.best_moment_searching else R.string.best_moment),
-                    style = Type.subheadline.weight(FontWeight.Medium),
+                    state.bestMomentNote
+                        ?: stringResource(if (state.isFindingMoment) R.string.best_moment_searching else R.string.best_moment),
+                    maxLines = 1,
                 )
             }
-            HelpTip(R.string.best_moment_hint)
-            Text(
-                state.bestMomentNote.orEmpty(), style = Type.caption, color = App.colors.secondary,
-                textAlign = TextAlign.End, maxLines = 2, modifier = Modifier.weight(1f),
-            )
         }
     }
-
-    Column {
-        val label = stringResource(R.string.timeline_main)
-        val frameStepMs = (1000.0 / video.fps.coerceAtLeast(1.0)).roundToLong().coerceAtLeast(1L)
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(label, style = Type.subheadline.weight(FontWeight.Medium), modifier = Modifier.weight(1f))
-            Box(
-                Modifier.size(34.dp, 30.dp).clip(RoundedCornerShape(8.dp)).background(App.colors.well)
-                    .clickable(role = Role.Button) {
-                        val next = (plan.keyframeMs - frameStepMs).coerceIn(plan.startMs, plan.endMs)
-                        onEvent(BridgeUiEvent.StudioKeyframeChanged(next))
-                    },
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(Icons.Rounded.ChevronLeft, stringResource(R.string.timeline_frame_prev), tint = App.colors.accent, modifier = Modifier.size(18.dp))
-            }
-            Text(
-                "${ClipTrim.timeText(main)} (+${ClipTrim.shortText(plan.keyframeOffsetSec)})",
-                style = Type.subheadline.digits().weight(FontWeight.SemiBold),
-                color = App.colors.secondary,
-            )
-            Box(
-                Modifier.size(34.dp, 30.dp).clip(RoundedCornerShape(8.dp)).background(App.colors.well)
-                    .clickable(role = Role.Button) {
-                        val next = (plan.keyframeMs + frameStepMs).coerceIn(plan.startMs, plan.endMs)
-                        onEvent(BridgeUiEvent.StudioKeyframeChanged(next))
-                    },
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(Icons.Rounded.ChevronRight, stringResource(R.string.timeline_frame_next), tint = App.colors.accent, modifier = Modifier.size(18.dp))
-            }
-        }
-        AppSlider(
-            value = if (plan.clipDurationMs > 0) plan.keyframeOffsetMs.toFloat() / plan.clipDurationMs else 0f,
-            onChange = {
-                onEvent(BridgeUiEvent.StudioKeyframeChanged(plan.startMs + (it.toDouble() * plan.clipDurationMs).roundToLong()))
-            },
-            label = label,
-            valueText = ClipTrim.timeText(main),
-            color = App.colors.yellow,
-            onHold = hold,
-        )
-    }
-
-    MotionPad(
-        lengthSec = plan.clipDurationMs / 1000.0,
-        minSec = shortest,
-        maxSec = longest,
-        mainSec = plan.keyframeOffsetSec,
-        fps = video.fps,
-        onChange = { length, mainOffset ->
-            onEvent(
-                BridgeUiEvent.StudioDurationAndKeyframeChanged(
-                    (length * 1000).roundToLong(), plan.startMs + (mainOffset * 1000).roundToLong(),
-                ),
-            )
-        },
-        onHold = hold,
-    )
 }

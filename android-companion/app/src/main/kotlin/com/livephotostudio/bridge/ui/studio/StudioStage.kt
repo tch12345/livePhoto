@@ -32,22 +32,20 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.unit.dp
 import com.livephotostudio.bridge.domain.ClipEdit
-import com.livephotostudio.core.PanelFraming
-import com.livephotostudio.core.PixelRect
 import com.livephotostudio.bridge.domain.StudioCanvas
 import com.livephotostudio.bridge.domain.StudioPreviewMode
 import com.livephotostudio.bridge.domain.StudioTrimPlan
 import com.livephotostudio.bridge.domain.StudioVideoInfo
-import com.livephotostudio.bridge.domain.LockScreen
 import com.livephotostudio.bridge.domain.sourceMoment
-import com.livephotostudio.core.placePicture
-import com.livephotostudio.core.WakeFit
-import com.livephotostudio.core.timedClip
 import com.livephotostudio.bridge.media.blurredBackdrop
 import com.livephotostudio.bridge.ui.BridgeUiEvent
 import com.livephotostudio.bridge.ui.BridgeUiState
 import com.livephotostudio.bridge.ui.StudioPlayback
 import com.livephotostudio.bridge.ui.theme.App
+import com.livephotostudio.core.PanelFraming
+import com.livephotostudio.core.PixelRect
+import com.livephotostudio.core.placePicture
+import com.livephotostudio.core.timedClip
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -77,15 +75,9 @@ internal fun rememberPlayedMoment(state: BridgeUiState, onEvent: (BridgeUiEvent)
         val wake = if (wakes) WAKE_SEC else 0.0
         val settle = if (wakes) SETTLE_SEC else 0.0
         val cover = playback.clips.first().times.last()
-        val sourceDurSec = (latest.studioPlan?.clipDurationMs ?: 1500L) / 1000.0
-        val clip = timedClip(latest.activeEdit.timing(sourceDurSec, cover))
-        val isWakePack = latest.activeEdit.wakeFit == WakeFit.WAKE
-        val writtenFps = when {
-            clip.condenses -> ClipEdit.LIMITS.wakeFps
-            latest.activeEdit.changesSpeed -> LockScreen.LIMITS.maxFps
-            else -> latest.studioVideo?.fps?.takeIf { it > 0 } ?: 30.0
-        }
-        val lockWindow = if (isWakePack) max(0.05, cover) else min((14.0 / writtenFps) * clip.timeScale, max(0.05, cover))
+        val plan = latest.studioPlan ?: return@LaunchedEffect
+        val clip = timedClip(latest.activeEdit.timing(plan.clipDurationMs / 1000.0, cover))
+        val lockWindow = min(latest.wakeWindow(plan), max(0.05, cover))
         val wakeStart = (cover - lockWindow).coerceAtLeast(0.0)
         val playDur = if (wakes) 1.15 else cover / clip.timeScale
         do {

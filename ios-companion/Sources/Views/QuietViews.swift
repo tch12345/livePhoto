@@ -2,11 +2,11 @@ import SwiftUI
 
 /// "?" button that keeps a long explanation one tap away, so the screen itself shows one short line.
 struct HelpTip: View {
-    let key: String
+    let keys: [String]
     @State private var isShowing = false
 
-    init(_ key: String) {
-        self.key = key
+    init(_ keys: String?...) {
+        self.keys = keys.compactMap { $0 }
     }
 
     var body: some View {
@@ -31,7 +31,7 @@ struct HelpTip: View {
     }
 
     private var explanation: some View {
-        Text(L10n.tr(key))
+        Text(keys.map { L10n.tr($0) }.joined(separator: "\n\n"))
             .font(.subheadline)
             .fixedSize(horizontal: false, vertical: true)
             .padding(16)

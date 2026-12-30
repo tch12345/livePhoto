@@ -42,17 +42,15 @@
 "studio.timeline.end" = "End";
 "studio.timeline.clipA11y" = "Clip range";
 "studio.timeline.cover" = "Main Frame";
-"studio.timeline.coverA11y" = "Cover still frame";
-
-/* 2D X-Y Live Animation Pad */
-"xypad.passZone" = "Best for Lock Screen";
-"xypad.axisX" = "Main frame →";
-"xypad.axisY" = "↑ Length";
-"xypad.a11y" = "2D Live Photo animation pad. Drag horizontally for cover frame and vertically for duration.";
-"xypad.preset.snappy" = "Short 1.8s";
-"xypad.preset.balanced" = "Medium 2.5s";
-"xypad.preset.cinema" = "Long 3.0s";
-"xypad.help" = "Drag a blue handle to change the start or end, or the bar between them to move the whole clip. On the green pad, drag the dot: right for a later main frame, up for a longer clip. The green area is best for the Lock Screen (1.5–3.0s). The motion stops at the main frame.";
+"studio.timeline.frameBack" = "−1 frame";
+"studio.timeline.frameOn" = "+1 frame";
+"studio.timeline.help" = "Drag the yellow grip to choose the main frame, a blue handle to change the start or end, or the space between them to move the whole clip. Yellow is what the Lock Screen plays. Drag beside the clip to scroll and use two fingers to zoom. The frame buttons move the part you touched last. A clip of 1.5–3.0s suits the Lock Screen best.";
+"curve.axisStrength" = "↑ Strength";
+"curve.axisCover" = "Main frame →";
+"curve.safeArea" = "Safe area";
+"studio.details.title" = "Checks and Options";
+"studio.details.done" = "Done";
+"autofix.short" = "Fix";
 
 /* Studio Readiness & Pass Indicator */
 "verdict.pass" = "Ready for Lock Screen";
@@ -368,6 +366,7 @@
 "check.condense.warn.detail" = "Fast — best on steady scenes; shaky clips may fail";
 "check.condense.fail.detail" = "Too fast — iPhone Lock Screen may refuse motion";
 "fitWake.hint" = "All condenses your clip (up to 15s) into your chosen 1.5–3.0s target at 24 fps (widest 0.58s Lock Screen window). Wake packs your clip (with curve) directly into the yellow Lock Screen window. Sound is omitted.";
+"fitWake.note" = "Plays fast when held in Photos; Lock Screen stretches it into smooth motion.";
 "recent.addToPhotos" = "Add to Photos";
 "recent.moreA11y" = "More for %@";
 "recent.working" = "Working…";

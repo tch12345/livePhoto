@@ -4,9 +4,7 @@ import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.LocalContentColor
-import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
@@ -19,9 +17,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.sp
 
-/** Native Material 3 semantic palette derived from dynamic color (Android 12+) or darkroom fallback. */
+/** The roles of the Material 3 scheme by the names this app uses, and the colours of the verdicts. Derived from dynamic color (Android 12+) or darkroom fallback. */
 @Immutable
 data class Palette(
     val page: Color,
@@ -35,11 +32,6 @@ data class Palette(
     val yellow: Color,
     val orange: Color,
     val red: Color,
-    /** Subtle tonal button and track fills. */
-    val fill: Color,
-    val segment: Color,
-    val switchOff: Color,
-    val separator: Color,
 )
 
 private val FallbackLightScheme = lightColorScheme(
@@ -101,29 +93,9 @@ private fun ColorScheme.toPalette(darkTheme: Boolean): Palette = Palette(
     yellow = if (darkTheme) Color(0xFFFFD54F) else Color(0xFFD99B00),
     orange = if (darkTheme) Color(0xFFFFA726) else Color(0xFFE37400),
     red = error,
-    fill = surfaceContainerHighest,
-    segment = secondaryContainer,
-    switchOff = outlineVariant,
-    separator = outlineVariant.copy(alpha = 0.65f),
 )
 
 private val LocalPalette = staticCompositionLocalOf { FallbackLightScheme.toPalette(false) }
-
-/** Material 3 typography scale mapped cleanly for media tools. */
-object Type {
-    private fun style(size: Int, line: Int, weight: FontWeight = FontWeight.Normal) =
-        TextStyle(fontSize = size.sp, lineHeight = line.sp, fontWeight = weight)
-
-    val largeTitle = style(28, 36, FontWeight.SemiBold)
-    val title2 = style(22, 28, FontWeight.SemiBold)
-    val title3 = style(18, 24, FontWeight.SemiBold)
-    val headline = style(16, 22, FontWeight.SemiBold)
-    val body = style(15, 22)
-    val subheadline = style(14, 20)
-    val footnote = style(13, 18)
-    val caption = style(12, 16)
-    val caption2 = style(11, 14)
-}
 
 fun TextStyle.weight(weight: FontWeight) = copy(fontWeight = weight)
 
@@ -149,27 +121,7 @@ fun LivePhotoBridgeTheme(
         darkTheme -> FallbackDarkScheme
         else -> FallbackLightScheme
     }
-    val palette = scheme.toPalette(darkTheme)
-    MaterialTheme(
-        colorScheme = scheme,
-        typography = Typography(
-            headlineMedium = Type.largeTitle,
-            headlineSmall = Type.title2,
-            titleLarge = Type.title3,
-            titleMedium = Type.headline,
-            bodyLarge = Type.body,
-            bodyMedium = Type.subheadline,
-            bodySmall = Type.caption,
-            labelLarge = Type.subheadline.weight(FontWeight.SemiBold),
-            labelMedium = Type.caption.weight(FontWeight.Medium),
-            labelSmall = Type.caption2.weight(FontWeight.Medium),
-        ),
-    ) {
-        CompositionLocalProvider(
-            LocalPalette provides palette,
-            LocalContentColor provides palette.label,
-            LocalTextStyle provides Type.body,
-            content = content,
-        )
+    MaterialTheme(colorScheme = scheme) {
+        CompositionLocalProvider(LocalPalette provides scheme.toPalette(darkTheme), LocalContentColor provides scheme.onSurface, content = content)
     }
 }

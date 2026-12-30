@@ -100,6 +100,7 @@
       state.activeFramingPreset = null;
       state.waveform = [];
       state.timelineZoom = 1;
+      state.timelineStart = null;
       state.comparingOriginal = false;
       state.rawPreviewUrl = null;
       state.turnedPreviewUrl = null;
@@ -372,6 +373,61 @@
     LP.renderPickButton();
   }
 
+  /**
+   * While a handle is dragged the video itself stands on the moment under it. That is much quicker than reading a picture
+   * for every place. It seeks once at a time and always goes on to the newest place.
+   */
+  const scrub = { isOn: false, wanted: null, isSeeking: false };
+
+  const isScrubbing = () => scrub.isOn;
+
+  function startScrub() {
+    if (scrub.isOn || !state.metadata) return;
+    stopPreviewPlayback();
+    scrub.isOn = true;
+  }
+
+  async function scrubTo(sec) {
+    // The page plays a file as it is, so a turned video or a collage still needs pictures.
+    if (!isTauri() || !dom.collageStage.hidden || LP.isTurned() || state.comparingOriginal) {
+      debouncedFramePreview(state.keyframeSec);
+      return;
+    }
+    scrub.wanted = sec;
+    if (scrub.isSeeking) return;
+    scrub.isSeeking = true;
+    const id = state.playId;
+    const video = dom.previewVideo;
+    try {
+      const src = window.__TAURI__.core.convertFileSrc(state.metadata.path);
+      if (video.src !== src) video.src = src;
+      while (scrub.wanted !== null && id === state.playId) {
+        const next = scrub.wanted;
+        scrub.wanted = null;
+        await seekVideo(video, next);
+        if (id === state.playId) video.hidden = false;
+      }
+    } catch (err) {
+      console.warn('scrubbing failed:', err);
+      if (id === state.playId) {
+        video.hidden = true;
+        debouncedFramePreview(state.keyframeSec);
+      }
+    } finally {
+      scrub.isSeeking = false;
+    }
+  }
+
+  /** Reads the exact main frame, and takes the video away once it is there. */
+  async function endScrub() {
+    if (!scrub.isOn) return;
+    scrub.isOn = false;
+    scrub.wanted = null;
+    const id = state.playId;
+    await requestFramePreview(state.keyframeSec);
+    if (id === state.playId && !scrub.isOn) dom.previewVideo.hidden = true;
+  }
+
   /** How long to play, counted from the start of the clip. */
   function previewLength(toVideoEnd) {
     if (toVideoEnd) return state.metadata.duration_sec - 0.05 - state.startSec;
@@ -598,7 +654,7 @@
     openVideoDialog, findBestMoment, renderBestMoment, startingClip, loadVideoPath,
     loadFilmstrip, loadWaveform, renderWaveform, requestFramePreview, collageStillSec,
     refreshCollageStills, refreshPanelStill, debouncedPanelStill, setRate,
-    stopPreviewPlayback, previewLength, pause,
+    stopPreviewPlayback, isScrubbing, startScrub, scrubTo, endScrub, previewLength, pause,
     videoEvent, seekVideo, playPreview, playOnce, replayMotion, setLoopPreview,
     debouncedFramePreview, debouncedEvaluateWallpaper, evaluateSoon, debouncedAnalyzeMotion,
   });

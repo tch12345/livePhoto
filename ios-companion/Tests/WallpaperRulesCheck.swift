@@ -271,26 +271,26 @@ private enum WallpaperRulesCheck {
         }
         expect(receivedClip(total: 2.37, cover: 1.6, fps: 30).cover, 1.6, "received, the chosen cover stays")
 
-        // Trimmer
-        let trim = ClipTrim(total: 60, minLength: 0.5, maxLength: 6, fps: 30)
-        let clip = ClipTrim.Span(start: 10, end: 12.5)
-        for width in [CGFloat(230), 280, 600] { // the strip on a small iPhone, a large one and an iPad
-            let view = trim.closeUp(of: clip)
-            let startX = width * CGFloat((clip.start - view.start) / view.length), endX = width * CGFloat((clip.end - view.start) / view.length)
-            let touched = stride(from: CGFloat(-22), through: width + 22, by: 1).map { ClipTrim.part(at: $0, startX: startX, endX: endX) }
-            for part in [ClipTrim.Part.start, .end, .window] {
-                expect(touched.filter { $0 == part }.count >= 44, true, "trimmer, \(part) is 44 points wide at \(width)")
+        // Trimmer: the rules are tested in trim.rs, this is the way the app calls them.
+        let range = TrimRange(total: 60, minLength: 0.5, maxLength: 6, fps: 30)
+        let clip = TrimClip(start: 10, end: 12.5, cover: 12)
+        let view = trimOpeningView(clip: clip, total: range.total)
+        expect(trimViewShowing(view: view, moment: 11, total: 60), view, "trimmer, the view stays where it is")
+        for width in [230.0, 280, 600] { // the track on a small iPhone, a large one and an iPad
+            let x = { (sec: Double) in width * (sec - view.start) / (view.end - view.start) }
+            let places = TrimPlaces(start: x(clip.start), end: x(clip.end), cover: x(clip.cover))
+            for part in [TrimPart.start, .end, .cover] {
+                let touched = stride(from: -22, through: width + 22, by: 1).filter { trimPartAt(places: places, x: $0, onGrip: part == .cover) == part }
+                expect(touched.count >= (part == .cover ? 44 : 22), true, "trimmer, \(part) can be taken at \(width)")
             }
         }
-        expect(trim.hasOverview, true, "trimmer, a long video has the whole-video bar")
-        expect(ClipTrim(total: 1, minLength: 0.5, maxLength: 1, fps: 30).hasOverview, false, "trimmer, a tiny video needs none")
-        expect(trim.moved(clip, .window, by: 3), ClipTrim.Span(start: 13, end: 15.5), "trimmer, whole clip moves")
-        expect(trim.moved(clip, .window, by: 999).end, 60, "trimmer, stops at the end")
-        expect(trim.moved(clip, .window, by: -999).start, 0, "trimmer, stops at the start")
-        expect(trim.moved(clip, .start, by: 9), ClipTrim.Span(start: 12, end: 12.5), "trimmer, shortest clip")
-        expect(trim.moved(clip, .end, by: 9), ClipTrim.Span(start: 10, end: 16), "trimmer, longest clip")
-        expect(trim.moved(clip, .start, by: 0.04).start, 301.0 / 30, "trimmer, lands on a frame")
-        expect(trim.closeUp(of: ClipTrim.Span(start: 0, end: 2.5)).start, 0, "trimmer, close-up at the start")
+        expect(trimMoved(range: range, clip: clip, part: .window, by: 3), TrimClip(start: 13, end: 15.5, cover: 15), "trimmer, whole clip moves")
+        expect(trimMoved(range: range, clip: clip, part: .end, by: 9).length, 6, "trimmer, longest clip")
+        expect(trimStepped(range: range, clip: clip, part: .cover, frames: 1).time(of: .cover), 361.0 / 30, "trimmer, one frame")
+        let packed = ClipEdit(wakeFit: .wake).timing(duration: 2.5, cover: 2)
+        expect(wakeWindowSec(timing: packed, writtenFps: 24), 2, "trimmer, Wake plays everything before the main frame")
+        expect(trimFeel(range: range, clip: clip, part: .end, timing: ClipEdit().timing(duration: 2.5, cover: 2), writtenFps: 30),
+               TrimFeel(atLimit: false, idealLength: true, enoughLeadIn: true), "trimmer, feel")
         expect(ClipTrim.timeText(59.999), "01:00.00", "trimmer, time")
         expect([4.2, 64.2].map(ClipTrim.shortText), ["4.20s", "01:04.20"], "trimmer, short time")
 

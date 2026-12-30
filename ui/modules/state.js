@@ -86,6 +86,8 @@
     waveformId: 0,
     waveform: [],
     timelineZoom: 1,
+    /** Where the zoomed track starts, null to begin around the clip. */
+    timelineStart: null,
     safeAreaGuides: false,
     comparingOriginal: false,
     rawPreviewUrl: null,
@@ -311,6 +313,7 @@
     valSettle: $('val-settle'),
     wakeFitButtons: document.querySelectorAll('[data-wake-fit]'),
     wakeTargetRow: $('wake-target-row'),
+    wakeNote: $('wake-note'),
     rangeWakeTarget: $('range-wake-target'),
     valWakeTarget: $('val-wake-target'),
     valFitWake: $('val-fit-wake'),

@@ -7,6 +7,7 @@ pub mod read_size;
 pub mod source_info;
 pub mod storage;
 pub mod timing;
+pub mod trim;
 pub mod wallpaper;
 
 pub use framing::{drawn_rect, fit_zoom, limited_framing, panel_rects, panel_spans, PixelRect, MAX_ZOOM};
@@ -24,6 +25,7 @@ pub use read_size::read_divider;
 pub use source_info::{SourceInfo, StoredInfo, WriteOptions};
 pub use storage::{AppPaths, HistoryStore, SettingsStore, StorageError};
 pub use timing::ClipTiming;
+pub use trim::{lead_in_share, wake_window_sec, TrimClip, TrimFeel, TrimPart, TrimPlaces, TrimRange, TrimView};
 pub use wallpaper::{
     analyze_motion, enlarged_size, evaluate_clip, evaluate_wallpaper_readiness, fix_for_lock_screen, motion_penalty,
     Adaptation, ClipFix, ExportChoices, Verdict, finished_fps_status, is_too_heavy, high_res_cover_canvas, high_res_cover_size, lock_screen_fps, lock_screen_size,

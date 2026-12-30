@@ -43,7 +43,10 @@ Each of these cost time once. Do not undo the fixes.
 | **Apple's analyzer on the Mac is not complete** | In macOS 27.3 `+[VCPSettlingEffectAnalyzer getSettlingEffectTimeRange:]` always returns an invalid range, so it answers `settlingEffectInvalidTimeRange` even for an iPhone's own photo. The real algorithm is only in iOS. Never call the audit "the same as Apple" |
 | **Moving the picture or moving the crop** | A positive offset moves the picture right and down. FFmpeg's `crop` moves the window instead, so the sign is the opposite: `(iw-ow)/2 - offset`. With `+` the export moves the other way than the preview |
 | **Dragging inside a SwiftUI `ScrollView`** | The page scrolls away under the finger. Use `highPriorityGesture`, switch scrolling off while the finger is down, and keep that state in `@GestureState`: `onEnded` is not called when iOS cancels a touch, so scrolling would stay off. See `ClipTrimmer.swift` |
-| **The page jumped while dragging the 2D pad (iPhone)** | The whole-video bar in `ClipTrimmer` was shown or hidden by the clip length, which the pad changes, so everything below it moved under the finger. Never add or remove a view because of a value that is being dragged |
+| **The page jumped while dragging (iPhone)** | A bar was shown or hidden by the clip length, which the finger was changing, so everything below it moved. Never add or remove a view because of a value that is being dragged. The verdict line keeps one height in every state |
+| **The track jumped when a handle was released** | The view was centred on the clip again after every drag. It may move only to keep the handle in view, or when something else moved the clip (`trim_view_showing`, `trim_view_showing_clip`) |
+| **The phone buzzed all the time while trimming** | `selectionChanged()` ran for every frame. Tap only when a value of `TrimFeel` changes |
+| **A small preview squeezed the clock (iPhone)** | The Lock Screen drawing had fixed heights and pushed the phone out of shape. Draw it at one size and scale it |
 | **Rendering on Android** | Never call `eglTerminate`: the UI shares the display. Set `KEY_ROTATION` to 0 and rotate in the shader. Set `KEY_ALLOW_FRAME_DROP` to 0 and wait for every SurfaceTexture frame, or frames go missing |
 | **Cover in other colours than the movie** | The iPhone app took the cover from a BT.2020 source as it was, but encoded the movie in Rec. 709. The iPhone refused all of them ("Interpolation is gated (brightness)"). The cover of an encoded movie must come from the same decoded frame, in the same colours |
 | **Received Android photos were copied as they were** | A phone's own photo looks different from its video (brightness, crop), so iOS refused it ("gated (brightness)"), and shaky or long videos failed too. Every received photo was still marked "wallpaper ready". `LivePhotoAssembler` now uses the Studio's own engine (`VideoStudioEngine`) with a frame of the video as the photo; the switch "Fit for Lock Screen" turns that off. Judged on an iPhone, 28 December 2026: old code 3 of 5 refused, new code 5 of 5 passed. Never write a second converter for a new way in |
@@ -112,7 +115,8 @@ Update this list when the user confirms something.
 - "Create Live Photo" in the Finder menu.
 - The newer Android and iPhone screens (batch, undo, tools, direction) with real fingers, pickers and share sheets.
 - Framing, collage and motion on a real Android device: only the drawing and timing were checked, on a Mac with fake codecs.
-- Dragging and pinching the picture in the iPhone app.
+- Dragging and pinching the picture in the iPhone app, the new trimmer and its taps on real phones.
+- How the Material 3 Android screens look: they compile and their logic is tested, but nobody has seen them on a device yet.
 - AirDrop to an iPhone, and import into Photos.
 - HDR: on the Mac and in the iPhone code a generated HLG clip keeps its brightness, and cover and movie match (28 December 2026). Not checked:
   a real HDR recording as a wallpaper, HDR on Android devices, and the Windows filters until the Windows job in CI has passed.

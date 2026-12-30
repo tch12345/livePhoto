@@ -80,6 +80,11 @@ struct StudioInspectorView: View {
 
     private var outputModeCard: some View {
         VStack(alignment: .leading, spacing: 0) {
+            if let meta = viewModel.metadata {
+                Text(videoLine(meta))
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
             SwitchRow(L10n.tr("studio.mode.title"), helpKey: "studio.mode.help", isOn: $viewModel.losslessPassthrough)
             Text(
                 viewModel.willReencodeForLockScreen
@@ -110,6 +115,18 @@ struct StudioInspectorView: View {
         }
         .disabled(viewModel.isCreating)
         .quietCard()
+    }
+
+    private func videoLine(_ meta: StudioVideoMetadata) -> String {
+        var parts = [
+            "\(viewModel.shownSize.width)×\(viewModel.shownSize.height)",
+            L10n.tr("studio.meta.fps", meta.fps),
+            meta.codec.uppercased(),
+            ClipTrim.timeText(meta.durationSec)
+        ]
+        if meta.isHDR { parts.append("HDR") }
+        if meta.hasAudio { parts.append(L10n.tr("studio.meta.audio")) }
+        return parts.joined(separator: " · ")
     }
 
     // MARK: - Result
@@ -238,31 +255,20 @@ struct StudioInspectorView: View {
 struct StudioCreateBar: View {
     @ObservedObject var viewModel: StudioViewModel
     @ObservedObject var recentStore: RecentStore
+    /// Opens the checks and options. nil when they are on the page already.
+    let onDetails: (() -> Void)?
 
     var body: some View {
-        VStack(spacing: 8) {
+        VStack(spacing: 6) {
             if viewModel.isCreating {
                 Text(viewModel.creationStatus)
                     .font(.subheadline)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                 ProgressView(value: viewModel.creationProgress, total: 1.0)
                     .progressViewStyle(.linear)
-                    .frame(minHeight: 32)
+                    .frame(minHeight: 50)
             } else {
-                if let report = viewModel.readiness {
-                    HStack(spacing: 8) {
-                        Image(systemName: report.verdict.symbolName)
-                            .foregroundStyle(report.verdict.color)
-                        Text(report.verdict.label)
-                            .font(.subheadline.weight(.semibold))
-                        Spacer(minLength: 4)
-                        Text("\(report.score)/100")
-                            .font(.caption.monospacedDigit())
-                            .foregroundStyle(.secondary)
-                            .accessibilityLabel(L10n.tr("verdict.scoreA11y", report.score))
-                    }
-                    .accessibilityElement(children: .combine)
-                }
+                if let report = viewModel.readiness { verdict(report) }
 
                 Button {
                     Task {
@@ -278,10 +284,74 @@ struct StudioCreateBar: View {
             }
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 10)
+        .padding(.vertical, 8)
         .frame(maxWidth: 680)
         .frame(maxWidth: .infinity)
         .background(.bar)
+    }
+
+    /// One line of the same height in every state, so nothing moves while a finger changes the clip.
+    @ViewBuilder
+    private func verdict(_ report: WallpaperReadinessReport) -> some View {
+        let problem = report.checks.first { $0.status == .fail } ?? report.checks.first { $0.status == .warn }
+        if let onDetails {
+            HStack(spacing: 8) {
+                Button(action: onDetails) {
+                    // The problem itself says more than "with a warning".
+                    Group {
+                        if let error = viewModel.errorMessage {
+                            Label(error, systemImage: "exclamationmark.triangle.fill")
+                                .font(.subheadline)
+                                .foregroundStyle(Color.red)
+                                .lineLimit(1)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        } else {
+                            line(report, text: problem?.title ?? report.verdict.label, symbol: "chevron.up")
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                    .frame(minHeight: 44)
+                    .background((viewModel.errorMessage == nil ? report.verdict.color : .red).opacity(0.14), in: Capsule())
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint(L10n.tr("studio.details.title"))
+                if problem != nil, viewModel.autoAdjustPlan?.hasChanges == true {
+                    Button { viewModel.applyAutoAdjust() } label: {
+                        Text(L10n.tr("autofix.short"))
+                            .font(.subheadline.weight(.semibold))
+                            .padding(.horizontal, 6)
+                            .frame(minHeight: 30)
+                    }
+                    .buttonStyle(.bordered)
+                    .buttonBorderShape(.capsule)
+                    .accessibilityLabel(L10n.tr("autofix.button"))
+                }
+            }
+            .frame(height: 44)
+        } else {
+            line(report, text: report.verdict.label, symbol: nil).frame(height: 30)
+        }
+    }
+
+    private func line(_ report: WallpaperReadinessReport, text: String, symbol: String?) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: report.verdict.symbolName)
+                .foregroundStyle(report.verdict.color)
+            Text(text)
+                .font(.subheadline.weight(.semibold))
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+            Spacer(minLength: 4)
+            Text("\(report.score)/100")
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(.secondary)
+                .accessibilityLabel(L10n.tr("verdict.scoreA11y", report.score))
+            if let symbol {
+                Image(systemName: symbol).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+            }
+        }
+        .accessibilityElement(children: .combine)
     }
 }
 

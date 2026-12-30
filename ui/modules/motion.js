@@ -7,7 +7,7 @@
   const { t } = I18n;
 
   const LP = window.LP;
-  const { PHONE_SHAPE, MAX_ZOOM, WAKE_WINDOW_SEC, NO_EDIT, invokeCommand, state, dom, clamp, round2 } = LP;
+  const { PHONE_SHAPE, MAX_ZOOM, WAKE_WINDOW_SEC, LOCK_SCREEN_LEAD_FRAMES, NO_EDIT, invokeCommand, state, dom, clamp, round2 } = LP;
   // =========================================================================
   // Fit and Motion
   // =========================================================================
@@ -297,6 +297,7 @@
       button.setAttribute('aria-pressed', String(active));
     });
     if (dom.wakeTargetRow) dom.wakeTargetRow.hidden = mode === 'off';
+    if (dom.wakeNote) dom.wakeNote.hidden = mode === 'off';
     if (dom.rangeWakeTarget) dom.rangeWakeTarget.value = String(target.toFixed(1));
     if (dom.valWakeTarget) dom.valWakeTarget.textContent = `${target.toFixed(1)}s`;
     const scale = LP.wakeTimeScale();
@@ -324,9 +325,11 @@
     const xRatio = clamp(offset / dur, 0, 1);
     const settle = clamp(state.edit.settle, 0, 0.8);
     const yRatio = settle / 0.8;
-    const fps = Math.max(1, LP.outputFps() || 30);
-    const safeRatio = clamp(14 / (fps * dur), 0.12, 0.85);
-    const inSafe = offset * fps >= 13.5;
+    // The same as `lead_in_share` in trim.rs. "Wake" packs everything before the main frame, so all of it is safe.
+    const safeRatio = LP.wakeFitMode() === 'wake'
+      ? 0
+      : Math.min(1, LOCK_SCREEN_LEAD_FRAMES / (Math.max(1, LP.writtenFps() || 30) * LP.wakeOutputDuration()));
+    const inSafe = offset / dur >= safeRatio - 0.001;
 
     const leftPct = xRatio * 100;
     const topPct = (1 - yRatio) * 100;

@@ -23,9 +23,14 @@ pub fn lock_screen_max_side(width: u32, height: u32) -> u32 {
 /// The length a Lock Screen clip should have.
 pub const IDEAL_MIN_SEC: f64 = 1.5;
 pub const IDEAL_MAX_SEC: f64 = 3.0;
+
+pub fn is_ideal_length(seconds: f64) -> bool {
+    (IDEAL_MIN_SEC - ROUNDING..=IDEAL_MAX_SEC + ROUNDING).contains(&seconds)
+}
+
 const LOCK_SCREEN_MIN_FPS: f64 = 24.0;
 /// How many frames before the cover are enough for the motion of the Lock Screen: 14, and one may be rounded away.
-const ENOUGH_LEAD_IN: f64 = 13.5;
+pub(crate) const ENOUGH_LEAD_IN: f64 = 13.5;
 /// Times from a page or a slider are rounded.
 const ROUNDING: f64 = 0.001;
 /// How far a frame rate may lie outside the range: a short clip can hold one frame more or less.

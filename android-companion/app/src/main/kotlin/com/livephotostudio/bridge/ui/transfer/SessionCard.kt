@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -39,11 +40,10 @@ import com.livephotostudio.bridge.domain.HostSessionInfo
 import com.livephotostudio.bridge.domain.LanEndpoint
 import com.livephotostudio.bridge.ui.BridgeUiEvent
 import com.livephotostudio.bridge.ui.BridgeUiState
+import com.livephotostudio.bridge.ui.components.ActionButton
 import com.livephotostudio.bridge.ui.components.AppCard
-import com.livephotostudio.bridge.ui.components.PillButton
 import com.livephotostudio.bridge.ui.components.Segmented
 import com.livephotostudio.bridge.ui.theme.App
-import com.livephotostudio.bridge.ui.theme.Type
 import com.livephotostudio.bridge.ui.theme.weight
 import kotlinx.coroutines.delay
 
@@ -57,10 +57,10 @@ internal fun SessionCard(state: BridgeUiState, session: HostSessionInfo, onEvent
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
                     stringResource(if (isSending) R.string.session_sending else R.string.session_receiving),
-                    style = Type.headline, modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f),
                 )
                 if (session.endpoints.size == 1) {
-                    Text(networkName(session.activeEndpoint), style = Type.caption, color = colors.secondary)
+                    Text(networkName(session.activeEndpoint), style = MaterialTheme.typography.bodySmall, color = colors.secondary)
                 }
             }
             if (session.endpoints.size > 1) {
@@ -105,19 +105,18 @@ internal fun SessionCard(state: BridgeUiState, session: HostSessionInfo, onEvent
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(
                             session.sharedFilename ?: stringResource(R.string.session_latest),
-                            style = Type.subheadline.weight(FontWeight.SemiBold), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.bodyMedium.weight(FontWeight.SemiBold), maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
-                        Text(status, style = Type.subheadline, color = ink)
+                        Text(status, style = MaterialTheme.typography.bodyMedium, color = ink)
                     }
                 }
             } else {
-                Text(status, style = Type.subheadline, color = ink, textAlign = TextAlign.Center)
+                Text(status, style = MaterialTheme.typography.bodyMedium, color = ink, textAlign = TextAlign.Center)
             }
 
             LinkBox(session.shareUrl)
-            PillButton(
-                stringResource(R.string.session_stop), { onEvent(BridgeUiEvent.StopHostSession) }, Modifier.fillMaxWidth(),
-                height = 50.dp, textStyle = Type.body, color = colors.red,
+            ActionButton(
+                stringResource(R.string.session_stop), { onEvent(BridgeUiEvent.StopHostSession) }, Modifier.fillMaxWidth(), color = colors.red,
             )
         }
     }
@@ -144,17 +143,16 @@ private fun LinkBox(link: String) {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
-            shortLink(link), style = Type.caption2.copy(fontFamily = FontFamily.Monospace),
+            shortLink(link), style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
             color = App.colors.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
         )
         Box {
-            PillButton(
+            ActionButton(
                 stringResource(if (isCopied) R.string.session_copied else R.string.session_copy),
                 onClick = {
                     clipboard.setText(AnnotatedString(link))
                     copies += 1
                 },
-                textStyle = Type.caption.weight(FontWeight.SemiBold),
             )
         }
     }

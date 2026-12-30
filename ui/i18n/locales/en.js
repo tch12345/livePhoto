@@ -448,6 +448,7 @@ I18n.register('en', 'English', {
   'fitWake.target': 'Target',
   'fitWake.badge': '{from}s → {to}s · {speed}×',
   'fitWake.hint': 'All condenses your clip (up to 15s) into your chosen 1.5–3.0s target at 24 fps (widest 0.58s Lock Screen window). Wake packs your clip (with curve) directly into the yellow Lock Screen window. Sound is omitted.',
+  'fitWake.note': 'Plays fast when held in Photos; Lock Screen stretches it into smooth motion.',
   'tools.files': 'Save Photo and Video',
   'tools.gif': 'Save GIF',
   'tools.frames': 'Save All Frames',

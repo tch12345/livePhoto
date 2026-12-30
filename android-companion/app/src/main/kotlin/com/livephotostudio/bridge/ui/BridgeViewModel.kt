@@ -15,15 +15,9 @@ import com.livephotostudio.bridge.domain.BatchOptions
 import com.livephotostudio.bridge.domain.BatchQueue
 import com.livephotostudio.bridge.domain.BridgeTab
 import com.livephotostudio.bridge.domain.ClipEdit
-import com.livephotostudio.bridge.domain.ClipTrim
 import com.livephotostudio.bridge.domain.HostMode
 import com.livephotostudio.bridge.domain.HostSessionInfo
 import com.livephotostudio.bridge.domain.MediaRepository
-import com.livephotostudio.core.Verdict
-import com.livephotostudio.core.PanelFraming
-import com.livephotostudio.core.PixelRect
-import com.livephotostudio.core.Playback
-import com.livephotostudio.core.panelStartOffset
 import com.livephotostudio.bridge.domain.RecentHistoryItem
 import com.livephotostudio.bridge.domain.RecentItemSource
 import com.livephotostudio.bridge.domain.SavedMedia
@@ -35,20 +29,18 @@ import com.livephotostudio.bridge.domain.StudioTrimPlan
 import com.livephotostudio.bridge.domain.StudioVideoInfo
 import com.livephotostudio.bridge.domain.TransferProtocol
 import com.livephotostudio.bridge.domain.UndoSteps
-import com.livephotostudio.core.bestMoment
 import com.livephotostudio.bridge.domain.clampTrimWindow
 import com.livephotostudio.bridge.domain.fixedTrimWindow
 import com.livephotostudio.bridge.domain.flipped
+import com.livephotostudio.bridge.domain.length
 import com.livephotostudio.bridge.domain.lockScreenFix
-import com.livephotostudio.bridge.domain.sourceMoment
 import com.livephotostudio.bridge.domain.recommendedTrimWindow
 import com.livephotostudio.bridge.domain.rotated
+import com.livephotostudio.bridge.domain.sourceMoment
 import com.livephotostudio.bridge.domain.startingEdit
 import com.livephotostudio.bridge.domain.turned
-import com.livephotostudio.core.limitedFraming
-import com.livephotostudio.core.splitMotionPhoto
-import com.livephotostudio.bridge.media.ClipFrames
 import com.livephotostudio.bridge.media.AudioWaveform
+import com.livephotostudio.bridge.media.ClipFrames
 import com.livephotostudio.bridge.media.Filmstrip
 import com.livephotostudio.bridge.media.MadePhoto
 import com.livephotostudio.bridge.media.MotionMeter
@@ -62,6 +54,23 @@ import com.livephotostudio.bridge.network.LocalHttpServer
 import com.livephotostudio.bridge.network.NetworkUtils
 import com.livephotostudio.bridge.network.TransferClient
 import com.livephotostudio.bridge.qr.QrCodeBitmap
+import com.livephotostudio.core.PanelFraming
+import com.livephotostudio.core.PixelRect
+import com.livephotostudio.core.Playback
+import com.livephotostudio.core.TrimClip
+import com.livephotostudio.core.TrimPart
+import com.livephotostudio.core.Verdict
+import com.livephotostudio.core.bestMoment
+import com.livephotostudio.core.limitedFraming
+import com.livephotostudio.core.panelStartOffset
+import com.livephotostudio.core.splitMotionPhoto
+import java.io.File
+import java.io.IOException
+import java.io.RandomAccessFile
+import java.nio.charset.StandardCharsets
+import java.util.Locale
+import java.util.UUID
+import kotlin.math.roundToLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -77,13 +86,6 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import java.io.File
-import java.io.IOException
-import java.io.RandomAccessFile
-import java.nio.charset.StandardCharsets
-import java.util.Locale
-import java.util.UUID
-import kotlin.math.roundToLong
 
 /**
  * Unidirectional Data Flow (UDF) ViewModel coordinating the standalone on-device Motion Photo
@@ -217,7 +219,7 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
                 _uiState.update { it.copy(studioLoop = !it.studioLoop) }
                 if (_uiState.value.studioLoop && _uiState.value.studioPlayback == null) playPreview()
             }
-            is BridgeUiEvent.StudioRangeChanged -> updateRange(event.span, event.part)
+            is BridgeUiEvent.StudioClipChanged -> updateClip(event.clip, event.part)
             BridgeUiEvent.StudioFindBestMoment -> findBestMoment()
             is BridgeUiEvent.StudioScrubbing -> setScrubbing(event.isHeld)
             is BridgeUiEvent.StudioHeld -> {
@@ -227,7 +229,6 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
             BridgeUiEvent.StudioUndo -> goToStep(isBack = true)
             BridgeUiEvent.StudioRedo -> goToStep(isBack = false)
             is BridgeUiEvent.StudioKeyframeChanged -> updateMainFrame(event.keyframeMs)
-            is BridgeUiEvent.StudioDurationAndKeyframeChanged -> updateMainFrame(event.keyframeMs, event.clipDurationMs)
             is BridgeUiEvent.StudioPreviewModeSelected -> {
                 stopPreview()
                 _uiState.update { it.copy(studioPreviewMode = event.mode) }
@@ -395,37 +396,29 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
         if (plan.clipDurationMs > longestClipMs) updateMainFrame(plan.keyframeMs)
     }
 
-    /** The main frame stays where it is as long as the clip still contains it, and moves with the whole clip. */
-    private fun updateRange(span: ClipTrim.Span, part: ClipTrim.Part) {
+    /** The clip as the trimmer has moved it. */
+    private fun updateClip(clip: TrimClip, part: TrimPart) {
+        if (part == TrimPart.COVER) return updateMainFrame((clip.cover * 1000).roundToLong())
         val video = _uiState.value.studioVideo ?: return
-        val current = _uiState.value.studioPlan ?: return
-        val startMs = (span.start * 1000).roundToLong()
-        val lengthMs = (span.length * 1000).roundToLong()
-        val main = if (part == ClipTrim.Part.WINDOW) current.keyframeMs + startMs - current.startMs else current.keyframeMs
-        val plan = clampTrimWindow(video.durationMs, startMs, lengthMs, main, longestClipMs)
+        fun ms(seconds: Double) = (seconds * 1000).roundToLong()
+        val plan = clampTrimWindow(video.durationMs, ms(clip.start), ms(clip.length), ms(clip.cover), longestClipMs)
         val lastFrameMs = (1500 / (if (video.fps > 0) video.fps else 30.0)).roundToLong()
         changePlan(
             plan,
             // A finger on a handle wants to see where the clip starts or ends.
             shownMs = when (part) {
-                ClipTrim.Part.START -> plan.startMs
-                ClipTrim.Part.END -> maxOf(plan.startMs, plan.endMs - lastFrameMs)
-                ClipTrim.Part.WINDOW -> mainFrameMs(plan)
+                TrimPart.START -> plan.startMs
+                TrimPart.END -> maxOf(plan.startMs, plan.endMs - lastFrameMs)
+                else -> mainFrameMs(plan)
             },
         )
     }
 
-    private fun updateMainFrame(keyframeMs: Long, clipDurationMs: Long? = null) {
+    private fun updateMainFrame(keyframeMs: Long) {
         val video = _uiState.value.studioVideo ?: return
         val current = _uiState.value.studioPlan ?: return
-        val plan = clampTrimWindow(video.durationMs, current.startMs, clipDurationMs ?: current.clipDurationMs, keyframeMs, longestClipMs)
-        // A longer clip can move its start; the main frame keeps its place in the clip.
-        val moved = if (plan.startMs == current.startMs) {
-            plan
-        } else {
-            clampTrimWindow(video.durationMs, plan.startMs, plan.clipDurationMs, keyframeMs + plan.startMs - current.startMs, longestClipMs)
-        }
-        changePlan(moved, shownMs = mainFrameMs(moved))
+        val plan = clampTrimWindow(video.durationMs, current.startMs, current.clipDurationMs, keyframeMs, longestClipMs)
+        changePlan(plan, shownMs = mainFrameMs(plan))
     }
 
     /** About where in the video the picture of the main frame comes from. A clip in reverse shows another one there. */

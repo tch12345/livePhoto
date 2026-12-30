@@ -10,6 +10,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -26,7 +27,6 @@ import com.livephotostudio.bridge.ui.BridgeUiEvent
 import com.livephotostudio.bridge.ui.PhotoTool
 import com.livephotostudio.bridge.ui.PhotoToolState
 import com.livephotostudio.bridge.ui.theme.App
-import com.livephotostudio.bridge.ui.theme.Type
 
 /** A tool at work on a finished photo, then what it saved. A new cover is shown here before it is saved. */
 @Composable
@@ -54,7 +54,7 @@ internal fun PhotoToolDialog(
                     state.tool == PhotoTool.FRAMES -> pluralStringResource(R.plurals.tools_done_frames, state.saved.size, state.saved.size)
                     else -> stringResource(R.string.tools_done_cover)
                 },
-                style = Type.headline,
+                style = MaterialTheme.typography.titleMedium,
             )
         },
         text = {
@@ -67,18 +67,17 @@ internal fun PhotoToolDialog(
                     Image(it.asImageBitmap(), null, Modifier.heightIn(max = 300.dp).clip(RoundedCornerShape(14.dp)))
                 }
                 if (state.tool == PhotoTool.COVER && !state.isDone) {
-                    Text(stringResource(R.string.tools_cover_note), style = Type.subheadline, color = App.colors.secondary)
+                    Text(stringResource(R.string.tools_cover_note), style = MaterialTheme.typography.bodyMedium, color = App.colors.secondary)
                 }
-                state.error?.let { Text(it, style = Type.subheadline, color = App.colors.red) }
-                state.saved.firstOrNull()?.let { Text(it.relativePath, style = Type.subheadline, color = App.colors.secondary) }
+                state.error?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = App.colors.red) }
+                state.saved.firstOrNull()?.let { Text(it.relativePath, style = MaterialTheme.typography.bodyMedium, color = App.colors.secondary) }
                 if (state.isWorking) {
                     val progress = state.progress
                     if (progress == null) {
-                        LinearProgressIndicator(Modifier.fillMaxWidth(), color = App.colors.accent, trackColor = App.colors.fill)
+                        LinearProgressIndicator(Modifier.fillMaxWidth())
                     } else {
                         LinearProgressIndicator(
-                            progress = { progress }, Modifier.fillMaxWidth(), color = App.colors.accent, trackColor = App.colors.fill,
-                            drawStopIndicator = {},
+                            progress = { progress }, Modifier.fillMaxWidth(),
                         )
                     }
                 }

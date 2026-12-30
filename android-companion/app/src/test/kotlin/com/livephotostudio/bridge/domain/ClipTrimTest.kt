@@ -1,49 +1,53 @@
 package com.livephotostudio.bridge.domain
 
-import com.livephotostudio.bridge.domain.ClipTrim.Part
-import com.livephotostudio.bridge.domain.ClipTrim.Span
+import com.livephotostudio.core.TrimClip
+import com.livephotostudio.core.TrimPart
+import com.livephotostudio.core.TrimPlaces
+import com.livephotostudio.core.TrimRange
+import com.livephotostudio.core.trimMoved
+import com.livephotostudio.core.trimPartAt
+import com.livephotostudio.core.trimStepped
+import com.livephotostudio.core.trimViewShowing
+import com.livephotostudio.core.TrimView
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** The trimmer cases of `ios-companion/Tests/WallpaperRulesCheck.swift`. */
+/** That the trimmer reaches the Rust core. The arithmetic itself is tested in `crates/livephoto-core/src/trim.rs`. */
 class ClipTrimTest {
 
-    private val trim = ClipTrim(total = 60.0, minLength = 0.5, maxLength = 6.0, fps = 30.0)
-    private val clip = Span(10.0, 12.5)
+    private val range = TrimRange(total = 60.0, minLength = 0.5, maxLength = 6.0, fps = 30.0)
+    private val clip = TrimClip(10.0, 12.5, 12.0)
 
     @Test
     fun everyPart_is44DpWide() {
-        for (width in listOf(230f, 280f, 600f)) {
-            val view = trim.closeUp(clip)
-            val startX = width * ((clip.start - view.start) / view.length).toFloat()
-            val endX = width * ((clip.end - view.start) / view.length).toFloat()
-            val touched = (-22..width.toInt() + 22).map { ClipTrim.part(it.toFloat(), startX, endX) }
-            for (part in Part.entries) assertTrue("$part at $width", touched.count { it == part } >= 44)
-        }
-    }
-
-    @Test
-    fun wholeVideoBar_dependsOnTheVideoOnly() {
-        assertTrue(trim.hasOverview)
-        assertFalse(ClipTrim(total = 1.0, minLength = 0.5, maxLength = 1.0, fps = 30.0).hasOverview)
+        val places = TrimPlaces(start = 100.0, end = 300.0, cover = 230.0)
+        val touched = (0..400).map { trimPartAt(places, it.toDouble(), onGrip = false) }
+        for (part in listOf(TrimPart.START, TrimPart.END, TrimPart.WINDOW)) assertTrue("$part", touched.count { it == part } >= 44)
+        // On the pictures the main frame leaves room for the clip. Its grip below them is large enough.
+        assertTrue((0..400).count { trimPartAt(places, it.toDouble(), onGrip = true) == TrimPart.COVER } >= 44)
     }
 
     @Test
     fun moving_staysInsideTheVideoAndTheAllowedLengths() {
-        assertEquals(Span(13.0, 15.5), trim.moved(clip, Part.WINDOW, 3.0))
-        assertEquals(60.0, trim.moved(clip, Part.WINDOW, 999.0).end, 0.0)
-        assertEquals(0.0, trim.moved(clip, Part.WINDOW, -999.0).start, 0.0)
-        assertEquals(Span(12.0, 12.5), trim.moved(clip, Part.START, 9.0))
-        assertEquals(Span(10.0, 16.0), trim.moved(clip, Part.END, 9.0))
-        assertEquals(301.0 / 30, trim.moved(clip, Part.START, 0.04).start, 0.0)
-        assertEquals(0.0, trim.closeUp(Span(0.0, 2.5)).start, 0.0)
+        assertEquals(TrimClip(13.0, 15.5, 15.0), trimMoved(range, clip, TrimPart.WINDOW, 3.0))
+        assertEquals(60.0, trimMoved(range, clip, TrimPart.WINDOW, 999.0).end, 1e-9)
+        assertEquals(16.0, trimMoved(range, clip, TrimPart.END, 9.0).end, 1e-9)
+        assertEquals(12.5, trimMoved(range, clip, TrimPart.COVER, 9.0).cover, 1e-9)
     }
 
     @Test
-    fun unknownFrameRate_movesFreely() {
-        assertEquals(10.04, trim.copy(fps = 0.0).moved(clip, Part.START, 0.04).start, 1e-9)
+    fun oneFrame_movesOnlyThatPart() {
+        for (part in listOf(TrimPart.START, TrimPart.END, TrimPart.COVER)) {
+            val next = trimStepped(range, clip, part, -1)
+            assertEquals(clip.timeOf(part) - 1 / 30.0, next.timeOf(part), 1e-9)
+        }
+    }
+
+    @Test
+    fun view_staysWhereItIsWhileTheHandleIsVisible() {
+        val view = TrimView(5.0, 20.0)
+        assertEquals(view, trimViewShowing(view, 12.0, 60.0))
     }
 
     @Test

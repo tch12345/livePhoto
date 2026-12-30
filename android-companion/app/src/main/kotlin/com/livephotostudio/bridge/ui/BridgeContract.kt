@@ -5,27 +5,37 @@ import com.livephotostudio.bridge.domain.BatchItem
 import com.livephotostudio.bridge.domain.BatchOptions
 import com.livephotostudio.bridge.domain.BridgeTab
 import com.livephotostudio.bridge.domain.ClipEdit
-import com.livephotostudio.core.FrameMotion
 import com.livephotostudio.bridge.domain.HostSessionInfo
+import com.livephotostudio.bridge.domain.LockScreen
 import com.livephotostudio.bridge.domain.PhotoCheck
 import com.livephotostudio.bridge.domain.PickedMedia
-import com.livephotostudio.core.Playback
 import com.livephotostudio.bridge.domain.RecentHistoryItem
 import com.livephotostudio.bridge.domain.SavedMedia
 import com.livephotostudio.bridge.domain.ScanPurpose
-import com.livephotostudio.bridge.domain.ClipTrim
 import com.livephotostudio.bridge.domain.StudioCreatedResult
 import com.livephotostudio.bridge.domain.StudioPreviewMode
 import com.livephotostudio.bridge.domain.StudioReadiness
 import com.livephotostudio.bridge.domain.StudioTool
+import com.livephotostudio.bridge.domain.StudioTrimDefaults
 import com.livephotostudio.bridge.domain.StudioTrimPlan
 import com.livephotostudio.bridge.domain.StudioVideoInfo
-import com.livephotostudio.bridge.domain.evaluateStudioReadiness
 import com.livephotostudio.bridge.domain.TransferPeer
+import com.livephotostudio.bridge.domain.evaluateStudioReadiness
 import com.livephotostudio.bridge.domain.isSmallVideo
+import com.livephotostudio.bridge.domain.length
 import com.livephotostudio.bridge.domain.needsEncoding
 import com.livephotostudio.bridge.media.MadePhoto
 import com.livephotostudio.bridge.media.PreviewClip
+import com.livephotostudio.core.FrameMotion
+import com.livephotostudio.core.Playback
+import com.livephotostudio.core.TrimClip
+import com.livephotostudio.core.TrimFeel
+import com.livephotostudio.core.TrimPart
+import com.livephotostudio.core.TrimRange
+import com.livephotostudio.core.leadInShare
+import com.livephotostudio.core.timedClip
+import com.livephotostudio.core.trimFeel
+import com.livephotostudio.core.wakeWindowSec
 
 /** How the last transfer ended. [savedUri] is the photo that arrived. */
 data class TransferNotice(val message: String, val isError: Boolean, val savedUri: String? = null)
@@ -145,6 +155,36 @@ data class BridgeUiState(
     val isTooSmall: Boolean
         get() = studioVideo?.let { !activeEdit.changesSpeed && isSmallVideo(it, activeEdit) } ?: false
 
+    /** The frame rate of the finished video. */
+    private val writtenFps: Double
+        get() {
+            val plan = studioPlan
+            val limit = LockScreen.LIMITS.maxFps
+            return when {
+                plan != null && timedClip(timing(plan)).condenses -> ClipEdit.LIMITS.wakeFps
+                activeEdit.changesSpeed -> limit
+                else -> studioVideo?.fps?.takeIf { it > 0 }?.coerceAtMost(limit) ?: 30.0
+            }
+        }
+
+    private fun timing(plan: StudioTrimPlan) = activeEdit.timing(plan.clipDurationMs / 1000.0, plan.keyframeOffsetSec)
+
+    /** What the Lock Screen plays before the main frame, in seconds of the chosen clip. */
+    fun wakeWindow(plan: StudioTrimPlan): Double = wakeWindowSec(timing(plan), writtenFps)
+
+    /** The share of the clip that has to pass before the main frame. */
+    fun neededLeadIn(plan: StudioTrimPlan): Double = leadInShare(timing(plan), writtenFps)
+
+    fun trimRange(video: StudioVideoInfo): TrimRange {
+        val total = video.durationMs / 1000.0
+        return TrimRange(
+            total, minOf(StudioTrimDefaults.MIN_CLIP_MS / 1000.0, total), minOf(activeEdit.longestClipMs / 1000.0, total), video.fps,
+        )
+    }
+
+    fun feel(range: TrimRange, clip: TrimClip, part: TrimPart): TrimFeel =
+        trimFeel(range, clip, part, activeEdit.timing(clip.length, maxOf(0.0, clip.cover - clip.start)), writtenFps)
+
     val studioReadiness: StudioReadiness?
         get() {
             val video = studioVideo ?: return null
@@ -168,7 +208,7 @@ sealed class BridgeUiEvent {
 
     // Standalone Studio events
     data class StudioVideoPicked(val uriString: String) : BridgeUiEvent()
-    data class StudioRangeChanged(val span: ClipTrim.Span, val part: ClipTrim.Part) : BridgeUiEvent()
+    data class StudioClipChanged(val clip: TrimClip, val part: TrimPart) : BridgeUiEvent()
     /** While a finger is down the preview follows it; afterwards it shows the main frame again. */
     data class StudioScrubbing(val isHeld: Boolean) : BridgeUiEvent()
     /** A finger holds any control. Its whole way is one step for Undo. */
@@ -181,10 +221,6 @@ sealed class BridgeUiEvent {
     data class StudioRemoveSoundChanged(val remove: Boolean) : BridgeUiEvent()
     data class StudioKeepInfoChanged(val keep: Boolean) : BridgeUiEvent()
     data class StudioKeyframeChanged(val keyframeMs: Long) : BridgeUiEvent()
-    data class StudioDurationAndKeyframeChanged(
-        val clipDurationMs: Long,
-        val keyframeMs: Long,
-    ) : BridgeUiEvent()
     /** [replay] shows a changed motion at once. */
     data class StudioEditChanged(val edit: ClipEdit, val replay: Boolean = false) : BridgeUiEvent()
     /** A finger moved the picture by a share of its panel, and two fingers changed its size. */

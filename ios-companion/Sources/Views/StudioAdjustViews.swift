@@ -296,8 +296,13 @@ struct StudioMotionView: View {
                         .frame(minWidth: 42, alignment: .trailing)
                 }
                 .frame(minHeight: 44)
+                Text(L10n.tr("fitWake.note"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
+        .padding(.bottom, 12)
     }
 
     private var directionLabel: some View {
@@ -319,6 +324,10 @@ struct StudioMotionView: View {
         .opacity(viewModel.edit.isCollage ? 0.45 : 1)
     }
 
+    private func axis(_ key: String, _ color: Color = .secondary) -> some View {
+        Text(L10n.tr(key)).font(.caption2.weight(.medium)).foregroundStyle(color).accessibilityHidden(true)
+    }
+
     /// Interactive 2D motion curve: drag X to move the main frame, Y to bend curve strength.
     private var graph: some View {
         let timing = viewModel.curveTiming
@@ -327,9 +336,8 @@ struct StudioMotionView: View {
         let xRatio = offset / dur
         let settle = max(0.0, min(viewModel.edit.settle, ClipEdit.limits.maxStrength))
         let yRatio = settle / ClipEdit.limits.maxStrength
-        let fps = max(1.0, viewModel.metadata?.fps ?? 30.0)
-        let safeRatio = max(0.12, min(0.85, 14.0 / (fps * dur)))
-        let inSafe = offset * fps >= 13.5
+        let safeRatio = viewModel.neededLeadIn
+        let inSafe = viewModel.feel(of: viewModel.trimClip, moving: .cover).enoughLeadIn
 
         return GeometryReader { geo in
             let inset: CGFloat = 12
@@ -351,7 +359,7 @@ struct StudioMotionView: View {
                         context.stroke(Path { $0.move(to: CGPoint(x: area.minX, y: gy)); $0.addLine(to: CGPoint(x: area.maxX, y: gy)) },
                                        with: .color(.primary.opacity(0.07)), lineWidth: 1)
                     }
-                    // Green safe lead-in area (>= 14 frames before main frame)
+                    // Green: enough frames before the main frame
                     let safeRect = CGRect(x: safeX, y: area.minY, width: max(0, area.maxX - safeX), height: area.height)
                     context.fill(Path(safeRect), with: .color(Color.green.opacity(0.14)))
                     context.stroke(Path { $0.move(to: CGPoint(x: safeX, y: area.minY)); $0.addLine(to: CGPoint(x: safeX, y: area.maxY)) },
@@ -376,6 +384,16 @@ struct StudioMotionView: View {
                         context.stroke(Path(ellipseIn: CGRect(x: dot.x - 5, y: dot.y - 5, width: 10, height: 10)), with: .color(.white), lineWidth: 1.5)
                     }
                 }
+
+                Group {
+                    axis("curve.axisStrength").frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    axis("curve.axisCover").frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                    // Beside the other label, away from the end of the curve.
+                    axis("curve.safeArea", .green).offset(x: max(safeX - inset, 72))
+                }
+                .padding(.horizontal, inset + 5)
+                .padding(.vertical, inset + 3)
+                .allowsHitTesting(false)
 
                 // Draggable handle puck (X = main frame, Y = curve strength)
                 Circle()

@@ -17,15 +17,17 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Flip
 import androidx.compose.material.icons.rounded.Rotate90DegreesCw
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -53,30 +55,28 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.livephotostudio.bridge.R
 import com.livephotostudio.bridge.domain.ClipEdit
-import com.livephotostudio.core.CollageLayout
-import com.livephotostudio.core.MotionCurve
-import com.livephotostudio.core.PanelFraming
-import com.livephotostudio.core.Playback
 import com.livephotostudio.bridge.domain.StudioCanvas
 import com.livephotostudio.bridge.domain.StudioTrimPlan
 import com.livephotostudio.bridge.domain.StudioVideoInfo
 import com.livephotostudio.bridge.domain.Turn
 import com.livephotostudio.bridge.domain.fitZoom
 import com.livephotostudio.bridge.domain.sourceMoment
-import com.livephotostudio.core.WakeFit
-import com.livephotostudio.core.sourceMoments
 import com.livephotostudio.bridge.ui.BridgeUiEvent
 import com.livephotostudio.bridge.ui.BridgeUiState
+import com.livephotostudio.bridge.ui.components.ActionButton
 import com.livephotostudio.bridge.ui.components.AppSlider
 import com.livephotostudio.bridge.ui.components.HelpTip
-import com.livephotostudio.bridge.ui.components.PillButton
 import com.livephotostudio.bridge.ui.components.Segmented
-import com.livephotostudio.bridge.ui.components.SymbolButton
 import com.livephotostudio.bridge.ui.components.shrinkToFit
 import com.livephotostudio.bridge.ui.theme.App
-import com.livephotostudio.bridge.ui.theme.Type
 import com.livephotostudio.bridge.ui.theme.digits
 import com.livephotostudio.bridge.ui.theme.weight
+import com.livephotostudio.core.CollageLayout
+import com.livephotostudio.core.MotionCurve
+import com.livephotostudio.core.PanelFraming
+import com.livephotostudio.core.Playback
+import com.livephotostudio.core.WakeFit
+import com.livephotostudio.core.sourceMoments
 import kotlin.math.exp
 import kotlin.math.ln
 import kotlin.math.roundToInt
@@ -94,11 +94,11 @@ private fun SliderRow(
     onHold: (Boolean) -> Unit,
 ) {
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(label, style = Type.subheadline)
+        Text(label, style = MaterialTheme.typography.bodyMedium)
         AppSlider(value, onChange, label, valueText, Modifier.weight(1f), enabled = enabled, onHold = onHold)
         Text(
             valueText,
-            style = Type.subheadline.digits(),
+            style = MaterialTheme.typography.bodyMedium.digits(),
             color = App.colors.secondary,
             textAlign = TextAlign.End,
             modifier = Modifier.widthIn(min = 46.dp),
@@ -197,7 +197,7 @@ internal fun FramingTools(
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (edit.isCollage) {
-                PillButton(
+                ActionButton(
                     stringResource(R.string.collage_reset),
                     onClick = {
                         val panels = edit.panels.mapIndexed { index, one -> if (index == panel) PanelFraming() else one }
@@ -211,7 +211,7 @@ internal fun FramingTools(
                     enabled = enabled && (framing != PanelFraming() || panel == 0 && !edit.turn.isNone),
                 )
                 if (panel > 0) {
-                    PillButton(
+                    ActionButton(
                         stringResource(R.string.collage_remove),
                         onClick = { onEvent(BridgeUiEvent.StudioCollageVideoRemoved(panel)) },
                         modifier = Modifier.weight(1f),
@@ -219,20 +219,17 @@ internal fun FramingTools(
                     )
                 }
             } else {
-                PillButton(stringResource(R.string.adjust_fill), { frame(PanelFraming()) }, Modifier.weight(1f), enabled = enabled)
-                PillButton(stringResource(R.string.adjust_fit), { frame(PanelFraming(fitZoom(video))) }, Modifier.weight(1f), enabled = enabled)
+                ActionButton(stringResource(R.string.adjust_fill), { frame(PanelFraming()) }, Modifier.weight(1f), enabled = enabled)
+                ActionButton(stringResource(R.string.adjust_fit), { frame(PanelFraming(fitZoom(video))) }, Modifier.weight(1f), enabled = enabled)
             }
             // Only the main video can be turned.
             if (panel == 0) {
-                val round = Modifier.clip(CircleShape).background(App.colors.fill)
-                SymbolButton(
-                    Icons.Rounded.Rotate90DegreesCw, stringResource(R.string.adjust_turn),
-                    { onEvent(BridgeUiEvent.StudioRotate) }, round, enabled = enabled,
-                )
-                SymbolButton(
-                    Icons.Rounded.Flip, stringResource(R.string.adjust_mirror),
-                    { onEvent(BridgeUiEvent.StudioFlip) }, round, enabled = enabled,
-                )
+                FilledTonalIconButton({ onEvent(BridgeUiEvent.StudioRotate) }, enabled = enabled) {
+                    Icon(Icons.Rounded.Rotate90DegreesCw, stringResource(R.string.adjust_turn))
+                }
+                FilledTonalIconButton({ onEvent(BridgeUiEvent.StudioFlip) }, enabled = enabled) {
+                    Icon(Icons.Rounded.Flip, stringResource(R.string.adjust_mirror))
+                }
             }
         }
 
@@ -248,7 +245,7 @@ internal fun FramingTools(
                 Box(Modifier.weight(1f)) {
                     Text(
                         stringResource(R.string.adjust_background),
-                        style = Type.subheadline, maxLines = 1, softWrap = false, modifier = Modifier.shrinkToFit(),
+                        style = MaterialTheme.typography.bodyMedium, maxLines = 1, softWrap = false, modifier = Modifier.shrinkToFit(),
                     )
                 }
                 Segmented(
@@ -295,7 +292,7 @@ private fun VideoSlot(
         if (picture != null) Image(picture.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
         Text(
             name,
-            style = Type.caption2.weight(FontWeight.SemiBold),
+            style = MaterialTheme.typography.labelSmall.weight(FontWeight.SemiBold),
             color = Color.White,
             modifier = Modifier.align(Alignment.BottomStart).padding(5.dp)
                 .background(Color.Black.copy(alpha = 0.6f), CircleShape).padding(horizontal = 6.dp, vertical = 2.dp),
@@ -321,7 +318,7 @@ private fun AddSlot(enabled: Boolean, onClick: () -> Unit, modifier: Modifier) {
         verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
     ) {
         Icon(Icons.Rounded.Add, null, tint = App.colors.accent, modifier = Modifier.size(20.dp))
-        Text(stringResource(R.string.collage_add), style = Type.caption, color = App.colors.accent, textAlign = TextAlign.Center)
+        Text(stringResource(R.string.collage_add), style = MaterialTheme.typography.bodySmall, color = App.colors.accent, textAlign = TextAlign.Center)
     }
 }
 
@@ -359,7 +356,7 @@ internal fun MotionTools(
         MotionGraph(
             edit = state.activeEdit,
             plan = plan,
-            fps = state.studioVideo?.fps ?: 30.0,
+            needed = state.neededLeadIn(plan),
             moment = moment,
             enabled = enabled,
             onDrag = { nextStrength, nextKeyMs ->
@@ -393,7 +390,7 @@ internal fun MotionTools(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(stringResource(R.string.playback_title), style = Type.subheadline)
+            Text(stringResource(R.string.playback_title), style = MaterialTheme.typography.bodyMedium)
             Segmented(
                 listOf(
                     Playback.FORWARD to stringResource(R.string.playback_forward),
@@ -413,7 +410,7 @@ internal fun MotionTools(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(stringResource(R.string.fit_wake_title), style = Type.subheadline)
+            Text(stringResource(R.string.fit_wake_title), style = MaterialTheme.typography.bodyMedium)
             Segmented(
                 listOf(
                     WakeFit.OFF to stringResource(R.string.fit_wake_off),
@@ -444,16 +441,22 @@ internal fun MotionTools(
                     if (!held && state.studioPlayback == null) onEvent(BridgeUiEvent.StudioReplay)
                 },
             )
+            Text(stringResource(R.string.fit_wake_note), style = MaterialTheme.typography.bodySmall, color = App.colors.secondary)
         }
     }
 }
+
+@Composable
+private fun AxisHint(text: Int, color: Color, modifier: Modifier) =
+    Text(stringResource(text), modifier.padding(horizontal = 16.dp, vertical = 14.dp), color, style = MaterialTheme.typography.labelSmall)
 
 /** Interactive 2D motion curve: drag X to move the main frame, Y to bend curve strength. */
 @Composable
 private fun MotionGraph(
     edit: ClipEdit,
     plan: StudioTrimPlan,
-    fps: Double,
+    /** The share of the clip that has to pass before the main frame. */
+    needed: Double,
     moment: PlayedMoment?,
     enabled: Boolean,
     onDrag: (Double, Long) -> Unit,
@@ -462,106 +465,110 @@ private fun MotionGraph(
     val colors = App.colors
     val length = (plan.clipDurationMs / 1000.0).coerceAtLeast(0.1)
     val cover = plan.keyframeOffsetSec.coerceIn(0.0, length)
-    val safeRatio = (14.0 / (fps.coerceAtLeast(1.0) * length)).coerceIn(0.12, 0.85)
-    val inSafe = cover * fps.coerceAtLeast(1.0) >= 13.5
+    val inSafe = cover / length >= needed - 0.001
     val strength = edit.strength.coerceIn(0.0, ClipEdit.LIMITS.maxStrength)
 
-    Canvas(
-        Modifier
-            .fillMaxWidth()
-            .height(140.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(colors.well)
-            .pointerInput(enabled, plan.startMs, plan.clipDurationMs) {
-                if (!enabled) return@pointerInput
-                val insetPx = 12.dp.toPx()
-                fun applyOffset(pos: Offset) {
-                    val innerW = (size.width - insetPx * 2f).coerceAtLeast(1f)
-                    val innerH = (size.height - insetPx * 2f).coerceAtLeast(1f)
-                    val nx = ((pos.x - insetPx) / innerW).coerceIn(0f, 1f).toDouble()
-                    val ny = (1f - (pos.y - insetPx) / innerH).coerceIn(0f, 1f).toDouble()
-                    val rawStrength = (ny * ClipEdit.LIMITS.maxStrength * 20).roundToInt() / 20.0
-                    val nextStrength = if (rawStrength < 0.04) 0.0 else rawStrength.coerceIn(0.0, ClipEdit.LIMITS.maxStrength)
-                    val nextKeyMs = plan.startMs + (nx * plan.clipDurationMs).toLong()
-                    onDrag(nextStrength, nextKeyMs)
-                }
-                awaitEachGesture {
-                    val down = awaitFirstDown(requireUnconsumed = false)
-                    down.consume()
-                    onHold(true)
-                    applyOffset(down.position)
-                    try {
-                        while (true) {
-                            val event = awaitPointerEvent()
-                            val change = event.changes.firstOrNull() ?: break
-                            if (!change.pressed) break
-                            change.consume()
-                            applyOffset(change.position)
-                        }
-                    } finally {
-                        onHold(false)
+    Box {
+        Canvas(
+            Modifier
+                .fillMaxWidth()
+                .height(140.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(colors.well)
+                .pointerInput(enabled, plan.startMs, plan.clipDurationMs) {
+                    if (!enabled) return@pointerInput
+                    val insetPx = 12.dp.toPx()
+                    fun applyOffset(pos: Offset) {
+                        val innerW = (size.width - insetPx * 2f).coerceAtLeast(1f)
+                        val innerH = (size.height - insetPx * 2f).coerceAtLeast(1f)
+                        val nx = ((pos.x - insetPx) / innerW).coerceIn(0f, 1f).toDouble()
+                        val ny = (1f - (pos.y - insetPx) / innerH).coerceIn(0f, 1f).toDouble()
+                        val rawStrength = (ny * ClipEdit.LIMITS.maxStrength * 20).roundToInt() / 20.0
+                        val nextStrength = if (rawStrength < 0.04) 0.0 else rawStrength.coerceIn(0.0, ClipEdit.LIMITS.maxStrength)
+                        val nextKeyMs = plan.startMs + (nx * plan.clipDurationMs).toLong()
+                        onDrag(nextStrength, nextKeyMs)
                     }
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        down.consume()
+                        onHold(true)
+                        applyOffset(down.position)
+                        try {
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val change = event.changes.firstOrNull() ?: break
+                                if (!change.pressed) break
+                                change.consume()
+                                applyOffset(change.position)
+                            }
+                        } finally {
+                            onHold(false)
+                        }
+                    }
+                },
+        ) {
+            val inset = 12.dp.toPx()
+            val width = (size.width - inset * 2).coerceAtLeast(1f)
+            val height = (size.height - inset * 2).coerceAtLeast(1f)
+            val safeX = inset + width * needed.toFloat().coerceIn(0f, 1f)
+            val handleX = inset + width * (cover / length).toFloat()
+            val handleY = inset + height * (1.0 - strength / ClipEdit.LIMITS.maxStrength).toFloat()
+
+            // Green safe lead-in region (>= 14 frames before main frame)
+            drawRect(
+                color = colors.green.copy(alpha = 0.14f),
+                topLeft = Offset(safeX, inset),
+                size = Size((inset + width - safeX).coerceAtLeast(0f), height),
+            )
+            drawLine(
+                colors.green.copy(alpha = 0.5f),
+                Offset(safeX, inset),
+                Offset(safeX, inset + height),
+                1.2.dp.toPx(),
+                pathEffect = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 3.dp.toPx())),
+            )
+            // Crosshairs
+            drawLine(
+                colors.accent.copy(alpha = 0.45f),
+                Offset(handleX, inset),
+                Offset(handleX, inset + height),
+                1.2.dp.toPx(),
+                pathEffect = PathEffect.dashPathEffect(floatArrayOf(3.dp.toPx(), 3.dp.toPx())),
+            )
+            drawLine(
+                colors.accent.copy(alpha = 0.35f),
+                Offset(inset, handleY),
+                Offset(inset + width, handleY),
+                1.dp.toPx(),
+                pathEffect = PathEffect.dashPathEffect(floatArrayOf(3.dp.toPx(), 3.dp.toPx())),
+            )
+
+            val curve = edit.curveTiming(length, cover)
+            fun point(time: Double, shown: Double) = Offset(
+                inset + width * (time / length).toFloat(),
+                inset + height * (1 - edit.direction.sourceMoment(shown, length) / length).toFloat(),
+            )
+            val way = Path().apply {
+                val times = (0..60).map { length * it / 60 }
+                times.zip(sourceMoments(curve, times)).forEachIndexed { index, (time, shown) ->
+                    val at = point(time, shown)
+                    if (index == 0) moveTo(at.x, at.y) else lineTo(at.x, at.y)
                 }
-            },
-    ) {
-        val inset = 12.dp.toPx()
-        val width = (size.width - inset * 2).coerceAtLeast(1f)
-        val height = (size.height - inset * 2).coerceAtLeast(1f)
-        val safeX = inset + width * safeRatio.toFloat()
-        val handleX = inset + width * (cover / length).toFloat()
-        val handleY = inset + height * (1.0 - strength / ClipEdit.LIMITS.maxStrength).toFloat()
-
-        // Green safe lead-in region (>= 14 frames before main frame)
-        drawRect(
-            color = colors.green.copy(alpha = 0.14f),
-            topLeft = Offset(safeX, inset),
-            size = Size((inset + width - safeX).coerceAtLeast(0f), height),
-        )
-        drawLine(
-            colors.green.copy(alpha = 0.5f),
-            Offset(safeX, inset),
-            Offset(safeX, inset + height),
-            1.2.dp.toPx(),
-            pathEffect = PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 3.dp.toPx())),
-        )
-        // Crosshairs
-        drawLine(
-            colors.accent.copy(alpha = 0.45f),
-            Offset(handleX, inset),
-            Offset(handleX, inset + height),
-            1.2.dp.toPx(),
-            pathEffect = PathEffect.dashPathEffect(floatArrayOf(3.dp.toPx(), 3.dp.toPx())),
-        )
-        drawLine(
-            colors.accent.copy(alpha = 0.35f),
-            Offset(inset, handleY),
-            Offset(inset + width, handleY),
-            1.dp.toPx(),
-            pathEffect = PathEffect.dashPathEffect(floatArrayOf(3.dp.toPx(), 3.dp.toPx())),
-        )
-
-        val curve = edit.curveTiming(length, cover)
-        fun point(time: Double, shown: Double) = Offset(
-            inset + width * (time / length).toFloat(),
-            inset + height * (1 - edit.direction.sourceMoment(shown, length) / length).toFloat(),
-        )
-        val way = Path().apply {
-            val times = (0..60).map { length * it / 60 }
-            times.zip(sourceMoments(curve, times)).forEachIndexed { index, (time, shown) ->
-                val at = point(time, shown)
-                if (index == 0) moveTo(at.x, at.y) else lineTo(at.x, at.y)
             }
+            drawPath(way, colors.accent, style = Stroke(2.5.dp.toPx(), cap = StrokeCap.Round))
+            if (moment != null) {
+                val time = moment.time.coerceAtMost(length)
+                val dot = point(time, curve.sourceMoment(time))
+                drawCircle(colors.accent, 5.dp.toPx(), dot)
+                drawCircle(Color.White, 5.dp.toPx(), dot, style = Stroke(1.5.dp.toPx()))
+            }
+            // Draggable handle puck
+            val handleCenter = Offset(handleX, handleY)
+            drawCircle(if (inSafe) colors.green else colors.yellow, 11.dp.toPx(), handleCenter)
+            drawCircle(Color.White, 11.dp.toPx(), handleCenter, style = Stroke(2.5.dp.toPx()))
         }
-        drawPath(way, colors.accent, style = Stroke(2.5.dp.toPx(), cap = StrokeCap.Round))
-        if (moment != null) {
-            val time = moment.time.coerceAtMost(length)
-            val dot = point(time, curve.sourceMoment(time))
-            drawCircle(colors.accent, 5.dp.toPx(), dot)
-            drawCircle(Color.White, 5.dp.toPx(), dot, style = Stroke(1.5.dp.toPx()))
-        }
-        // Draggable handle puck
-        val handleCenter = Offset(handleX, handleY)
-        drawCircle(if (inSafe) colors.green else colors.yellow, 11.dp.toPx(), handleCenter)
-        drawCircle(Color.White, 11.dp.toPx(), handleCenter, style = Stroke(2.5.dp.toPx()))
+        AxisHint(R.string.curve_axis_strength, colors.secondary, Modifier.align(Alignment.TopStart))
+        AxisHint(R.string.curve_axis_cover, colors.secondary, Modifier.align(Alignment.BottomEnd))
+        AxisHint(R.string.curve_safe_area, colors.green, Modifier.align(Alignment.TopCenter))
     }
 }

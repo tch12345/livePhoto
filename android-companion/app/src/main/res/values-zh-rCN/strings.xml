@@ -49,18 +49,10 @@
     <string name="timeline_end">结束</string>
     <string name="timeline_clip">片段范围</string>
     <string name="timeline_main">主画面</string>
-    <string name="timeline_help">拖动蓝色手柄可更改起点或结束，拖动中间的部分可移动整个片段。在绿色面板上拖动圆点：向右让主画面更靠后，向上让片段更长。绿色区域最适合 iPhone 锁屏（1.5–3.0 秒）。动画会停在主画面。</string>
-    <string name="pad_zone">适合 iPhone</string>
-    <string name="pad_axis_x">主画面 →</string>
-    <string name="pad_axis_y">↑ 时长</string>
-    <string name="pad_a11y">主画面和片段时长调节板</string>
-    <string name="pad_later">主画面后移</string>
-    <string name="pad_earlier">主画面前移</string>
-    <string name="pad_longer">加长片段</string>
-    <string name="pad_shorter">缩短片段</string>
-    <string name="pad_short">轻快 1.8s</string>
-    <string name="pad_medium">标准 2.5s</string>
-    <string name="pad_long">舒缓 3.0s</string>
+    <string name="timeline_help">拖动黄色手柄选择主画面，拖动两侧手柄更改起点或结束，拖动中间的部分可移动整个片段。黄色区域是锁屏会播放的部分。在片段旁边拖动可滚动，双指可缩放。逐帧按钮会移动你最后碰过的部分。1.5–3.0 秒的片段最适合锁屏。</string>
+    <string name="timeline_frame_back">−1 帧</string>
+    <string name="timeline_frame_on">+1 帧</string>
+    <string name="details_title">检查与选项</string>
 
     <!-- Studio: framing and motion -->
     <string name="tool_keeps_original">关闭“保留原始视频”后可调整</string>
@@ -89,6 +81,10 @@
     <string name="fit_wake_clip">整段</string>
     <string name="fit_wake_wake">仅黄区</string>
     <string name="fit_wake_target">目标时长</string>
+    <string name="fit_wake_note">相册长按偏快属正常，设成锁屏壁纸后会自动放慢插帧，动作更顺滑。</string>
+    <string name="curve_axis_strength">↑ 强度</string>
+    <string name="curve_axis_cover">主画面 →</string>
+    <string name="curve_safe_area">安全区</string>
     <string name="check_condense">浓缩倍速</string>
     <string name="check_condense_pass">倍速适中，适合 iPhone 锁屏动态</string>
     <string name="check_condense_warn">倍速偏高，稳镜头更易过，晃动画面可能被拒</string>
@@ -143,6 +139,7 @@
     <string name="check_motion_warn">%1$d 个静止帧，%2$d 次突变，可能卡顿</string>
     <string name="check_motion_fail">%1$d 个静止帧，%2$d 次突变，请换一段</string>
     <string name="fix_button">一键适配 iPhone</string>
+    <string name="fix_short">修复</string>
     <string name="fix_video">视频</string>
 
     <!-- Studio: create and result -->

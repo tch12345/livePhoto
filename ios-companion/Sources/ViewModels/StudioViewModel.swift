@@ -169,9 +169,11 @@ final class StudioViewModel: ObservableObject {
         min(edit.wakeFit != .off ? ClipEdit.limits.wakeMaxSourceSec : 6.0, totalDurationSec)
     }
 
-    var isDurationIdeal: Bool {
-        let limits = WallpaperReadiness.limits
-        return (limits.idealMinSec...limits.idealMaxSec).contains(finishedClip.duration)
+    /// The frame rate the clip is written at.
+    private var writtenFps: Double {
+        if finishedClip.condenses { return ClipEdit.limits.wakeFps }
+        let limit = WallpaperReadiness.limits.maxFps
+        return activeEdit.changesSpeed ? limit : min(limit, max(1, metadata?.fps ?? 30))
     }
 
     var willReencodeForLockScreen: Bool {
@@ -672,11 +674,7 @@ final class StudioViewModel: ObservableObject {
 
     private func play(_ url: URL, from start: Double, isWholeScreen: Bool = false) {
         let scale = finishedClip.timeScale
-        let isWakePack = activeEdit.wakeFit == .wake
-        let writtenFps = finishedClip.condenses
-            ? ClipEdit.limits.wakeFps : (activeEdit.changesSpeed ? WallpaperReadiness.limits.maxFps : max(1.0, metadata?.fps ?? 30.0))
-        let cover = coverOffsetSec
-        let lockWindow = isWakePack ? max(0.05, cover) : min((14.0 / writtenFps) * scale, max(0.05, cover))
+        let lockWindow = max(0.05, wakeWindow)
         let wakes = previewMode == .lockScreen
         player.play(StudioPlayer.Scene(
             url: url, startSec: start, pace: PreviewPace(timing: curveTiming, timeScale: scale, wakes: wakes, window: lockWindow),
@@ -732,23 +730,44 @@ final class StudioViewModel: ObservableObject {
 
     // MARK: - Timeline Sliders & Debounced Preview
 
-    /// The main frame stays where it is as long as the clip still contains it, and moves with the whole clip.
-    func updateRange(_ span: ClipTrim.Span, moving part: ClipTrim.Part) {
+    var trimClip: TrimClip { TrimClip(start: startSec, end: startSec + durationSec, cover: keyframeSec) }
+
+    var trimRange: TrimRange {
+        TrimRange(total: totalDurationSec, minLength: minClipDurationSec, maxLength: maxClipDurationSec, fps: metadata?.fps ?? 0)
+    }
+
+    /// What the Lock Screen plays before the main frame, in seconds of the video.
+    var wakeWindow: Double {
+        wakeWindowSec(timing: activeEdit.timing(duration: durationSec, cover: coverOffsetSec), writtenFps: writtenFps)
+    }
+
+    /// The share of the clip that has to pass before the main frame.
+    var neededLeadIn: Double {
+        leadInShare(timing: activeEdit.timing(duration: durationSec, cover: coverOffsetSec), writtenFps: writtenFps)
+    }
+
+    func feel(of clip: TrimClip, moving part: TrimPart) -> TrimFeel {
+        trimFeel(
+            range: trimRange, clip: clip, part: part,
+            timing: activeEdit.timing(duration: clip.length, cover: max(0, clip.cover - clip.start)), writtenFps: writtenFps
+        )
+    }
+
+    func updateClip(_ clip: TrimClip, moving part: TrimPart) {
         guard let meta = metadata else { return }
+        guard part != .cover else { return updateKeyframe(clip.cover) }
         cancelMomentSearch()
-        let moved = span.start - startSec
+        startSec = clip.start
         // Sums of frame times are off by a hair, which would turn 1.5 s into "shorter than 1.5 s".
-        let length = (span.length * 1_000_000).rounded() / 1_000_000
-        startSec = span.start
-        durationSec = length
+        durationSec = (clip.length * 1_000_000).rounded() / 1_000_000
+        keyframeSec = max(startSec, min(clip.cover, startSec + durationSec))
         measureMotion()
-        keyframeSec = max(span.start, min(part == .window ? keyframeSec + moved : keyframeSec, span.start + length))
         lastResult = nil
         keepStepSoon()
         // A finger on a handle wants to see where the clip starts or ends.
         switch part {
-        case .start where isScrubbing: schedulePreviewExtraction(at: span.start)
-        case .end where isScrubbing: schedulePreviewExtraction(at: max(span.start, span.end - 1.5 / max(1, meta.fps)))
+        case .start where isScrubbing: schedulePreviewExtraction(at: clip.start)
+        case .end where isScrubbing: schedulePreviewExtraction(at: max(clip.start, clip.end - 1.5 / max(1, meta.fps)))
         default: showMainFrame()
         }
     }
@@ -767,23 +786,6 @@ final class StudioViewModel: ObservableObject {
         cancelMomentSearch()
         let clamped = max(startSec, min(newKeyframe, startSec + durationSec))
         keyframeSec = clamped
-        lastResult = nil
-        keepStepSoon()
-        showMainFrame()
-    }
-
-    /// Updates both clip duration (Y-axis) and cover frame offset (X-axis) atomically from the 2D XY Pad.
-    func updateDurationAndKeyframe(duration newDuration: Double, keyframeOffset newOffset: Double) {
-        guard let meta = metadata else { return }
-        cancelMomentSearch()
-        let clampedDur = max(minClipDurationSec, min(newDuration, maxClipDurationSec))
-        durationSec = clampedDur
-        if startSec + durationSec > meta.durationSec {
-            startSec = max(0.0, meta.durationSec - durationSec)
-        }
-        let clampedOffset = max(0.0, min(newOffset, durationSec))
-        keyframeSec = startSec + clampedOffset
-        measureMotion()
         lastResult = nil
         keepStepSoon()
         showMainFrame()
@@ -831,13 +833,6 @@ final class StudioViewModel: ObservableObject {
                 self.waveform = peaks
             }
         }
-    }
-
-    func stepMainFrame(by frames: Int) {
-        guard let meta = metadata else { return }
-        let step = Double(frames) / max(1, meta.fps)
-        let next = min(max(keyframeSec + step, startSec), startSec + durationSec)
-        updateKeyframe(next)
     }
 
     // MARK: - Live Preview
