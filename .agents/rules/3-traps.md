@@ -65,6 +65,12 @@ Each of these cost time once. Do not undo the fixes.
 | **Setting `player.rate` for every picture** | AVPlayer stopped for up to 0.25 s, and a 30 fps video showed 10 to 22 pictures instead of 14 to 29. `StudioPlayer` stretches the movie in a composition instead. Players of several videos also drift apart, so a collage is played as one movie. WebKit copes better, but change its speed only in steps (`setRate`) |
 | **Libraries for processors we do not build** | JNA brings x86 and MIPS versions. On such a phone the app would start without the Rust core and close. Keep `abiFilters` the same as the list in `build-mobile-core.sh` |
 | **FFmpeg `select='not(eq(n,...)+...)'` fails with `Cannot allocate memory` at ~100+ terms** | `libavutil/eval.c` parses a flat chain of ~100+ `+` operators recursively and aborts with `EINVAL`/`ENOMEM` (`Error while parsing expression ... Cannot allocate memory`), breaking 60 fps anime/2:1 clips with 100+ duplicate frames. Collapse consecutive dropped frames into `between(n,a,b)` and join terms with a balanced binary tree (`balanced_sum`) so AST depth stays `O(log N)` |
+| **This Mac blocks its own Wi-Fi address** | Two P2P devices in one process could not reach each other: UDP to the computer's own LAN address is dropped, `127.0.0.1` works. `Relay::Off` (tests only) therefore listens on loopback |
+| **The network code expects Java on Android** | `iroh` asks Android for its name servers through a Java context that this app never sets, and would stop there. `SystemNames` in `crates/livephoto-p2p/src/net.rs` asks the system directly. Do not go back to the default resolver, and do not turn on `platform-verifier` |
+| **Rust names that SwiftUI has** | An FFI type called `Link` hides SwiftUI's `Link` in the whole app. The types of a transfer are called `P2p…` |
+| **Android gives the share intent again after a rotation** | The shared file was opened a second time. `MainActivity` handles it only when `savedInstanceState` is null |
+| **A P2P code belongs to one relay** | The library may move to a nearer relay after a change of network, and a code already on the screen then leads nowhere. `settle` in `crates/livephoto-p2p/src/net.rs` stays with the first one. The phones must call `network_changed`: Android tells Rust nothing, iOS not in every case |
+| **Two devices that remember each other** | The sender listens with a key both derive from their secret (`Meeting` in `devices.rs`). The receiver does not know the sender's relay and calls all of them, so sender and receiver must be built with the same relay list |
 
 ## Lock Screen metadata
 Apple does not document this. It was worked out on 24 December 2026 from Apple's own analyzer in macOS 27.3,
@@ -106,6 +112,10 @@ the clip (`frc-tmp-….MOV`, always 2.27 s, 68 frames) and loads it into memory.
 
 ## Not proven yet
 Update this list when the user confirms something.
+- "Anywhere" between two real devices on two networks, on every platform. An iPhone on 5G failed once and then worked (30 December 2026); not tried since the fix.
+  "Remember this device" and sending again without a code have not been tried on real devices; between two separate programs over the relays it worked. Tested so far: two devices in one process on a Mac, also over the public relays, and
+  the iPhone code as a Mac app receiving a video. Details in `docs/p2p-transfer-plan.md`.
+- Opening a file in the iPhone app from the share sheet of another app.
 - That the three-video 4K collage no longer closes the iPhone app. Memory was the likely cause (`docs/rust-memory-core-plan.md`), but iOS kept no log of it. The new
   `FrameDecoder` was measured with the iPhone code on a Mac only; how iOS counts the decoder's pictures is not known.
 - The new preview on a real iPhone. How even it is was measured with the same player code on a Mac.

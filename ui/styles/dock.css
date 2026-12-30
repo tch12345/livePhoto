@@ -6,7 +6,7 @@
   display: flex;
   flex-direction: column;
   gap: 10px;
-  padding: 10px 16px 14px;
+  padding: 10px 16px 20px;
   min-width: 0;
   max-width: 100%;
   overflow: hidden;
@@ -429,23 +429,56 @@
 /* Spacious Bottom-Docked 2D Curve Layout */
 .dock-curve-layout {
   display: grid;
-  grid-template-columns: minmax(280px, 1.45fr) minmax(200px, 1fr);
-  gap: 16px;
-  align-items: center;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+  gap: 20px;
+  align-items: stretch;
+}
+
+/* The dot of the curve may stand on the edge of the pad: do not cut it in half. */
+#dock-pane-curve,
+.dock-xypad-surface {
+  overflow: visible;
+}
+
+.dock-xypad-surface .xypad-safe-zone {
+  border-radius: 0 9px 9px 0;
+}
+
+.dock-xypad-surface .xypad-curve-svg {
+  border-radius: 9px;
 }
 
 .dock-xypad-wide {
   margin: 0;
+  min-width: 0;
 }
 
+/* As tall as the controls beside it, so both end on one line. */
 .dock-xypad-surface {
-  height: 148px;
+  flex: 1 0 auto;
+  height: auto;
+  min-height: 148px;
 }
 
 .dock-curve-side {
   display: flex;
   flex-direction: column;
   gap: 8px;
+  min-width: 0;
+}
+
+.dock-curve-side .adjust-settle {
+  margin-top: 0;
+}
+
+/* One width for the names, so all controls start on one line. */
+.dock-curve-side .adjust-label {
+  width: 54px;
+}
+
+.dock-curve-side .xypad-presets {
+  margin-top: auto;
+  padding-top: 4px;
 }
 
 .screen-fit-value {
@@ -470,8 +503,8 @@
 
 .playback-row .seg-btn,
 .fit-wake-row .seg-btn {
-  flex: 1;
-  padding-inline: 6px;
+  flex: 1 1 auto;
+  padding-inline: 5px;
   white-space: nowrap;
 }
 

@@ -209,9 +209,11 @@
       dom.transferAndroidActions.hidden = !isAndroid;
     }
     renderTransferStatus();
+    LP.renderAnywhere();
   }
 
   async function stopActiveTransferServer() {
+    await LP.stopAnywhere();
     if (state.transferPollTimer) {
       clearInterval(state.transferPollTimer);
       state.transferPollTimer = null;
@@ -230,9 +232,18 @@
     } catch (_) {}
   }
 
+  /** Without a Wi-Fi network the window still opens: the other way does not need one. */
+  function showWithoutWifi() {
+    dom.transferUrl.textContent = '—';
+    dom.transferQr.innerHTML = '';
+    renderTransferModal();
+    dom.transferModal.hidden = false;
+  }
+
   async function openAndroidFileTransfer(motionJpgPath, title) {
     try {
       await stopActiveTransferServer();
+      LP.useWifi({ title, motionJpgPath }, () => openAndroidFileTransfer(motionJpgPath, title));
       const info = await invokeCommand('start_android_file_transfer', {
         motionJpgPath,
         title: title || null,
@@ -256,6 +267,7 @@
         } catch (_) {}
       }, 1500);
     } catch (err) {
+      showWithoutWifi();
       showToast(t('error.transfer', { error: describeError(err) }), 'error');
     }
   }
@@ -263,6 +275,10 @@
   async function openPhoneTransfer(imagePath, videoPath, pvtPath, title, keyframeOffsetSec) {
     try {
       await stopActiveTransferServer();
+      LP.useWifi(
+        { title, imagePath, videoPath, keyframeOffsetSec: Number.isFinite(keyframeOffsetSec) ? keyframeOffsetSec : null },
+        () => openPhoneTransfer(imagePath, videoPath, pvtPath, title, keyframeOffsetSec),
+      );
       const info = await invokeCommand('start_phone_transfer', {
         imagePath,
         videoPath,
@@ -288,6 +304,7 @@
         } catch (_) {}
       }, 1500);
     } catch (err) {
+      showWithoutWifi();
       showToast(t('error.transfer', { error: describeError(err) }), 'error');
     }
   }
@@ -295,6 +312,7 @@
   async function openPhoneUpload() {
     try {
       await stopActiveTransferServer();
+      LP.useWifi(null, openPhoneUpload);
       const info = await invokeCommand('start_phone_upload');
       state.transferMode = 'upload';
       state.transferInfo = info;
@@ -356,6 +374,7 @@
         } catch (_) {}
       }, 1200);
     } catch (err) {
+      showWithoutWifi();
       showToast(t('error.upload', { error: describeError(err) }), 'error');
     }
   }

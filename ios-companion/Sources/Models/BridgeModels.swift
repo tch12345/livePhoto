@@ -6,6 +6,8 @@ import Foundation
 enum BridgeTab: String, CaseIterable, Identifiable, Sendable {
     case directAndroid
     case pcBridge
+    /// Any network, through `livephoto-p2p`.
+    case anywhere
 
     var id: String { rawValue }
 }
@@ -14,12 +16,14 @@ enum BridgeTab: String, CaseIterable, Identifiable, Sendable {
 enum ScanPurpose: Sendable {
     case receiveFromPC
     case sendToPC
+    case receiveAnywhere
 }
 
 /// Distinguishes which outbound workflow triggered the Photos picker.
 enum PickerPurpose: Sendable {
     case sendToAndroidDirect
     case sendToPC
+    case sendAnywhere
 }
 
 /// Role of the on-device local HTTP server during direct Android transfers.

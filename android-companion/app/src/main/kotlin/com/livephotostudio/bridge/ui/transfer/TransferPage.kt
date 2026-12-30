@@ -61,7 +61,7 @@ import com.livephotostudio.bridge.ui.theme.App
 import com.livephotostudio.bridge.ui.theme.weight
 
 /** What a picked file is for. */
-enum class SendWay { SCAN, LINK, SHOW_CODE }
+enum class SendWay { SCAN, LINK, SHOW_CODE, ANYWHERE }
 
 /**
  * Transfers with an iPhone or a computer. Scanning the other device's code works between the apps; a code shown here is
@@ -81,6 +81,7 @@ internal fun TransferPage(
         when {
             file == null || (way == SendWay.SHOW_CODE && !file.isVerifiedMotionPhoto) -> onPickFile(way)
             way == SendWay.SCAN -> onEvent(BridgeUiEvent.OpenScanner(ScanPurpose.SEND_MEDIA))
+            way == SendWay.ANYWHERE -> onEvent(BridgeUiEvent.AnywhereSend())
             way == SendWay.LINK -> onEvent(BridgeUiEvent.ManualSendClicked)
             else -> onEvent(BridgeUiEvent.MediaPickedForHost(file.uriString))
         }
@@ -100,13 +101,16 @@ internal fun TransferPage(
                     listOf(
                         TransferPeer.IPHONE to stringResource(R.string.peer_iphone),
                         TransferPeer.COMPUTER to stringResource(R.string.peer_computer),
+                        TransferPeer.ANYWHERE to stringResource(R.string.peer_anywhere),
                     ),
                     state.transferPeer,
                     onSelect = { onEvent(BridgeUiEvent.SelectTransferPeer(it)) },
                 )
                 val session = state.hostSession
+                val anywhere = state.anywhere
                 val notice = state.transferNotice
                 when {
+                    anywhere != null -> AnywhereSession(anywhere, onEvent)
                     session != null -> SessionCard(state, session, onEvent)
                     state.isTransferring -> BusyCard(state)
                     else -> {
@@ -120,14 +124,14 @@ internal fun TransferPage(
                             }
                         }
                         state.selectedMedia?.let { FileCard(it) { onEvent(BridgeUiEvent.ForgetSelectedMedia) } }
-                        if (state.transferPeer == TransferPeer.IPHONE) {
-                            IphoneCards(isWide, send, receive) { onEvent(BridgeUiEvent.StartHostReceive) }
-                        } else {
-                            ComputerCards(state.manualUrl, isWide, send, receive, onEvent)
+                        when (state.transferPeer) {
+                            TransferPeer.IPHONE -> IphoneCards(isWide, send, receive) { onEvent(BridgeUiEvent.StartHostReceive) }
+                            TransferPeer.COMPUTER -> ComputerCards(state.manualUrl, isWide, send, receive, onEvent)
+                            TransferPeer.ANYWHERE -> AnywhereCards(isWide, state.rememberedDevices, { send(SendWay.ANYWHERE) }, onEvent)
                         }
                     }
                 }
-                if (notice?.savedUri != null && !state.isTransferring) {
+                if (notice?.savedUri != null && !state.isTransferring && anywhere == null) {
                     ActionButton(
                         stringResource(R.string.open_gallery), { onOpenInGallery(notice.savedUri) }, Modifier.fillMaxWidth(),
                         icon = Icons.Rounded.PhotoLibrary,
@@ -140,7 +144,7 @@ internal fun TransferPage(
 
 /** Two cards, side by side on a wide screen. */
 @Composable
-private fun CardPair(isWide: Boolean, first: @Composable (Modifier) -> Unit, second: @Composable (Modifier) -> Unit) {
+internal fun CardPair(isWide: Boolean, first: @Composable (Modifier) -> Unit, second: @Composable (Modifier) -> Unit) {
     if (isWide) {
         Row(Modifier.height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
             first(Modifier.weight(1f).fillMaxHeight())

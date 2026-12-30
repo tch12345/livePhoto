@@ -88,6 +88,7 @@
 |---|---|---|
 | **iPhone / iPad 实况 → Android 动态照片** | iOS 端打开「跨端互传 → 发送实况到安卓」弹出二维码 → Android 端 App（或系统浏览器）扫码保存 `MVIMG_*.jpg` | 不需要（支持同 Wi-Fi 或个人热点） |
 | **Android 动态照片 → iPhone / iPad 实况** | iOS 端打开「接收安卓动态照片」弹出二维码 → Android 相册点「分享 → LivePhoto Studio」扫码发送 → iPhone 机内自动补全苹果锁屏元数据写入相册 | 不需要 |
+| **任意设备 → 任意设备（任意网络）** | 互传 → **任意网络** → 扫描或粘贴一次性代码 → 核对六位数字。已记住的设备下次按名称选择即可，无需代码和数字。全程端到端加密；无法直连时经由中继转发，中继无法读取内容。新功能，尚未在两台真机之间测试（[详情](docs/p2p-transfer-plan.md)） | 不需要（两台设备都需联网） |
 | **本地视频 → 实况 / 动态照片** | 在 iPhone / iPad / Android / Mac / Windows 任意一台设备上直接打开本机 App 的「创作工作台」完成裁切、预览与导出 | 不需要 |
 | **Windows / macOS ↔ 手机** | 桌面端一键「扫码传到手机」或「手机扫码传到电脑」；桌面端还支持 iOS ↔ Android 双向文件转换、Windows ADB USB 直推安卓、macOS PhotoKit / AirDrop | 可选 |
 

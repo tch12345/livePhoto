@@ -1198,6 +1198,11 @@
           <button class="btn-secondary" id="btn-clear-cache" type="button" data-i18n="settings.clearCache"></button>
         </div>
       </section>
+      <!-- Only when there is one -->
+      <section class="settings-section" id="p2p-devices" hidden>
+        <h4 class="settings-heading"><span data-i18n="p2p.devices"></span><button class="help-tip" type="button" data-help="p2p.devicesHint" data-i18n-aria-label="help.label">?</button></h4>
+        <div id="p2p-device-list"></div>
+      </section>
       <section class="settings-section">
         <div class="settings-row">
           <h4 class="settings-heading"><span data-i18n="updates.title"></span><button class="help-tip" type="button" data-help="updates.hint" data-i18n-aria-label="help.label">?</button></h4>
@@ -1218,21 +1223,50 @@
         <button class="icon-close-btn" id="btn-close-transfer" type="button" data-i18n-aria-label="transfer.close">✕</button>
       </div>
       <div class="transfer-body">
-        <p class="transfer-subtitle" id="transfer-subtitle" data-i18n="transfer.subtitle"></p>
-        <div class="transfer-qr-frame" id="transfer-qr"></div>
-        <div class="transfer-url-row">
-          <code class="transfer-url mono" id="transfer-url">—</code>
-          <button class="btn-secondary btn-sm" id="btn-copy-transfer-url" type="button" data-i18n="transfer.copyUrl"></button>
+        <div class="segmented-control transfer-ways" role="group" data-i18n-aria-label="p2p.way">
+          <button class="seg-btn" type="button" data-transfer-way="wifi" data-i18n="p2p.wifi"></button>
+          <button class="seg-btn" type="button" data-transfer-way="anywhere" data-i18n="p2p.anywhere"></button>
         </div>
-        <div class="transfer-status" id="transfer-status"></div>
-        <div class="transfer-android-actions" id="transfer-android-actions" hidden>
-          <button class="btn-primary btn-sm" id="btn-transfer-push-android" type="button" data-i18n="delivery.pushAndroid"></button>
-          <button class="btn-secondary btn-sm" id="btn-transfer-reveal" type="button" data-i18n="transfer.revealFile"></button>
+        <div class="transfer-way" id="transfer-wifi">
+          <p class="transfer-subtitle" id="transfer-subtitle" data-i18n="transfer.subtitle"></p>
+          <div class="transfer-qr-frame" id="transfer-qr"></div>
+          <div class="transfer-url-row">
+            <code class="transfer-url mono" id="transfer-url">—</code>
+            <button class="btn-secondary btn-sm" id="btn-copy-transfer-url" type="button" data-i18n="transfer.copyUrl"></button>
+          </div>
+          <div class="transfer-status" id="transfer-status"></div>
+          <div class="transfer-android-actions" id="transfer-android-actions" hidden>
+            <button class="btn-primary btn-sm" id="btn-transfer-push-android" type="button" data-i18n="delivery.pushAndroid"></button>
+            <button class="btn-secondary btn-sm" id="btn-transfer-reveal" type="button" data-i18n="transfer.revealFile"></button>
+          </div>
+          <details class="disclosure" id="transfer-help">
+            <summary><svg class="chevron" width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M4.5 2.5L8 6L4.5 9.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" /></svg><span data-i18n="transfer.help"></span></summary>
+            <p class="quiet-line" id="transfer-tips" data-i18n="transfer.tips"></p>
+          </details>
         </div>
-        <details class="disclosure" id="transfer-help">
-          <summary><svg class="chevron" width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M4.5 2.5L8 6L4.5 9.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" /></svg><span data-i18n="transfer.help"></span></summary>
-          <p class="quiet-line" id="transfer-tips" data-i18n="transfer.tips"></p>
-        </details>
+        <!-- Any network: one-time code, six digits, progress -->
+        <div class="transfer-way" id="transfer-p2p" hidden>
+          <p class="transfer-subtitle"><span id="p2p-line" role="status"></span> <button class="help-tip" type="button" data-help="p2p.hint" data-i18n-aria-label="help.label">?</button></p>
+          <div class="transfer-qr-frame" id="p2p-qr" hidden></div>
+          <div class="transfer-url-row" id="p2p-code-row" hidden>
+            <code class="transfer-url mono" id="p2p-code"></code>
+            <button class="btn-secondary btn-sm" id="btn-p2p-copy" type="button" data-i18n="p2p.copy"></button>
+          </div>
+          <!-- Remembered devices need no code -->
+          <div class="p2p-choose" id="p2p-choose" hidden></div>
+          <form class="p2p-enter" id="p2p-enter" hidden>
+            <input class="search-input" id="p2p-input" type="text" autocomplete="off" spellcheck="false" data-i18n-placeholder="p2p.paste" data-i18n-aria-label="p2p.paste" />
+            <button class="btn-primary btn-sm" type="submit" data-i18n="p2p.receive"></button>
+          </form>
+          <div class="p2p-digits mono" id="p2p-digits" hidden></div>
+          <progress class="p2p-progress" id="p2p-progress" max="1" value="0" data-i18n-aria-label="p2p.progress" hidden></progress>
+          <label class="p2p-remember" id="p2p-remember-row" hidden><input type="checkbox" id="p2p-remember" /><span data-i18n="p2p.remember"></span></label>
+          <div class="transfer-android-actions" id="p2p-answer" hidden>
+            <button class="btn-secondary btn" id="btn-p2p-decline" type="button" data-i18n="p2p.decline"></button>
+            <button class="btn-primary btn" id="btn-p2p-allow" type="button" data-i18n="p2p.allow"></button>
+          </div>
+          <button class="btn-secondary btn-sm" id="btn-p2p-again" type="button" data-i18n="p2p.again" hidden></button>
+        </div>
       </div>
     </div>
   </div>
@@ -1348,6 +1382,7 @@
   <script src="modules/timeline.js" defer></script>
   <script src="modules/motion.js" defer></script>
   <script src="modules/export.js" defer></script>
+  <script src="modules/p2p.js" defer></script>
   <script src="modules/audit.js" defer></script>
   <script src="modules/views.js" defer></script>
   <script src="modules/settings.js" defer></script>

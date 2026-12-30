@@ -1,4 +1,4 @@
-"NSCameraUsageDescription" = "Scan the Wi-Fi transfer QR code shown by LivePhoto Studio on your computer or Android device.";
+"NSCameraUsageDescription" = "Scan the transfer QR code shown by LivePhoto Studio on your other device.";
 "NSPhotoLibraryUsageDescription" = "Pick videos to create Lock Screen Live Photos on-device, and read unmodified Live Photos to share with Android devices or your computer.";
 "NSPhotoLibraryAddUsageDescription" = "Save created and received Live Photos directly into your Photos library.";
 "NSLocalNetworkUsageDescription" = "Host and connect to local Wi-Fi or Personal Hotspot transfers between your iPhone, iPad, Android devices, and LivePhoto Studio on your computer.";

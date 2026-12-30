@@ -2,6 +2,7 @@ mod cli;
 mod commands;
 mod error;
 mod live_tools;
+mod p2p;
 mod platform;
 mod state;
 mod transfer;
@@ -48,6 +49,14 @@ pub fn run() {
             commands::start_phone_transfer,
             commands::stop_phone_transfer,
             commands::get_phone_transfer_status,
+            p2p::start_p2p_send,
+            p2p::start_p2p_receive,
+            p2p::answer_p2p,
+            p2p::stop_p2p,
+            p2p::get_p2p_status,
+            p2p::take_p2p_files,
+            p2p::list_p2p_devices,
+            p2p::forget_p2p_device,
             commands::start_phone_upload,
             commands::stop_phone_upload,
             commands::get_phone_upload_status,

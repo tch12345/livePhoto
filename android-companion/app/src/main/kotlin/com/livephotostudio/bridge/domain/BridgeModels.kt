@@ -15,6 +15,8 @@ enum class BridgeTab {
 enum class TransferPeer {
     IPHONE,
     COMPUTER,
+    /** Any device with this app, on any network. */
+    ANYWHERE,
 }
 
 /** The picture on the stage: the unchanged video, or the phone with every change. */
@@ -32,6 +34,7 @@ enum class StudioTool {
 enum class ScanPurpose {
     RECEIVE_MOTION_PHOTO,
     SEND_MEDIA,
+    RECEIVE_ANYWHERE,
 }
 
 enum class HostMode {
