@@ -4,12 +4,14 @@
 //! - `clip`: framing, collage, motion curves, Lock Screen Fit and direction
 //! - `lock_screen`: the Lock Screen checks, "Fix for Lock Screen" and the check of a finished Live Photo
 //! - `photo`: Android Motion Photos, from file to file
+//! - `p2p`: sending to another device over any network
 //! - `trim`: what a finger does on the timeline
 
 use livephoto_core::{BestMoment, CheckStatus, FrameChange, ScannedFrame};
 
 mod clip;
 mod lock_screen;
+mod p2p;
 mod photo;
 mod trim;
 

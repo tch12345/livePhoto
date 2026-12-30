@@ -78,7 +78,7 @@
         </dict>
     </dict>
     <key>NSCameraUsageDescription</key>
-    <string>Scan the Wi-Fi transfer QR code shown by LivePhoto Studio on your computer.</string>
+    <string>Scan the transfer QR code shown by LivePhoto Studio on your other device.</string>
     <key>NSPhotoLibraryUsageDescription</key>
     <string>Pick videos to create Lock Screen Live Photos on-device, and read unmodified Live Photos to share with Android devices or your computer.</string>
     <key>NSPhotoLibraryAddUsageDescription</key>
@@ -90,6 +90,26 @@
         <key>NSAllowsLocalNetworking</key>
         <true/>
     </dict>
+    <key>CFBundleDocumentTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleTypeName</key>
+            <string>Video or Motion Photo</string>
+            <key>CFBundleTypeRole</key>
+            <string>Viewer</string>
+            <key>LSHandlerRank</key>
+            <string>Alternate</string>
+            <key>LSItemContentTypes</key>
+            <array>
+                <string>public.movie</string>
+                <string>public.jpeg</string>
+            </array>
+        </dict>
+    </array>
+    <key>LSSupportsOpeningDocumentsInPlace</key>
+    <false/>
+    <key>ITSAppUsesNonExemptEncryption</key>
+    <false/>
     <key>CFBundleURLTypes</key>
     <array>
         <dict>

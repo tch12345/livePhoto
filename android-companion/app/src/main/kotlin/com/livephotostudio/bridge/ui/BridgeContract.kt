@@ -40,6 +40,19 @@ import com.livephotostudio.core.wakeWindowSec
 /** How the last transfer ended. [savedUri] is the photo that arrived. */
 data class TransferNotice(val message: String, val isError: Boolean, val savedUri: String? = null)
 
+/** A transfer over any network that is under way. */
+sealed interface AnywhereStep {
+    data object Preparing : AnywhereStep
+
+    /** The other device needs this code. */
+    data class Code(val ticket: String, val picture: Bitmap?) : AnywhereStep
+
+    /** The sender decides whether both screens show the same digits. */
+    data class Compare(val device: String, val digits: String) : AnywhereStep
+    data class Waiting(val digits: String) : AnywhereStep
+    data class Moving(val share: Float, val isRelayed: Boolean) : AnywhereStep
+}
+
 /** Frames for one playback of the preview, the main video first. A new [id] starts it from the beginning. */
 data class StudioPlayback(val id: Int, val clips: List<PreviewClip>)
 
@@ -131,6 +144,8 @@ data class BridgeUiState(
     val transferStatus: String? = null,
     val transferProgress: Float? = null,
     val transferNotice: TransferNotice? = null,
+    /** null while nothing is sent or received over any network. */
+    val anywhere: AnywhereStep? = null,
     // Check of a finished photo
     val isCheckOpen: Boolean = false,
     val isCheckingPhoto: Boolean = false,
@@ -274,6 +289,13 @@ sealed class BridgeUiEvent {
     data object StartHostReceive : BridgeUiEvent()
     data class SelectHostEndpoint(val index: Int) : BridgeUiEvent()
     data object StopHostSession : BridgeUiEvent()
+
+    // Any network
+    /** Sends the picked file, or first the one at [uriString]. */
+    data class AnywhereSend(val uriString: String? = null) : BridgeUiEvent()
+    data class AnywhereReceive(val code: String) : BridgeUiEvent()
+    data class AnywhereAnswer(val allow: Boolean) : BridgeUiEvent()
+    data object AnywhereStop : BridgeUiEvent()
 
     // Cross-tab actions (from Studio result or Recent history)
     data class HostExistingMotionPhoto(

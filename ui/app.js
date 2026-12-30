@@ -294,6 +294,7 @@
     dom.transferModal.addEventListener('click', (e) => {
       if (e.target === dom.transferModal) LP.closePhoneTransfer();
     });
+    LP.setupAnywhere();
     dom.btnCopyTransferUrl.addEventListener('click', async () => {
       if (!state.transferInfo?.url) return;
       try {

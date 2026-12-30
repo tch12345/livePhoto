@@ -49,7 +49,7 @@ xcrun --sdk iphoneos swiftc \
   -I "$CORE_DIR" \
   "${SWIFT_SOURCES[@]}" \
   "$CORE_DIR/LivePhotoCore.swift" \
-  "$CORE_DIR/liblivephoto_ffi.a" \
+  "${CORE_LINK[@]}" \
   -o "$APP_BUNDLE/LivePhotoReceiver"
 chmod +x "$APP_BUNDLE/LivePhotoReceiver"
 

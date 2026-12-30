@@ -182,6 +182,24 @@ window.createMockBackend = (state) => {
     };
   }
 
+  // One transfer that goes well, step by step.
+  let mockP2p = null;
+  function mockP2pStatus(transfer) {
+    const digits = '482-913';
+    if (transfer.isSending && transfer.answer === undefined) {
+      transfer.step += 1;
+      return transfer.step < 6
+        ? { state: 'waiting', ticket: `lp-p2p:v1:${'Demo'.repeat(45)}`, expires_in_sec: 300 }
+        : { state: 'pairing_request', device_name: 'iPhone', digits };
+    }
+    if (transfer.answer === false) return { state: 'failed', code: 'declined' };
+    transfer.step += 1;
+    if (!transfer.isSending && transfer.step < 6) return { state: 'waiting_for_sender', digits };
+    transfer.done = (transfer.done || 0) + 0.2;
+    if (transfer.done > 1) return { state: 'completed', kind: 'live_photo', title: 'Demo', files: [] };
+    return { state: 'transferring', bytes_done: transfer.done * 9e6, bytes_total: 9e6, link: 'direct' };
+  }
+
   return async function mockCommand(cmd, args = {}) {
     await new Promise((r) => setTimeout(r, 120));
     switch (cmd) {
@@ -308,6 +326,20 @@ window.createMockBackend = (state) => {
         return null;
       case 'get_phone_transfer_status':
         return { active: true, url: 'http://192.168.1.24:54321/demotoken/', downloads: 0 };
+      case 'start_p2p_send':
+      case 'start_p2p_receive':
+        mockP2p = { isSending: cmd === 'start_p2p_send', step: 0 };
+        return null;
+      case 'answer_p2p':
+        if (mockP2p) mockP2p.answer = args.allow;
+        return null;
+      case 'stop_p2p':
+        mockP2p = null;
+        return null;
+      case 'get_p2p_status':
+        return mockP2p && mockP2pStatus(mockP2p);
+      case 'take_p2p_files':
+        return { kind: 'video', name: 'Demo', history_record: null, path: '/Users/demo/Movies/demo.mov' };
       case 'start_phone_upload':
         return {
           url: 'http://192.168.1.24:54322/uploadtoken/',

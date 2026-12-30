@@ -24,7 +24,8 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        handleIncomingIntent(intent)
+        // After a rotation the same intent comes again, and would open the shared file once more.
+        if (savedInstanceState == null) handleIncomingIntent(intent)
 
         setContent {
             LivePhotoBridgeTheme {

@@ -19,5 +19,6 @@ bindgen = ["uniffi/cli"]
 
 [dependencies]
 livephoto-core = { path = "../livephoto-core" }
+livephoto-p2p = { path = "../livephoto-p2p" }
 thiserror = "2"
 uniffi = "0.33"

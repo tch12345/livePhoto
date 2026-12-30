@@ -22,6 +22,7 @@ rfd = "0.15"
 chrono = "0.4"
 uuid = { version = "1", features = ["v4"] }
 livephoto-core = { path = "../crates/livephoto-core" }
+livephoto-p2p = { path = "../crates/livephoto-p2p" }
 device-sync = { path = "../crates/device-sync" }
 
 [target.'cfg(target_os = "macos")'.dependencies]

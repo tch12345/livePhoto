@@ -87,10 +87,10 @@ fun BridgeScreen(viewModel: BridgeViewModel) {
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         val address = uri?.toString() ?: return@rememberLauncherForActivityResult
         viewModel.onEvent(
-            if (sendWay == SendWay.SHOW_CODE) {
-                BridgeUiEvent.MediaPickedForHost(address)
-            } else {
-                BridgeUiEvent.MediaPickedForSend(address, toLink = sendWay == SendWay.LINK)
+            when (sendWay) {
+                SendWay.SHOW_CODE -> BridgeUiEvent.MediaPickedForHost(address)
+                SendWay.ANYWHERE -> BridgeUiEvent.AnywhereSend(address)
+                SendWay.SCAN, SendWay.LINK -> BridgeUiEvent.MediaPickedForSend(address, toLink = sendWay == SendWay.LINK)
             },
         )
     }
@@ -253,7 +253,7 @@ private fun SectionIcon(section: Section, state: BridgeUiState) {
     val activeDesc = stringResource(R.string.nav_transfer_active)
     BadgedBox(
         badge = {
-            if (section.tab == BridgeTab.TRANSFER && state.hostSession != null) {
+            if (section.tab == BridgeTab.TRANSFER && (state.hostSession != null || state.anywhere != null)) {
                 Badge(
                     containerColor = App.colors.green,
                     modifier = Modifier.semantics { contentDescription = activeDesc },

@@ -13,10 +13,17 @@ struct TransferView: View {
                 Picker(L10n.tr("transfer.mode"), selection: $viewModel.activeTab) {
                     Text(L10n.tr("transfer.tab.android")).tag(BridgeTab.directAndroid)
                     Text(L10n.tr("transfer.tab.pc")).tag(BridgeTab.pcBridge)
+                    Text(L10n.tr("transfer.tab.anywhere")).tag(BridgeTab.anywhere)
                 }
                 .pickerStyle(.segmented)
 
-                if let session = viewModel.activeSession {
+                if viewModel.activeTab == .anywhere {
+                    AnywhereView(
+                        transfer: viewModel.anywhere,
+                        onPick: { Task { await viewModel.pickForAnywhere() } },
+                        onScan: { viewModel.startScan(for: .receiveAnywhere) }
+                    )
+                } else if let session = viewModel.activeSession {
                     ActiveSessionView(
                         session: session,
                         previewImage: viewModel.previewImage,
@@ -49,10 +56,12 @@ struct TransferView: View {
                             onScanSend: { viewModel.startScan(for: .sendToPC) },
                             onManualReceive: { Task { await viewModel.importFromScannedString(viewModel.manualURL) } }
                         )
+                    case .anywhere:
+                        EmptyView()
                     }
                 }
 
-                if viewModel.isSuccess {
+                if viewModel.isSuccess, viewModel.activeTab != .anywhere {
                     Button {
                         viewModel.openPhotosApp()
                     } label: {
@@ -79,7 +88,7 @@ struct TransferView: View {
             }
         }
         .sheet(isPresented: $viewModel.isPickingPhoto) {
-            LivePhotoPicker(allowVideos: viewModel.pickerPurpose == .sendToPC) { assetId in
+            LivePhotoPicker(allowVideos: viewModel.pickerPurpose != .sendToAndroidDirect) { assetId in
                 viewModel.isPickingPhoto = false
                 viewModel.handlePickedAsset(assetId)
             }

@@ -94,7 +94,7 @@ fun QrScannerScreen(
     }
 
     val titleRes = when (purpose) {
-        ScanPurpose.RECEIVE_MOTION_PHOTO -> R.string.scanner_title_receive
+        ScanPurpose.RECEIVE_MOTION_PHOTO, ScanPurpose.RECEIVE_ANYWHERE -> R.string.scanner_title_receive
         ScanPurpose.SEND_MEDIA -> R.string.scanner_title_send
     }
 

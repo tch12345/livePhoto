@@ -184,6 +184,19 @@ struct RootShellView: View {
                 wallpaperReady: wallpaperReady
             )
         }
+        bridgeViewModel.anywhere.onSaved = { saved in
+            recentStore.recordImportedTransfer(
+                title: saved.title,
+                kind: .fromAnywhere,
+                previewJPEGData: saved.previewJPEGData,
+                durationSec: saved.durationSec,
+                wallpaperReady: saved.wallpaperReady
+            )
+        }
+        bridgeViewModel.anywhere.onVideo = { file, title in
+            selectedSection = .studio
+            Task { await studioViewModel.loadPickedVideo(from: file, displayTitle: title) }
+        }
     }
 
     private func handleSendLocalPairToAndroid(photoURL: URL, movURL: URL, title: String) {

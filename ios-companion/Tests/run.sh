@@ -5,7 +5,7 @@ cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 OUT="$(mktemp -d)"
 trap 'rm -rf "$OUT"' EXIT
 source packaging/build-mobile-core.sh swift aarch64-apple-darwin
-xcrun swiftc -parse-as-library -I "$CORE_DIR" "$CORE_DIR/LivePhotoCore.swift" "$CORE_DIR/liblivephoto_ffi.a" -o "$OUT/check" \
+xcrun swiftc -parse-as-library -I "$CORE_DIR" "$CORE_DIR/LivePhotoCore.swift" "${CORE_LINK[@]}" -o "$OUT/check" \
   ios-companion/Sources/Models/WallpaperReadiness.swift \
   ios-companion/Sources/Models/L10n.swift \
   ios-companion/Sources/Models/ClipEdit.swift \

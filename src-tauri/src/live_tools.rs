@@ -3,7 +3,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use livephoto_core::live_audit::inspect_mov_atoms;
+use livephoto_core::live_audit::inspect_mov_file;
 use livephoto_core::{AppPaths, FolderName, HistoryRecord};
 use serde::{Deserialize, Serialize};
 use tauri::State;
@@ -32,14 +32,14 @@ pub struct ExportedFiles {
 
 /// Where exports go, as chosen in Settings.
 #[derive(Clone)]
-struct Destination {
+pub(crate) struct Destination {
     paths: AppPaths,
     chosen: Option<String>,
     naming: FolderName,
 }
 
 impl Destination {
-    fn of(state: &State<'_, AppState>) -> Result<Self, CommandError> {
+    pub(crate) fn of(state: &State<'_, AppState>) -> Result<Self, CommandError> {
         let settings = state.settings.lock().map_err(CommandError::internal)?.load()?;
         if let Some(dir) = settings.export_dir.as_deref().filter(|dir| !Path::new(dir).is_dir()) {
             return Err(CommandError::new("export_dir_missing", dir));
@@ -148,50 +148,83 @@ pub async fn replace_live_photo_cover(
 
 fn with_new_cover(input: &Path, picture: &str, to: &Destination) -> Result<HistoryRecord, CommandError> {
     let (_, movie) = resolve_live_photo_pair(input)?;
-    let atoms = inspect_mov_atoms(&fs::read(&movie).map_err(CommandError::storage)?);
-    let asset_id = atoms
-        .content_identifier
-        .clone()
-        .ok_or_else(|| CommandError::new("live_photo_pair_missing", format!("No asset ID in {}", movie.display())))?;
-    let movie_path = text(&movie);
-    let metadata = platform::probe_video(&movie_path)?;
-    let info = platform::read_source_info(&movie_path).unwrap_or_default();
-    let stem = stem_of(&movie);
-    let names = (format!("{stem}.{}", platform::COVER_TYPE), format!("{stem}.mov"), format!("{stem}.pvt"));
-    let (folder, ()) = to.fill(&stem, |dir| {
-        let cover = dir.join(&names.0);
-        platform::write_cover_from_picture(picture, (metadata.width, metadata.height), &asset_id, &info, &text(&cover))?;
-        fs::copy(&movie, dir.join(&names.1)).map_err(CommandError::storage)?;
-        let package = dir.join(&names.2);
-        fs::create_dir(&package).map_err(CommandError::storage)?;
-        fs::copy(&cover, package.join(&names.0)).map_err(CommandError::storage)?;
-        fs::copy(&movie, package.join(&names.1)).map_err(CommandError::storage)?;
-        Ok(())
+    let info = platform::read_source_info(&text(&movie)).unwrap_or_default();
+    let mut record = save_pair(&movie, platform::COVER_TYPE, &stem_of(&movie), to, |record, cover| {
+        let size = (record.width, record.height);
+        Ok(platform::write_cover_from_picture(picture, size, &record.asset_id, &info, &text(cover))?)
     })?;
-    let length = metadata.duration_sec;
-    Ok(HistoryRecord {
+    record.source_name = movie.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    record.source_path = text(&movie);
+    // iOS compares the cover with the movie, which nothing here can judge.
+    record.new_cover = true;
+    Ok(record)
+}
+
+/// Saves a Live Photo that another device sent, unchanged.
+pub(crate) fn save_received_pair(photo: &Path, movie: &Path, name: &str, to: &Destination) -> Result<HistoryRecord, CommandError> {
+    let cover_type = photo.extension().unwrap_or_default().to_string_lossy().into_owned();
+    let mut record = save_pair(movie, &cover_type, name, to, |_, cover| {
+        fs::copy(photo, cover).map(|_| ()).map_err(CommandError::storage)
+    })?;
+    record.source_name = name.into();
+    record.source_path = record.video_path.clone();
+    // A photo from a camera need not be a wallpaper. Without a report it counts as none.
+    if let Ok(report) = crate::commands::audit(&record.pvt_path) {
+        record.wallpaper_ready = report.can_enable_settling;
+        record.wallpaper_score = Some(report.score);
+    }
+    Ok(record)
+}
+
+/// Copies a movie and puts a cover beside it, both alone and in one package.
+fn save_pair(
+    movie: &Path,
+    cover_type: &str,
+    stem: &str,
+    to: &Destination,
+    write_cover: impl FnOnce(&HistoryRecord, &Path) -> Result<(), CommandError>,
+) -> Result<HistoryRecord, CommandError> {
+    let atoms = inspect_mov_file(movie).map_err(CommandError::storage)?;
+    let metadata = platform::probe_video(&text(movie))?;
+    let mut record = HistoryRecord {
         id: Uuid::new_v4().to_string(),
-        asset_id,
+        asset_id: atoms
+            .content_identifier
+            .ok_or_else(|| CommandError::new("live_photo_pair_missing", format!("No asset ID in {}", movie.display())))?,
         created_at: chrono::Local::now().format("%Y-%m-%d %H:%M").to_string(),
-        source_name: movie.file_name().unwrap_or_default().to_string_lossy().into_owned(),
-        source_path: movie_path,
-        image_path: text(&folder.join(&names.0)),
-        video_path: text(&folder.join(&names.1)),
-        pvt_path: text(&folder.join(&names.2)),
+        source_name: String::new(),
+        source_path: String::new(),
+        image_path: String::new(),
+        video_path: String::new(),
+        pvt_path: String::new(),
         mode: "passthrough".into(),
-        duration_sec: length,
+        duration_sec: metadata.duration_sec,
         width: metadata.width,
         height: metadata.height,
         fps: metadata.fps,
-        // iOS compares the cover with the movie, which nothing here can judge.
         wallpaper_ready: false,
         wallpaper_score: None,
-        new_cover: true,
+        new_cover: false,
         imported_to_photos: false,
         copied_exactly: None,
         files_missing: false,
         source_missing: false,
-    })
+    };
+    let names = (format!("{stem}.{cover_type}"), format!("{stem}.mov"), format!("{stem}.pvt"));
+    let (folder, ()) = to.fill(stem, |dir| {
+        let cover = dir.join(&names.0);
+        write_cover(&record, &cover)?;
+        fs::copy(movie, dir.join(&names.1)).map_err(CommandError::storage)?;
+        let package = dir.join(&names.2);
+        fs::create_dir(&package).map_err(CommandError::storage)?;
+        fs::copy(&cover, package.join(&names.0)).map_err(CommandError::storage)?;
+        fs::copy(movie, package.join(&names.1)).map_err(CommandError::storage)?;
+        Ok(())
+    })?;
+    record.image_path = text(&folder.join(&names.0));
+    record.video_path = text(&folder.join(&names.1));
+    record.pvt_path = text(&folder.join(&names.2));
+    Ok(record)
 }
 
 #[cfg(test)]
@@ -261,6 +294,14 @@ mod tests {
         assert_eq!(names(&record.pvt_path).len(), 2);
         assert_ne!(fs::read(&record.image_path).unwrap(), fs::read(&made.image_path).unwrap());
         assert!(record.new_cover && !record.wallpaper_ready, "{record:?}");
+
+        // A Live Photo from another device is kept as it is.
+        let (photo, movie) = (Path::new(&made.image_path), Path::new(&made.video_path));
+        let kept = save_received_pair(photo, movie, "Sunset", &to).unwrap();
+        assert_eq!(fs::read(&kept.image_path).unwrap(), fs::read(photo).unwrap());
+        assert_eq!(fs::read(&kept.video_path).unwrap(), before);
+        assert_eq!((kept.asset_id.as_str(), names(&kept.pvt_path).len()), (made.asset_id.as_str(), 2));
+        assert!(kept.pvt_path.ends_with("Sunset.pvt") && kept.wallpaper_score.is_some() && !kept.new_cover, "{kept:?}");
 
         // A file that is no picture leaves nothing behind.
         let exports = names(&text(&file("exports"))).len();

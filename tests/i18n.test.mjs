@@ -298,7 +298,7 @@ const uiText = [
   ...['index.html', 'app.js', 'mock.js', 'quiet.js', 'i18n/i18n.js'].map((f) => new URL(`../ui/${f}`, import.meta.url)),
   ...walkFiles(new URL('../ui/modules/', import.meta.url), '.js'),
 ].map((f) => fs.readFileSync(f, 'utf8')).join('\n');
-const helpKeys = new Set([...uiText.matchAll(/data-help="([A-Za-z]+\.[^"$]+)"/g)].map((m) => m[1]).filter((key) => key !== 'some.key')); // an example in quiet.js
+const helpKeys = new Set([...uiText.matchAll(/data-help="([A-Za-z0-9]+\.[^"$]+)"/g)].map((m) => m[1]).filter((key) => key !== 'some.key')); // an example in quiet.js
 const isTooLong = (code, text) => text.length > (code === 'zh-CN' ? 48 : 96);
 
 test('help tips have text, and everything outside them stays short', () => {
@@ -312,6 +312,24 @@ test('help tips have text, and everything outside them stays short', () => {
       if (helpKeys.has(key) || onDemand.test(key)) continue;
       for (const text of forms(message)) assert.ok(!isTooLong(code, text), `${code}: ${key} is too long to be always visible`);
     }
+  }
+});
+
+test('every reason why a P2P transfer ended has a message', () => {
+  const { catalogs } = load();
+  const rust = fs.readFileSync(new URL('../crates/livephoto-p2p/src/lib.rs', import.meta.url), 'utf8');
+  const names = [...rust.match(/pub enum Problem \{([^}]+)\}/)[1].matchAll(/^\s+([A-Z]\w+),/gm)].map((m) => m[1]);
+  assert.ok(names.length >= 13);
+  const read = (path) => fs.readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
+  const iphone = read('ios-companion/Sources/ViewModels/AnywhereTransfer.swift');
+  const android = read('android-companion/app/src/main/kotlin/com/livephotostudio/bridge/ui/BridgeViewModel.kt');
+  for (const name of names) {
+    const key = `problem.p2p_${name.replace(/(?<!^)([A-Z])/g, '_$1').toLowerCase()}`;
+    for (const [code, messages] of Object.entries(catalogs)) assert.ok(messages[key], `${code}: missing ${key}`);
+    const code = key.replace('problem.p2p_', '');
+    assert.ok(iphone.includes(`"${code}": "error.p2p.${code}"`), `iPhone: missing ${code}`);
+    // Android words the last one without its name.
+    if (code !== 'interrupted') assert.ok(android.includes(`"${code}" -> R.string.p2p_${code}`), `Android: missing ${code}`);
   }
 });
 

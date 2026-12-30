@@ -1,4 +1,4 @@
-"NSCameraUsageDescription" = "用于扫描电脑端 LivePhoto Studio 或安卓设备的局域网传输二维码。";
+"NSCameraUsageDescription" = "用于扫描另一台设备上 LivePhoto Studio 显示的传输二维码。";
 "NSPhotoLibraryUsageDescription" = "用于选择视频在本机制作锁屏实况壁纸，以及读取原画实况照片发送给安卓或电脑。";
 "NSPhotoLibraryAddUsageDescription" = "用于将制作或接收的原生实况照片直接存入系统「照片」图库。";
 "NSLocalNetworkUsageDescription" = "用于在局域网 Wi-Fi 或个人热点下与安卓设备及电脑端 LivePhoto Studio 互传实况照片。";

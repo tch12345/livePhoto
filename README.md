@@ -89,6 +89,7 @@ Every platform ships with **feature parity** for core editing: framing (zoom, pa
 |---|---|---|
 | **iPhone / iPad Live Photo → Android Motion Photo** | Open Transfer → Send Live Photo on iOS (shows QR) → scan with Android app or browser to save `MVIMG_*.jpg` | No (same Wi-Fi or Personal Hotspot) |
 | **Android Motion Photo → iPhone / iPad Live Photo** | Open Receive on iOS (shows QR) → Share from Android Gallery → LivePhoto Studio → iOS assembles Lock-Screen-ready Live Photo directly into Photos | No |
+| **Any device → any device, on any network** | Transfer → **Anywhere** → scan or paste the one-time code → compare six digits. End-to-end encrypted; a relay that cannot read the data helps when no direct connection is possible. New, not yet tried between two real devices ([details](docs/p2p-transfer-plan.md)) | No (both need internet) |
 | **Local Video → Live / Motion Photo** | Open Studio directly on macOS, Windows, iPhone, iPad, or Android | No |
 | **macOS / Windows ↔ Phone** | One-click LAN QR send/receive, desktop iOS ↔ Android file converter, Windows ADB USB push, macOS PhotoKit / AirDrop | Optional |
 

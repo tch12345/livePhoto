@@ -10,12 +10,14 @@ enum RecentItemKind: String, Codable, Equatable, Sendable {
     case created
     case fromAndroid
     case fromPC
+    case fromAnywhere
 
     var badgeTitle: String {
         switch self {
         case .created: return L10n.tr("recent.kind.created")
         case .fromAndroid: return L10n.tr("recent.kind.fromAndroid")
         case .fromPC: return L10n.tr("recent.kind.fromPC")
+        case .fromAnywhere: return L10n.tr("recent.kind.fromAnywhere")
         }
     }
 
@@ -24,6 +26,7 @@ enum RecentItemKind: String, Codable, Equatable, Sendable {
         case .created: return "livephoto"
         case .fromAndroid: return "smartphone"
         case .fromPC: return "desktopcomputer"
+        case .fromAnywhere: return "globe"
         }
     }
 }

@@ -2,6 +2,7 @@ import Foundation
 import Photos
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 /// Main-actor MVVM state machine coordinating all four Live Photo transfer modes.
 ///
@@ -25,6 +26,8 @@ final class BridgeViewModel: ObservableObject {
     @Published var previewImage: UIImage?
     @Published var activeSession: ActiveDirectSession?
     @Published var copiedLinkToast = false
+
+    let anywhere = AnywhereTransfer()
 
     // MARK: - Cross-Tab Callbacks
 
@@ -176,6 +179,7 @@ final class BridgeViewModel: ObservableObject {
         guard !isBusy else { return }
         stopDirectServer()
         activeTab = .directAndroid
+        anywhere.offered = AnywhereTransfer.Pair(photo: photoURL, movie: movURL, title: title)
 
         let endpoints = networkDiscovery.availableIPv4Endpoints()
         guard !endpoints.isEmpty else {
@@ -424,7 +428,19 @@ final class BridgeViewModel: ObservableObject {
 
     // MARK: - Modes 3 & 4: PC <-> iPhone Two-Way Bridge
 
+    /// A file from the share sheet of another app. iOS puts a copy of it into this app's Inbox.
+    private func openFile(_ file: URL) {
+        activeTab = .anywhere
+        onDeepLinkRequested?()
+        let isVideo = UTType(filenameExtension: file.pathExtension)?.conforms(to: .audiovisualContent) ?? false
+        Task { await anywhere.importFile(file, isVideo: isVideo) }
+    }
+
     func handleIncomingURL(_ url: URL) {
+        if url.isFileURL {
+            openFile(url)
+            return
+        }
         activeTab = .pcBridge
         onDeepLinkRequested?()
         if url.scheme == "livephotostudio",
@@ -452,12 +468,19 @@ final class BridgeViewModel: ObservableObject {
     func handleScannedCode(_ raw: String) {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
+        // Such a code is clear by itself, whichever button opened the camera.
+        if isP2pCode(text: trimmed) {
+            activeTab = .anywhere
+            scanPurpose = .receiveAnywhere
+        }
         switch scanPurpose {
         case .receiveFromPC:
             Task { await importFromScannedString(trimmed) }
         case .sendToPC:
             uploadTargetBaseURL = trimmed.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
             Task { await prepareAndOpenPCLivePhotoPicker() }
+        case .receiveAnywhere:
+            Task { await anywhere.receive(code: trimmed) }
         }
     }
 
@@ -468,16 +491,27 @@ final class BridgeViewModel: ObservableObject {
             Task { await buildAndServeAndroidMotionPhoto(localIdentifier: assetId) }
         case .sendToPC:
             Task { await sendPickedAssetToPC(localIdentifier: assetId) }
+        case .sendAnywhere:
+            Task { await anywhere.send(assetID: assetId) }
         }
     }
 
     private func prepareAndOpenPCLivePhotoPicker() async {
+        await openPicker(for: .sendToPC)
+    }
+
+    func pickForAnywhere() async {
+        stopDirectServer()
+        await openPicker(for: .sendAnywhere)
+    }
+
+    private func openPicker(for purpose: PickerPurpose) async {
         let auth = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
         guard auth == .authorized || auth == .limited else {
             setError(L10n.tr("error.photosReadDenied"))
             return
         }
-        pickerPurpose = .sendToPC
+        pickerPurpose = purpose
         isPickingPhoto = true
     }
 
