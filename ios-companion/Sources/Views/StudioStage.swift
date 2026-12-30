@@ -67,9 +67,10 @@ struct StudioStage: View {
     }
 
     private var original: some View {
-        ZStack {
+        let active = viewModel.activeEdit.isCollage ? viewModel.safePanelIndex : 0
+        return ZStack {
             Color.clear.overlay {
-                if let image = viewModel.previewImage {
+                if let image = viewModel.stillImage(active) {
                     Image(uiImage: image).resizable().aspectRatio(contentMode: .fit)
                 }
             }

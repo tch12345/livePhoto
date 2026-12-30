@@ -460,12 +460,13 @@ private fun MotionGraph(
         Canvas(
             Modifier
                 .fillMaxWidth()
-                .height(140.dp)
+                .height(112.dp)
                 .clip(RoundedCornerShape(12.dp))
                 .background(colors.well)
-                .pointerInput(enabled, plan.startMs, plan.clipDurationMs) {
+                .pointerInput(enabled, plan.startMs, plan.clipDurationMs, cover, strength) {
                     if (!enabled) return@pointerInput
                     val insetPx = 12.dp.toPx()
+                    val hitRadiusPx = 36.dp.toPx()
                     fun applyOffset(pos: Offset) {
                         val innerW = (size.width - insetPx * 2f).coerceAtLeast(1f)
                         val innerH = (size.height - insetPx * 2f).coerceAtLeast(1f)
@@ -478,6 +479,13 @@ private fun MotionGraph(
                     }
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
+                        val innerW = (size.width - insetPx * 2f).coerceAtLeast(1f)
+                        val innerH = (size.height - insetPx * 2f).coerceAtLeast(1f)
+                        val curX = insetPx + innerW * (cover / length).toFloat()
+                        val curY = insetPx + innerH * (1.0 - strength / ClipEdit.LIMITS.maxStrength).toFloat()
+                        val dx = down.position.x - curX
+                        val dy = down.position.y - curY
+                        if (dx * dx + dy * dy > hitRadiusPx * hitRadiusPx) return@awaitEachGesture
                         down.consume()
                         onHold(true)
                         applyOffset(down.position)

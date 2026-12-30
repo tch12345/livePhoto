@@ -395,32 +395,36 @@ struct StudioMotionView: View {
                 .padding(.vertical, inset + 3)
                 .allowsHitTesting(false)
 
-                // Draggable handle puck (X = main frame, Y = curve strength)
-                Circle()
-                    .fill(inSafe ? Color.green : Color.orange)
-                    .frame(width: 22, height: 22)
-                    .overlay(Circle().stroke(Color.white, lineWidth: 2.5))
-                    .shadow(color: .black.opacity(0.28), radius: 3, y: 1)
-                    .position(x: handleX, y: handleY)
+                // Draggable handle puck (X = main frame, Y = curve strength).
+                // Only the puck's generous 52pt hit target captures drag so the rest of the pad lets the tool panel scroll freely.
+                ZStack {
+                    Color.clear.frame(width: 52, height: 52).contentShape(Circle())
+                    Circle()
+                        .fill(inSafe ? Color.green : Color.orange)
+                        .frame(width: 24, height: 24)
+                        .overlay(Circle().stroke(Color.white, lineWidth: 2.5))
+                        .shadow(color: .black.opacity(0.28), radius: 3, y: 1)
+                }
+                .position(x: handleX, y: handleY)
+                .highPriorityGesture(
+                    DragGesture(minimumDistance: 0, coordinateSpace: .named("motionGraph"))
+                        .updating($isDraggingGraph) { _, state, _ in state = true }
+                        .onChanged { value in
+                            let nx = max(0.0, min(1.0, Double((value.location.x - inset) / innerW)))
+                            let ny = max(0.0, min(1.0, 1.0 - Double((value.location.y - inset) / innerH)))
+                            let rawSettle = (ny * ClipEdit.limits.maxStrength * 20).rounded() / 20
+                            let nextSettle = rawSettle < 0.04 ? 0.0 : min(ClipEdit.limits.maxStrength, max(0.0, rawSettle))
+                            viewModel.setSettle(nextSettle)
+                            viewModel.updateKeyframe(viewModel.startSec + nx * dur)
+                        }
+                        .onEnded { _ in
+                            viewModel.replayMotion()
+                        }
+                )
             }
-            .contentShape(Rectangle())
-            .highPriorityGesture(
-                DragGesture(minimumDistance: 0)
-                    .updating($isDraggingGraph) { _, state, _ in state = true }
-                    .onChanged { value in
-                        let nx = max(0.0, min(1.0, Double((value.location.x - inset) / innerW)))
-                        let ny = max(0.0, min(1.0, 1.0 - Double((value.location.y - inset) / innerH)))
-                        let rawSettle = (ny * ClipEdit.limits.maxStrength * 20).rounded() / 20
-                        let nextSettle = rawSettle < 0.04 ? 0.0 : min(ClipEdit.limits.maxStrength, max(0.0, rawSettle))
-                        viewModel.setSettle(nextSettle)
-                        viewModel.updateKeyframe(viewModel.startSec + nx * dur)
-                    }
-                    .onEnded { _ in
-                        viewModel.replayMotion()
-                    }
-            )
+            .coordinateSpace(name: "motionGraph")
         }
-        .frame(height: 140)
+        .frame(height: 112)
         .background(Color(uiColor: .tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .onChange(of: isDraggingGraph) { onHold($0) }
         .onDisappear { onHold(false) }

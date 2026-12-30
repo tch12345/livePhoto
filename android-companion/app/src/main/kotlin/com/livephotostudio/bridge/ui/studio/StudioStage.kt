@@ -155,12 +155,14 @@ internal fun StudioPicture(
                 val cover = playback?.clips?.first()?.times?.last() ?: 0.0
                 val time = moment?.let { edit.curveTiming(plan.clipDurationMs / 1000.0, cover).sourceMoment(it.time) }
                 if (!isPhone) {
-                    val fit = min(size.width / video.aspectRatio, size.height)
-                    val left = (size.width - fit * video.aspectRatio) / 2
+                    val active = if (edit.isCollage) state.studioPanel.coerceIn(0, videos.lastIndex) else 0
+                    val activeRatio = videos[active].aspectRatio
+                    val fit = min(size.width / activeRatio, size.height)
+                    val left = (size.width - fit * activeRatio) / 2
                     val top = (size.height - fit) / 2
                     val whole = RectF(left, top, size.width - left, size.height - top)
-                    val playing = time?.let { playback?.layers(0, it) }
-                    (playing ?: listOfNotNull(stills[0]?.to(1f))).forEach { (layer, alpha) ->
+                    val playing = time?.let { playback?.layers(active, it) }
+                    (playing ?: listOfNotNull(stills[active]?.to(1f))).forEach { (layer, alpha) ->
                         canvas.draw(layer.picture, whole, paint, alpha)
                     }
                     return@drawIntoCanvas
