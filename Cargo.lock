@@ -831,7 +831,7 @@ dependencies = [
 
 [[package]]
 name = "device-sync"
-version = "0.8.1"
+version = "0.9.0"
 dependencies = [
  "livephoto-core",
  "macos-bridge",
@@ -2038,7 +2038,7 @@ checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
 
 [[package]]
 name = "livephoto-core"
-version = "0.8.1"
+version = "0.9.0"
 dependencies = [
  "chrono",
  "serde",
@@ -2049,7 +2049,7 @@ dependencies = [
 
 [[package]]
 name = "livephoto-ffi"
-version = "0.8.1"
+version = "0.9.0"
 dependencies = [
  "livephoto-core",
  "thiserror 2.0.24",
@@ -2058,7 +2058,7 @@ dependencies = [
 
 [[package]]
 name = "livephoto-studio"
-version = "0.8.1"
+version = "0.9.0"
 dependencies = [
  "chrono",
  "device-sync",
@@ -2090,7 +2090,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "macos-bridge"
-version = "0.8.1"
+version = "0.9.0"
 dependencies = [
  "livephoto-core",
  "serde",
@@ -4572,7 +4572,7 @@ dependencies = [
 
 [[package]]
 name = "windows-bridge"
-version = "0.8.1"
+version = "0.9.0"
 dependencies = [
  "livephoto-core",
  "serde",
