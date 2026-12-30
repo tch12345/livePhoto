@@ -60,11 +60,11 @@ fn keep_last(at_end: impl Fn() + Send + Sync + 'static) -> (Arc<Mutex<Option<Eve
 }
 
 fn stem(name: &str) -> String {
-    // Another device may use the other kind of slash.
+    // The name can come from another device, and Windows allows less than macOS. The signs go before the name is read as
+    // a path: Windows would take "a:" for a drive.
     let name = name.rsplit(['/', '\\']).next().unwrap_or_default();
-    let stem = Path::new(name).file_stem().map_or_else(String::new, |stem| stem.to_string_lossy().into_owned());
-    // The name can come from another device, and Windows allows less than macOS.
-    let clean: String = stem.chars().map(|c| if c.is_control() || r#"/\:*?"<>|"#.contains(c) { '_' } else { c }).collect();
+    let clean: String = name.chars().map(|c| if c.is_control() || r#":*?"<>|"#.contains(c) { '_' } else { c }).collect();
+    let clean = Path::new(&clean).file_stem().map_or_else(String::new, |stem| stem.to_string_lossy().into_owned());
     let clean = clean.trim_matches([' ', '.']);
     if clean.is_empty() { "LivePhoto".into() } else { clean.into() }
 }
