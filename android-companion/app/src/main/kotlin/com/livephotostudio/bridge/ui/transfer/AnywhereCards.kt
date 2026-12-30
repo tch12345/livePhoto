@@ -13,6 +13,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.QrCodeScanner
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -46,6 +47,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.livephotostudio.bridge.R
 import com.livephotostudio.bridge.domain.ScanPurpose
+import com.livephotostudio.bridge.ui.AnywhereCall
 import com.livephotostudio.bridge.ui.AnywhereStep
 import com.livephotostudio.bridge.ui.BridgeUiEvent
 import com.livephotostudio.bridge.ui.components.ActionButton
@@ -101,7 +103,6 @@ private fun DevicesCard(devices: List<P2pDevice>, onSendTo: (String) -> Unit, on
     }
     devices.forEach { device ->
         val sendTo = stringResource(R.string.anywhere_send_to, device.name)
-        val receiveFrom = stringResource(R.string.anywhere_receive_from, device.name)
         val forget = "${stringResource(R.string.anywhere_forget)}: ${device.name}"
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(
@@ -111,14 +112,14 @@ private fun DevicesCard(devices: List<P2pDevice>, onSendTo: (String) -> Unit, on
             TextButton({ onSendTo(device.id) }, Modifier.semantics { contentDescription = sendTo }) {
                 Text(stringResource(R.string.anywhere_send))
             }
-            TextButton(
-                { onEvent(BridgeUiEvent.AnywhereReceiveFrom(device.id)) }, Modifier.semantics { contentDescription = receiveFrom },
-            ) {
-                Text(stringResource(R.string.anywhere_receive))
-            }
             IconButton({ onEvent(BridgeUiEvent.AnywhereForget(device.id)) }) {
                 Icon(Icons.Rounded.Close, forget, tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
+        }
+        val always = stringResource(R.string.anywhere_always)
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(always, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            AppSwitch(device.acceptsAll, { onEvent(BridgeUiEvent.AnywhereAcceptsAll(device.id, it)) }, "$always: ${device.name}")
         }
     }
 }
@@ -146,8 +147,11 @@ internal fun AnywhereSession(step: AnywhereStep, onEvent: (BridgeUiEvent) -> Uni
                 is AnywhereStep.Code -> CodeToScan(step)
                 is AnywhereStep.WaitingFor -> {
                     CircularProgressIndicator(Modifier.size(32.dp))
-                    val text = if (step.isSending) R.string.anywhere_wait_receiver else R.string.anywhere_wait_sender
-                    Line(stringResource(text, step.device))
+                    Line(stringResource(R.string.anywhere_wait_receiver, step.device))
+                }
+                is AnywhereStep.WaitingForAccept -> {
+                    CircularProgressIndicator(Modifier.size(32.dp))
+                    Line(stringResource(R.string.anywhere_wait_accept, step.device))
                 }
                 is AnywhereStep.Compare -> {
                     Line(stringResource(R.string.anywhere_compare, step.device))
@@ -167,11 +171,7 @@ internal fun AnywhereSession(step: AnywhereStep, onEvent: (BridgeUiEvent) -> Uni
                     Line(stringResource(R.string.anywhere_waiting))
                     Digits(step.digits)
                 }
-                is AnywhereStep.Moving -> {
-                    LinearProgressIndicator({ step.share }, Modifier.fillMaxWidth())
-                    val text = if (step.isRelayed) R.string.anywhere_relayed else R.string.anywhere_direct
-                    Line(stringResource(text, (step.share * 100).toInt()))
-                }
+                is AnywhereStep.Moving -> Movement(step)
             }
             if (step is AnywhereStep.Compare) {
                 ActionButton(
@@ -216,3 +216,65 @@ private fun Line(text: String) = Text(text, style = MaterialTheme.typography.bod
 @Composable
 private fun Digits(digits: String) =
     Text(digits, style = MaterialTheme.typography.displaySmall.copy(fontFamily = FontFamily.Monospace), maxLines = 1)
+
+@Composable
+private fun Movement(step: AnywhereStep.Moving) {
+    LinearProgressIndicator({ step.share }, Modifier.fillMaxWidth())
+    val text = stringResource(if (step.isRelayed) R.string.anywhere_relayed else R.string.anywhere_direct, (step.share * 100).toInt())
+    Line(if (step.count > 1) stringResource(R.string.anywhere_item_of, step.item, step.count, text) else text)
+}
+
+/** A remembered device wants to send something. It lies above every page. */
+@Composable
+internal fun CallDialog(call: AnywhereCall, onEvent: (BridgeUiEvent) -> Unit) {
+    var always by rememberSaveable { mutableStateOf(false) }
+    val question = call as? AnywhereCall.Question
+    AlertDialog(
+        // A touch beside the dialog is not an answer.
+        onDismissRequest = {},
+        containerColor = App.colors.page,
+        title = { Text(stringResource(R.string.anywhere_receive), style = MaterialTheme.typography.titleMedium) },
+        text = {
+            Column(
+                Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                when (call) {
+                    is AnywhereCall.Digits -> {
+                        Line(stringResource(R.string.anywhere_waiting))
+                        Digits(call.digits)
+                    }
+                    is AnywhereCall.Question -> {
+                        Line(
+                            if (call.count > 1) {
+                                stringResource(R.string.anywhere_incoming_many, call.device, call.count)
+                            } else {
+                                stringResource(R.string.anywhere_incoming, call.device, call.title)
+                            },
+                        )
+                        val label = stringResource(R.string.anywhere_always)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                            AppSwitch(always, { always = it }, label)
+                        }
+                    }
+                    AnywhereCall.Working -> CircularProgressIndicator(Modifier.size(32.dp))
+                    is AnywhereCall.Moving -> Movement(call.step)
+                }
+            }
+        },
+        confirmButton = {
+            if (question != null) {
+                TextButton({ onEvent(BridgeUiEvent.AnywhereCallAnswer(true, always)) }) { Text(stringResource(R.string.anywhere_accept)) }
+            }
+        },
+        dismissButton = {
+            if (question != null) {
+                TextButton({ onEvent(BridgeUiEvent.AnywhereCallAnswer(false)) }) { Text(stringResource(R.string.anywhere_refuse)) }
+            } else {
+                TextButton({ onEvent(BridgeUiEvent.AnywhereCallStop) }) { Text(stringResource(R.string.session_stop)) }
+            }
+        },
+    )
+}

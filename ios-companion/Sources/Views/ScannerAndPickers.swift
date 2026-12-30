@@ -28,10 +28,11 @@ enum QRCodeGenerator {
 
 // MARK: - Live Photo Picker (PHPickerViewController)
 
-/// SwiftUI wrapper around `PHPickerViewController` returning the picked asset's `localIdentifier`.
+/// SwiftUI wrapper around `PHPickerViewController` returning the `localIdentifier` of every picked asset.
 struct LivePhotoPicker: UIViewControllerRepresentable {
     let allowVideos: Bool
-    let onPicked: (String?) -> Void
+    let limit: Int
+    let onPicked: ([String]) -> Void
 
     func makeCoordinator() -> Coordinator {
         Coordinator(onPicked: onPicked)
@@ -39,7 +40,8 @@ struct LivePhotoPicker: UIViewControllerRepresentable {
 
     func makeUIViewController(context: Context) -> PHPickerViewController {
         var config = PHPickerConfiguration(photoLibrary: .shared())
-        config.selectionLimit = 1
+        config.selectionLimit = limit
+        config.selection = .ordered
         config.filter = allowVideos ? .any(of: [.livePhotos, .videos]) : .livePhotos
         config.preferredAssetRepresentationMode = .current
         let picker = PHPickerViewController(configuration: config)
@@ -50,14 +52,14 @@ struct LivePhotoPicker: UIViewControllerRepresentable {
     func updateUIViewController(_ uiViewController: PHPickerViewController, context: Context) {}
 
     final class Coordinator: NSObject, PHPickerViewControllerDelegate {
-        let onPicked: (String?) -> Void
+        let onPicked: ([String]) -> Void
 
-        init(onPicked: @escaping (String?) -> Void) {
+        init(onPicked: @escaping ([String]) -> Void) {
             self.onPicked = onPicked
         }
 
         func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
-            onPicked(results.first?.assetIdentifier)
+            onPicked(results.compactMap(\.assetIdentifier))
         }
     }
 }

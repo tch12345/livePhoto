@@ -6,7 +6,8 @@ use std::sync::mpsc::{channel, Receiver};
 use std::time::Duration;
 
 use livephoto_p2p::{
-    forget_device, remembered_devices, start_receive, start_send, Event, Kind, Me, Offer, Problem, Relay, Session, Source, Timing,
+    forget_device, remembered_devices, start_inbox, start_receive, start_send, Event, Inbox, Item, Kind, Me, Offer, Problem, Relay, Session,
+    Timing,
 };
 
 const LIMIT: Duration = Duration::from_secs(60);
@@ -57,6 +58,10 @@ fn me(name: &str, folder: &Path) -> Me {
     Me { name: name.into(), devices: folder.join("devices.json") }
 }
 
+fn item(offers: Vec<Offer>) -> Vec<Item> {
+    vec![Item { title: "Sunset".into(), offers }]
+}
+
 struct Device {
     session: Session,
     events: Receiver<Event>,
@@ -69,23 +74,33 @@ impl Device {
 
     fn send_as(me: Me, to: Option<&str>, offers: Vec<Offer>, relay: Relay, timing: Timing) -> Self {
         let (sender, events) = channel();
-        let session = start_send(offers, "Sunset".into(), me, to, relay, timing, move |event| drop(sender.send(event))).unwrap();
+        let session = start_send(item(offers), me, to, relay, timing, move |event| drop(sender.send(event))).unwrap();
         Self { session, events }
     }
 
     fn receive(code: &str, staging: &Path, accepts: &[Kind], relay: Relay) -> Self {
-        Self::receive_as(me("My Phone", Path::new("/nowhere")), &Source::Code(code.into()), staging, accepts, relay)
+        Self::receive_as(me("My Phone", Path::new("/nowhere")), code, staging, accepts, relay)
     }
 
-    fn receive_as(me: Me, from: &Source, staging: &Path, accepts: &[Kind], relay: Relay) -> Self {
+    fn receive_as(me: Me, code: &str, staging: &Path, accepts: &[Kind], relay: Relay) -> Self {
         let (sender, events) = channel();
         let tell = move |event| drop(sender.send(event));
-        let session = start_receive(from, staging.into(), me, accepts.into(), relay, Timing::default(), tell).unwrap();
+        let session = start_receive(code, staging.into(), me, accepts.into(), relay, tell).unwrap();
         Self { session, events }
     }
 
     fn next(&self) -> Event {
         self.events.recv_timeout(LIMIT).expect("an event")
+    }
+
+    fn arrival(&self) -> (Kind, String, Vec<PathBuf>) {
+        loop {
+            match self.next() {
+                Event::Arrived { kind, title, files } => return (kind, title, files),
+                Event::Transferring { .. } => {}
+                other => panic!("{other:?}"),
+            }
+        }
     }
 
     fn code(&self) -> String {
@@ -139,10 +154,10 @@ fn whole_way(relay: Relay, name: &str) {
     let (sender, receiver) = pair(vec![offer.clone(), folder.motion_photo()], &folder, ALL, relay);
     sender.session.answer(true, false);
     let total = 1_800_123 + 7_400_001;
-    let (Event::Completed { kind, title, files }, got) = receiver.end() else { panic!("not complete") };
-    assert_eq!((kind, title.as_str(), got), (Kind::LivePhoto, "Sunset", total));
-    let done = Event::Completed { kind, title, files: vec![] };
-    assert_eq!(sender.end(), (done, total));
+    let (kind, title, files) = receiver.arrival();
+    assert_eq!((kind, title.as_str()), (Kind::LivePhoto, "Sunset"));
+    assert_eq!(receiver.end().0, Event::Completed { count: 1 });
+    assert_eq!(sender.end(), (Event::Completed { count: 1 }, total));
     assert_eq!(files.len(), 2);
     for (here, there) in files.iter().zip(&offer.files) {
         assert!(here.starts_with(folder.staging()));
@@ -167,7 +182,7 @@ fn over_the_internet() {
 /// Sends one photo and tells whether the sender was asked to compare the digits.
 fn was_asked(folder: &Folder, from: &Me, to: &Me, remember: bool, relay: Relay) -> bool {
     let sender = Device::send_as(from.clone(), None, vec![folder.motion_photo()], relay, Timing::default());
-    let receiver = Device::receive_as(to.clone(), &Source::Code(sender.code()), &folder.staging(), ALL, relay);
+    let receiver = Device::receive_as(to.clone(), &sender.code(), &folder.staging(), ALL, relay);
     sender.session.network_changed();
     receiver.session.network_changed();
     finish(&sender, &receiver, remember)
@@ -189,7 +204,7 @@ fn finish(sender: &Device, receiver: &Device, remember: bool) -> bool {
     loop {
         match receiver.next() {
             Event::WaitingForSender { .. } => asked[1] = true,
-            Event::Transferring { .. } => {}
+            Event::Transferring { .. } | Event::Arrived { .. } => {}
             Event::Completed { .. } => break,
             other => panic!("{other:?}"),
         }
@@ -219,65 +234,209 @@ fn remembering(relay: Relay, name: &str) {
     assert!(was_asked(&folder, &phone, &mac, false, relay), "forgetting works in both directions");
 }
 
-/// Nothing is kept from the first transfer but the two files, as after closing and opening both apps.
-fn without_a_code(relay: Relay, name: &str) {
-    let folder = Folder::new(name);
+struct Listening {
+    inbox: Inbox,
+    events: Receiver<Event>,
+}
+
+impl Listening {
+    fn new(me: &Me, staging: &Path, relay: Relay, timing: Timing) -> Self {
+        let (sender, events) = channel();
+        let tell = move |event| drop(sender.send(event));
+        Self { inbox: start_inbox(staging.into(), me.clone(), ALL.into(), relay, timing, tell).unwrap(), events }
+    }
+
+    /// Everything until the last event, without the progress. Accepts when it is asked.
+    fn whole(&self, always: bool) -> Vec<Event> {
+        let mut all = Vec::new();
+        loop {
+            let event = self.events.recv_timeout(LIMIT).expect("an event");
+            match &event {
+                Event::Transferring { .. } => continue,
+                Event::Incoming { .. } => self.inbox.answer(true, always),
+                _ => {}
+            }
+            let is_last = matches!(event, Event::Completed { .. } | Event::Failed { .. } | Event::Cancelled);
+            all.push(event);
+            if is_last {
+                return all;
+            }
+        }
+    }
+}
+
+/// Two devices that have met once. Nothing is kept but the two files, as after closing and opening both apps.
+fn friends(folder: &Folder, relay: Relay) -> (Me, Me) {
     let (mac, phone) = (me("Mac", &folder.0.join("mac")), me("Phone", &folder.0.join("phone")));
-    assert!(was_asked(&folder, &mac, &phone, true, relay));
-    let id_of = |me: &Me| remembered_devices(&me.devices)[0].id.clone();
-    let (to_phone, to_mac) = (id_of(&mac), id_of(&phone));
-    let send = |from: &Me, to: &str| Device::send_as(from.clone(), Some(to), vec![folder.motion_photo()], relay, Timing::default());
-    let receive = |me: &Me, from: &str| {
-        Device::receive_as(me.clone(), &Source::Device(from.into()), &folder.staging(), ALL, relay)
-    };
-    let waits_for = |device: &Device, name: &str| assert_eq!(device.next(), Event::WaitingFor { device_name: name.into() });
+    assert!(was_asked(folder, &mac, &phone, true, relay));
+    (mac, phone)
+}
 
-    // The sender is first.
-    let sender = send(&mac, &to_phone);
-    waits_for(&sender, "Phone");
-    let receiver = receive(&phone, &to_mac);
-    waits_for(&receiver, "Mac");
-    assert!(!finish(&sender, &receiver, false));
+fn only_id(me: &Me) -> String {
+    let list = remembered_devices(&me.devices);
+    assert_eq!(list.len(), 1);
+    list[0].id.clone()
+}
 
-    // The receiver is first, and long enough to call more than once.
-    let receiver = receive(&phone, &to_mac);
-    waits_for(&receiver, "Mac");
-    std::thread::sleep(Duration::from_secs(10));
-    let sender = send(&mac, &to_phone);
-    waits_for(&sender, "Phone");
-    assert!(!finish(&sender, &receiver, false));
+fn asks(events: &[Event]) -> bool {
+    events.iter().any(|event| matches!(event, Event::Incoming { .. }))
+}
 
-    // The other way the phone still has to choose: another device could have put its name into the list.
-    let sender = send(&phone, &to_mac);
-    waits_for(&sender, "Mac");
-    let receiver = receive(&mac, &to_phone);
-    waits_for(&receiver, "Phone");
-    assert!(finish(&sender, &receiver, true));
+fn pushing(relay: Relay, name: &str) {
+    let folder = Folder::new(name);
+    let (mac, phone) = friends(&folder, relay);
+    let send = |from: &Me| Device::send_as(from.clone(), Some(&only_id(from)), vec![folder.live_photo(), folder.motion_photo()], relay, Timing::default());
+
+    // The sender calls before the app is open there. The phone chose nothing yet, so it compares the digits once.
+    let sender = send(&phone);
+    assert_eq!(sender.next(), Event::WaitingFor { device_name: "Mac".into() });
+    let inbox = Listening::new(&mac, &folder.staging(), relay, Timing::default());
+    let Event::PairingRequest { device_name, digits } = sender.next() else { panic!() };
+    assert_eq!(device_name, "Mac");
+    sender.session.answer(true, false);
+    let events = inbox.whole(false);
+    assert_eq!(events[0], Event::WaitingForSender { digits });
+    assert_eq!(events[1], Event::Incoming { device_name: "Phone".into(), title: "Sunset".into(), count: 1 });
+    assert!(matches!(&events[2], Event::Arrived { kind: Kind::LivePhoto, files, .. } if files.len() == 2));
+    assert_eq!(events[3..], [Event::Completed { count: 1 }]);
+    assert_eq!(sender.next(), Event::WaitingForAccept { device_name: "Mac".into() });
+    assert_eq!(sender.end().0, Event::Completed { count: 1 });
+
+    // From now on no digits, and after "do not ask again" no question either. The inbox stays open all the time.
+    for (always, is_asked) in [(true, true), (false, false)] {
+        let sender = send(&phone);
+        let events = inbox.whole(always);
+        assert!(!events.iter().any(|event| matches!(event, Event::WaitingForSender { .. })));
+        assert_eq!(asks(&events), is_asked);
+        assert_eq!(sender.end().0, Event::Completed { count: 1 });
+    }
+
+    // The other way at the same time as the first inbox is open.
+    let other = Listening::new(&phone, &folder.staging(), relay, Timing::default());
+    let sender = send(&mac);
+    assert!(asks(&other.whole(false)), "one device's choice does not count for the other");
+    assert_eq!(sender.end().0, Event::Completed { count: 1 });
 }
 
 #[test]
-fn a_remembered_device_needs_no_code() {
-    without_a_code(Relay::Off, "no-code");
+fn a_remembered_device_is_called() {
+    pushing(Relay::Off, "push");
 }
 
 #[test]
 #[ignore = "needs the internet and the public relays"]
-fn no_code_over_the_internet() {
-    without_a_code(Relay::Standard, "no-code-internet");
+fn calling_over_the_internet() {
+    pushing(Relay::Standard, "push-internet");
 }
 
 #[test]
-fn a_remembered_device_that_does_not_come_is_reported() {
-    let folder = Folder::new("absent");
-    let (mac, phone) = (me("Mac", &folder.0.join("mac")), me("Phone", &folder.0.join("phone")));
+fn an_inbox_can_say_no_or_nothing_and_goes_on() {
+    let folder = Folder::new("inbox-no");
+    let (mac, phone) = friends(&folder, Relay::Off);
+    let short = Timing { answer: Duration::from_secs(2), ..Timing::default() };
+    let inbox = Listening::new(&phone, &folder.staging(), Relay::Off, short);
+    let before = folder.leftovers();
+    let send = || Device::send_as(mac.clone(), Some(&only_id(&mac)), vec![folder.motion_photo()], Relay::Off, Timing::default());
+    let question = || while !matches!(inbox.events.recv_timeout(LIMIT).unwrap(), Event::Incoming { .. }) {};
+    let last = || inbox.events.recv_timeout(LIMIT).unwrap();
+
+    let sender = send();
+    question();
+    inbox.inbox.answer(false, true);
+    assert_eq!((last(), sender.failure()), (Event::Failed { code: Problem::Declined }, Problem::Declined));
+
+    let sender = send();
+    question();
+    assert_eq!((last(), sender.failure()), (Event::Failed { code: Problem::NoAnswer }, Problem::NoAnswer));
+
+    let sender = send();
+    question();
+    sender.session.cancel();
+    assert_eq!(last(), Event::Failed { code: Problem::Interrupted });
+
+    let sender = send();
+    question();
+    inbox.inbox.stop();
+    assert_eq!((last(), sender.failure()), (Event::Cancelled, Problem::Interrupted));
+    assert_eq!(folder.leftovers(), before);
+    assert!(!remembered_devices(&phone.devices)[0].accepts_all);
+
+    let sender = send();
+    assert!(asks(&inbox.whole(false)));
+    assert_eq!(sender.end().0, Event::Completed { count: 1 });
+}
+
+#[test]
+fn an_inbox_follows_the_list_of_devices() {
+    let folder = Folder::new("inbox-list");
+    let phone = me("Phone", &folder.0.join("phone"));
+    let inbox = Listening::new(&phone, &folder.staging(), Relay::Off, Timing::default());
+    let mac = me("Mac", &folder.0.join("mac"));
     assert!(was_asked(&folder, &mac, &phone, true, Relay::Off));
-    let id = remembered_devices(&mac.devices)[0].id.clone();
-    let short = Timing { code: Duration::from_secs(1), ..Timing::default() };
-    let sender = Device::send_as(mac.clone(), Some(&id), vec![folder.motion_photo()], Relay::Off, short);
-    assert_eq!(sender.failure(), Problem::Absent);
+    let id = only_id(&mac);
+    let send = |timing| Device::send_as(mac.clone(), Some(&id), vec![folder.motion_photo()], Relay::Off, timing);
+    let sender = send(Timing::default());
+    assert!(asks(&inbox.whole(false)));
+    assert_eq!(sender.end().0, Event::Completed { count: 1 });
+
+    forget_device(&phone.devices, &only_id(&phone)).unwrap();
+    let short = Timing { code: Duration::from_secs(3), ..Timing::default() };
+    assert_eq!(send(short).failure(), Problem::Absent);
+    assert!(inbox.events.recv_timeout(Duration::from_millis(100)).is_err(), "a stranger is not even shown");
+
     forget_device(&mac.devices, &id).unwrap();
-    let again = start_send(vec![folder.motion_photo()], String::new(), mac, Some(&id), Relay::Off, short, |_| {});
+    let again = start_send(item(vec![folder.motion_photo()]), mac, Some(&id), Relay::Off, short, |_| {});
     assert_eq!(again.err(), Some(Problem::Absent));
+}
+
+#[test]
+fn several_things_go_in_one_transfer_and_whole_ones_are_kept() {
+    let folder = Folder::new("batch");
+    let photo = |number: usize| {
+        let file = folder.file(&format!("{number}.jpg"), &[0xFF, 0xD8, 0xFF, 0xE1], 1_000_000 + number);
+        Item { title: format!("Photo {number}"), offers: vec![Offer { kind: Kind::MotionPhoto, files: vec![file] }] }
+    };
+    let send = |items| {
+        let (sender, events) = channel();
+        let tell = move |event| drop(sender.send(event));
+        let session = start_send(items, me("Mac", Path::new("/nowhere")), None, Relay::Off, Timing::default(), tell);
+        session.map(|session| Device { session, events })
+    };
+    let all_but_last = |device: &Device| {
+        let mut titles = Vec::new();
+        loop {
+            match device.next() {
+                Event::Arrived { title, files, .. } => {
+                    assert!(files[0].exists());
+                    titles.push(title);
+                }
+                Event::Transferring { item, count, .. } => assert!((1..=count).contains(&item)),
+                Event::WaitingForSender { .. } => {}
+                last => return (titles, last),
+            }
+        }
+    };
+    let sender = send((0..20).map(photo).collect()).unwrap();
+    let receiver = Device::receive(&sender.code(), &folder.staging(), ALL, Relay::Off);
+    let Event::PairingRequest { .. } = sender.next() else { panic!() };
+    sender.session.answer(true, false);
+    let (titles, last) = all_but_last(&receiver);
+    assert_eq!((titles.len(), titles[19].as_str(), last), (20, "Photo 19", Event::Completed { count: 20 }));
+    assert_eq!(sender.end().0, Event::Completed { count: 20 });
+
+    // The third one is not a photo at all.
+    let mut items: Vec<_> = (0..5).map(photo).collect();
+    items[2].offers[0].files[0] = folder.file("fake.jpg", b"MZ", 1000);
+    let sender = send(items).unwrap();
+    let receiver = Device::receive(&sender.code(), &folder.staging(), ALL, Relay::Off);
+    let Event::PairingRequest { .. } = sender.next() else { panic!() };
+    sender.session.answer(true, false);
+    assert_eq!(all_but_last(&receiver), (vec!["Photo 0".into(), "Photo 1".into()], Event::Failed { code: Problem::Damaged }));
+    assert_eq!(sender.failure(), Problem::Damaged);
+    assert_eq!(folder.leftovers(), 22);
+
+    assert_eq!(send((0..51).map(photo).collect()).err(), Some(Problem::TooLarge));
+    assert_eq!(send(vec![]).err(), Some(Problem::Unsupported));
 }
 
 #[test]
@@ -298,7 +457,7 @@ fn a_declined_or_broken_transfer_is_not_remembered() {
     let fake = Offer { kind: Kind::MotionPhoto, files: vec![folder.file("fake.jpg", b"MZ", 1000)] };
     for (offer, allow) in [(folder.motion_photo(), false), (fake, true)] {
         let sender = Device::send_as(mac.clone(), None, vec![offer], Relay::Off, Timing::default());
-        let receiver = Device::receive_as(phone.clone(), &Source::Code(sender.code()), &folder.staging(), ALL, Relay::Off);
+        let receiver = Device::receive_as(phone.clone(), &sender.code(), &folder.staging(), ALL, Relay::Off);
         let Event::PairingRequest { .. } = sender.next() else { panic!() };
         sender.session.answer(allow, true);
         sender.failure();
@@ -313,7 +472,7 @@ fn the_receiver_gets_the_form_it_can_use() {
     let (sender, receiver) =
         pair(vec![folder.live_photo(), folder.motion_photo()], &folder, &[Kind::MotionPhoto, Kind::Video], Relay::Off);
     sender.session.answer(true, false);
-    let Event::Completed { kind, files, .. } = receiver.end().0 else { panic!() };
+    let (kind, _, files) = receiver.arrival();
     assert_eq!((kind, files.len()), (Kind::MotionPhoto, 1));
 
     let sender = Device::send(vec![folder.live_photo()], Relay::Off, Timing::default());
@@ -419,7 +578,7 @@ fn a_file_of_another_kind_is_not_kept() {
 #[test]
 fn files_that_cannot_be_sent_are_refused_at_once() {
     let folder = Folder::new("refuse");
-    let try_offers = |offers| start_send(offers, String::new(), me("", &folder.0), None, Relay::Off, Timing::default(), |_| {}).err();
+    let try_offers = |offers| start_send(item(offers), me("", &folder.0), None, Relay::Off, Timing::default(), |_| {}).err();
     let offer = |files| vec![Offer { kind: Kind::Video, files }];
     assert_eq!(try_offers(offer(vec![folder.0.join("missing.mp4")])), Some(Problem::Unreadable));
     assert_eq!(try_offers(offer(vec![folder.file("notes.txt", b"", 10)])), Some(Problem::Unsupported));

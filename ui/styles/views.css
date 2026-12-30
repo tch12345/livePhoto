@@ -769,11 +769,67 @@
   cursor: pointer;
 }
 
-.p2p-remember[hidden] {
+.p2p-remember[hidden],
+.transfer-ways[hidden],
+#inbox-modal [hidden],
+.library-bar [hidden] {
   display: none;
 }
 
-#p2p-answer .btn {
+/* Above every other window: somebody is waiting for the answer. */
+.inbox-backdrop {
+  z-index: 95;
+}
+
+.inbox-line {
+  font-size: 13.5px;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+.p2p-device {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  min-height: 34px;
+  font-size: 12.5px;
+}
+
+.p2p-device > span {
+  flex: 1;
+  min-width: 90px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.p2p-device label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-secondary);
+}
+
+.library-bar {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.library-bar[hidden] {
+  display: none;
+}
+
+.history-pick {
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+}
+
+#p2p-answer .btn,
+#inbox-answer .btn {
   min-height: 34px;
 }
 

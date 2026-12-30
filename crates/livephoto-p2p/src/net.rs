@@ -4,13 +4,15 @@ use std::pin::Pin;
 use std::time::Duration;
 
 use iroh::dns::{BoxIter, DnsError, DnsResolver, Resolver, TxtRecordData};
-use iroh::endpoint::{presets, Connection};
+use iroh::endpoint::{presets, Connection, PortmapperConfig};
 use iroh::{Endpoint, EndpointAddr, EndpointId, RelayMode, RelayUrl, SecretKey};
 
 use crate::{wire, Link, Problem};
 
 /// Finding the nearest relay can take 10 seconds on a phone network that blocks UDP.
 const ONLINE_LIMIT: Duration = Duration::from_secs(25);
+
+const DIRECT_LIMIT: Duration = Duration::from_secs(4);
 
 /// Set `LIVEPHOTO_P2P_RELAY` while building to use a relay of your own.
 const OWN_RELAY: Option<&str> = option_env!("LIVEPHOTO_P2P_RELAY");
@@ -26,7 +28,7 @@ pub enum Relay {
 
 /// A new identity for every session. Nothing is published anywhere: only the code says how to reach it.
 ///
-/// With `identity` it is the meeting point of two devices that remember each other. Only a relay and those two see it.
+/// With `identity` it is where a remembered device calls this one. Only a relay and those two see it.
 pub(crate) async fn endpoint(relay: Relay, identity: Option<SecretKey>) -> Result<Endpoint, Problem> {
     let mode = mode(relay)?;
     let mut builder = Endpoint::builder(presets::Minimal);
@@ -34,6 +36,7 @@ pub(crate) async fn endpoint(relay: Relay, identity: Option<SecretKey>) -> Resul
         // A firewall can block the computer's own Wi-Fi address.
         let port = identity.as_ref().map_or(0, |one| local_port(one.public()));
         builder = builder.clear_ip_transports().bind_addr((Ipv4Addr::LOCALHOST, port)).map_err(|_| Problem::Offline)?;
+        builder = builder.portmapper_config(PortmapperConfig::Disabled);
     }
     if let Some(identity) = identity {
         builder = builder.secret_key(identity);
@@ -55,7 +58,7 @@ fn mode(relay: Relay) -> Result<RelayMode, Problem> {
     })
 }
 
-/// Where a remembered sender may be. It is at the relay nearest to it, which the receiver does not know: it asks all.
+/// Where a remembered device may be. It is at the relay nearest to it, which the caller does not know: it asks all.
 pub(crate) fn meeting_place(relay: Relay, id: EndpointId) -> Result<EndpointAddr, Problem> {
     let addr = EndpointAddr::new(id);
     if relay == Relay::Off {
@@ -87,6 +90,16 @@ pub(crate) async fn settle(endpoint: &Endpoint, relay: Relay) -> Result<(), Prob
 /// Whether this device itself has a way to the internet right now.
 pub(crate) async fn is_online(endpoint: &Endpoint) -> bool {
     tokio::time::timeout(Duration::from_millis(100), endpoint.online()).await.is_ok()
+}
+
+/// The free relays are about a thousand times slower than a direct way, which is often found a moment later.
+pub(crate) async fn wait_for_direct(connection: &Connection) {
+    let direct = async {
+        while link(connection) == Link::Relay {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    let _ = tokio::time::timeout(DIRECT_LIMIT, direct).await;
 }
 
 pub(crate) fn link(connection: &Connection) -> Link {

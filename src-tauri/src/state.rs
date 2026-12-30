@@ -2,8 +2,9 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
 
 use livephoto_core::{AppPaths, HistoryStore, SettingsStore};
+use livephoto_p2p::Inbox;
 
-use crate::p2p::P2pTransfer;
+use crate::p2p::{Arrivals, P2pTransfer};
 use crate::transfer::{TransferSession, UploadSession};
 
 /// Shared application state managed by Tauri.
@@ -26,6 +27,10 @@ pub struct AppState {
     pub upload: Arc<Mutex<Option<UploadSession>>>,
     /// Sending to or receiving from a device on any network.
     pub p2p: Arc<Mutex<Option<P2pTransfer>>>,
+    /// Listens for the remembered devices while the app is open.
+    pub p2p_inbox: Mutex<Option<Inbox>>,
+    /// What has arrived and is not saved yet.
+    pub p2p_arrivals: Arrivals,
     /// Files opened from Finder or Explorer that the page has not asked for yet.
     pub opened: Arc<Mutex<Vec<String>>>,
 }
@@ -45,6 +50,8 @@ impl AppState {
             transfer: Arc::default(),
             upload: Arc::default(),
             p2p: Arc::default(),
+            p2p_inbox: Mutex::default(),
+            p2p_arrivals: Arc::default(),
             opened: Arc::default(),
         })
     }

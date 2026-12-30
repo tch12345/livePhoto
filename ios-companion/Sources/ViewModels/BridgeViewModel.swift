@@ -484,15 +484,15 @@ final class BridgeViewModel: ObservableObject {
         }
     }
 
-    func handlePickedAsset(_ assetId: String?) {
-        guard let assetId else { return }
+    func handlePickedAssets(_ assetIds: [String]) {
+        guard let assetId = assetIds.first else { return }
         switch pickerPurpose {
         case .sendToAndroidDirect:
             Task { await buildAndServeAndroidMotionPhoto(localIdentifier: assetId) }
         case .sendToPC:
             Task { await sendPickedAssetToPC(localIdentifier: assetId) }
         case .sendAnywhere:
-            Task { await anywhere.send(assetID: assetId) }
+            Task { await anywhere.send(assetIDs: assetIds) }
         }
     }
 

@@ -114,19 +114,20 @@ struct AnywhereView: View {
                     Text(device.name).lineLimit(1)
                     Spacer(minLength: 0)
                     Button(L10n.tr("anywhere.send")) { send(to: device) }
+                        .buttonStyle(.bordered)
                         .accessibilityLabel(L10n.tr("anywhere.sendTo", device.name))
-                    Button(L10n.tr("anywhere.receive")) { Task { await transfer.receive(from: device) } }
-                        .accessibilityLabel(L10n.tr("anywhere.receiveFrom", device.name))
                     Menu {
+                        Toggle(L10n.tr("anywhere.acceptsAll"), isOn: Binding(
+                            get: { device.acceptsAll }, set: { transfer.setAcceptsAll(device, $0) }
+                        ))
                         Button(L10n.tr("anywhere.forget"), role: .destructive) { transfer.forget(device) }
                     } label: {
-                        Image(systemName: "ellipsis").frame(width: 32, height: 44).contentShape(Rectangle())
+                        Image(systemName: "ellipsis").frame(width: 44, height: 44).contentShape(Rectangle())
                     }
                     .buttonStyle(.borderless)
-                    .accessibilityLabel("\(L10n.tr("anywhere.forget")): \(device.name)")
+                    .accessibilityLabel("\(L10n.tr("anywhere.more")): \(device.name)")
                 }
                 .font(.subheadline)
-                .buttonStyle(.bordered)
                 .frame(minHeight: 44)
             }
         }
@@ -160,7 +161,7 @@ struct AnywhereView: View {
             case .compare(let device, let digits):
                 Text(L10n.tr("anywhere.compare", device))
                     .font(.subheadline)
-                number(digits)
+                DigitsText(digits)
                 Toggle(L10n.tr("anywhere.remember"), isOn: $remembers)
                     .font(.subheadline)
                     .frame(minHeight: 44)
@@ -172,18 +173,18 @@ struct AnywhereView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.large)
-            case .waitingFor(let device, let isSending):
+            case .waitingFor(let device):
                 ProgressView().controlSize(.large)
-                Text(L10n.tr(isSending ? "anywhere.waitReceiver" : "anywhere.waitSender", device))
-                    .font(.subheadline)
+                Text(L10n.tr("anywhere.waitReceiver", device)).font(.subheadline)
+            case .waitingForAccept(let device):
+                ProgressView().controlSize(.large)
+                Text(L10n.tr("anywhere.waitAccept", device)).font(.subheadline)
             case .waiting(let digits):
                 Text(L10n.tr("anywhere.waiting"))
                     .font(.subheadline)
-                number(digits)
-            case .moving(let done, let isRelayed):
-                ProgressView(value: min(done, 1))
-                Text(L10n.tr(isRelayed ? "anywhere.relayed" : "anywhere.direct", Int(done * 100)))
-                    .font(.subheadline.monospacedDigit())
+                DigitsText(digits)
+            case .moving(let movement):
+                MovementView(movement: movement)
             case .busy(let text):
                 ProgressView().controlSize(.large)
                 Text(text)
@@ -198,13 +199,6 @@ struct AnywhereView: View {
         .quietCard(padding: 16)
     }
 
-    private func number(_ digits: String) -> some View {
-        Text(digits)
-            .font(.system(size: 42, weight: .semibold, design: .monospaced))
-            .minimumScaleFactor(0.6)
-            .lineLimit(1)
-    }
-
     private var stopButton: some View {
         var isQuestion = false
         if case .compare = transfer.step { isQuestion = true }
@@ -215,5 +209,107 @@ struct AnywhereView: View {
         }
         .buttonStyle(.bordered)
         .controlSize(.large)
+    }
+}
+
+private struct DigitsText: View {
+    let digits: String
+
+    init(_ digits: String) {
+        self.digits = digits
+    }
+
+    var body: some View {
+        Text(digits)
+            .font(.system(size: 42, weight: .semibold, design: .monospaced))
+            .minimumScaleFactor(0.6)
+            .lineLimit(1)
+    }
+}
+
+private struct MovementView: View {
+    let movement: AnywhereTransfer.Movement
+
+    var body: some View {
+        ProgressView(value: min(movement.done, 1))
+        Text(movement.text)
+            .font(.subheadline.monospacedDigit())
+    }
+}
+
+/// A remembered device wants to send something. It lies above every page of the app.
+struct CallView: View {
+    @ObservedObject var transfer: AnywhereTransfer
+    @State private var always = false
+
+    var body: some View {
+        ZStack(alignment: .bottom) {
+            if let call = transfer.call {
+                Color.black.opacity(0.35).ignoresSafeArea()
+                card(call)
+                    .padding(12)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .accessibilityAddTraits(.isModal)
+            } else if let news = transfer.callNews {
+                Text(news)
+                    .font(.subheadline)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 12)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .padding(.horizontal, 24)
+                    .padding(.bottom, 96)
+                    .onTapGesture { transfer.forgetCallNews() }
+                    .task(id: news) {
+                        try? await Task.sleep(nanoseconds: 5_000_000_000)
+                        if !Task.isCancelled { transfer.forgetCallNews() }
+                    }
+            }
+        }
+        .animation(.easeOut(duration: 0.2), value: transfer.call == nil)
+    }
+
+    private func card(_ call: AnywhereTransfer.Call) -> some View {
+        VStack(spacing: 16) {
+            switch call {
+            case .digits(let digits):
+                Text(L10n.tr("anywhere.waiting")).font(.subheadline)
+                DigitsText(digits)
+                stop
+            case .question(let device, let title, let count):
+                Text(count > 1 ? L10n.tr("anywhere.incomingMany", device, count) : L10n.tr("anywhere.incoming", device, title))
+                    .font(.headline)
+                    .onAppear { always = false }
+                Toggle(L10n.tr("anywhere.always"), isOn: $always)
+                    .font(.subheadline)
+                    .frame(minHeight: 44)
+                Button { transfer.answerCall(true, always: always) } label: {
+                    Text(L10n.tr("anywhere.accept")).frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                Button(role: .destructive) { transfer.answerCall(false) } label: {
+                    Text(L10n.tr("anywhere.refuse")).frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+            case .working:
+                ProgressView().controlSize(.large)
+                stop
+            case .moving(let movement):
+                MovementView(movement: movement)
+                stop
+            }
+        }
+        .controlSize(.large)
+        .multilineTextAlignment(.center)
+        .padding(20)
+        .frame(maxWidth: 420)
+        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+    }
+
+    private var stop: some View {
+        Button(role: .destructive) { transfer.stopCall() } label: {
+            Text(L10n.tr("session.stop")).frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.bordered)
     }
 }

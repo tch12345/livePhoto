@@ -59,6 +59,7 @@ struct RootShellView: View {
                 compactTabShell
             }
         }
+        .overlay { CallView(transfer: bridgeViewModel.anywhere) }
         .onAppear {
             wireCrossTabCallbacks()
         }

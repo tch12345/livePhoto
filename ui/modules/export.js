@@ -243,7 +243,7 @@
   async function openAndroidFileTransfer(motionJpgPath, title) {
     try {
       await stopActiveTransferServer();
-      LP.useWifi({ title, motionJpgPath }, () => openAndroidFileTransfer(motionJpgPath, title));
+      LP.useWifi({ title, motion_jpg_path: motionJpgPath }, () => openAndroidFileTransfer(motionJpgPath, title));
       const info = await invokeCommand('start_android_file_transfer', {
         motionJpgPath,
         title: title || null,
@@ -276,7 +276,10 @@
     try {
       await stopActiveTransferServer();
       LP.useWifi(
-        { title, imagePath, videoPath, keyframeOffsetSec: Number.isFinite(keyframeOffsetSec) ? keyframeOffsetSec : null },
+        {
+          title, image_path: imagePath, video_path: videoPath,
+          keyframe_offset_sec: Number.isFinite(keyframeOffsetSec) ? keyframeOffsetSec : null,
+        },
         () => openPhoneTransfer(imagePath, videoPath, pvtPath, title, keyframeOffsetSec),
       );
       const info = await invokeCommand('start_phone_transfer', {

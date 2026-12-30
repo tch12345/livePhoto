@@ -21,6 +21,7 @@ import com.livephotostudio.bridge.domain.ClipEdit
 import com.livephotostudio.bridge.domain.HostMode
 import com.livephotostudio.bridge.domain.HostSessionInfo
 import com.livephotostudio.bridge.domain.MediaRepository
+import com.livephotostudio.bridge.domain.PickedMedia
 import com.livephotostudio.bridge.domain.RecentHistoryItem
 import com.livephotostudio.bridge.domain.RecentItemSource
 import com.livephotostudio.bridge.domain.SavedMedia
@@ -63,9 +64,11 @@ import com.livephotostudio.bridge.network.TransferClient
 import com.livephotostudio.bridge.qr.QrCodeBitmap
 import com.livephotostudio.core.PanelFraming
 import com.livephotostudio.core.P2pEvent
+import com.livephotostudio.core.P2pItem
 import com.livephotostudio.core.P2pKind
-import com.livephotostudio.core.P2pMe
 import com.livephotostudio.core.P2pLink
+import com.livephotostudio.core.P2pMe
+import com.livephotostudio.core.P2pOffer
 import com.livephotostudio.core.PixelRect
 import com.livephotostudio.core.Playback
 import com.livephotostudio.core.TrimClip
@@ -73,6 +76,7 @@ import com.livephotostudio.core.TrimPart
 import com.livephotostudio.core.Verdict
 import com.livephotostudio.core.bestMoment
 import com.livephotostudio.core.isP2pCode
+import com.livephotostudio.core.p2pMaxItems
 import com.livephotostudio.core.limitedFraming
 import com.livephotostudio.core.panelStartOffset
 import com.livephotostudio.core.splitMotionPhoto
@@ -82,6 +86,7 @@ import java.io.RandomAccessFile
 import java.nio.charset.StandardCharsets
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.math.roundToLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -137,6 +142,7 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
     private val anywhere = AnywhereTransfer(
         // Never part of a backup: it holds the secrets shared with the remembered devices.
         P2pMe(Build.MODEL, File(appContext.noBackupFilesDir, "anywhere-devices.json").path),
+        ::onAnywhereCall,
         ::onAnywhereEvent,
     )
     private val networkWatch = object : ConnectivityManager.NetworkCallback() {
@@ -144,7 +150,11 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
     }
     private var anywhereJob: Job? = null
     private var anywhereReceiver: String? = null
-    private var isSendingAnywhere = false
+    private var sentCount: Int? = null
+    private val arrivals = CopyOnWriteArrayList<P2pEvent.Arrived>()
+    private val called = CopyOnWriteArrayList<P2pEvent.Arrived>()
+    private var isVisible = false
+    private val inboxDir = File(appContext.cacheDir, "anywhere-inbox")
     private val sentDir = File(appContext.cacheDir, "anywhere-out")
     private val receivedDir = File(appContext.cacheDir, "anywhere-in")
 
@@ -165,6 +175,7 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
         File(appContext.cacheDir, "photo-tools").deleteRecursively()
         sentDir.deleteRecursively()
         receivedDir.deleteRecursively()
+        inboxDir.deleteRecursively()
         _uiState.update { it.copy(rememberedDevices = anywhere.devices()) }
         appContext.getSystemService(ConnectivityManager::class.java)?.registerDefaultNetworkCallback(networkWatch)
         journal.collectAfterLaunch()?.let { cutOff ->
@@ -308,16 +319,30 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
             BridgeUiEvent.StopHostSession -> stopHostServer()
 
             // Any network
-            is BridgeUiEvent.AnywhereSend -> sendAnywhere(event.uriString)
+            is BridgeUiEvent.AnywhereSend -> sendAnywhere(event.uriStrings)
             is BridgeUiEvent.AnywhereReceive -> receiveAnywhere(event.code)
             is BridgeUiEvent.AnywhereAnswer -> {
                 _uiState.update { it.copy(anywhere = AnywhereStep.Preparing) }
                 anywhere.answer(event.allow, event.remember)
             }
             is BridgeUiEvent.AnywhereSendTo -> anywhereReceiver = event.id
-            is BridgeUiEvent.AnywhereReceiveFrom -> {
-                beginAnywhere()
-                anywhere.receiveFrom(event.id, receivedDir.apply { mkdirs() })
+            is BridgeUiEvent.AnywhereAcceptsAll ->
+                _uiState.update { it.copy(rememberedDevices = anywhere.setAcceptsAll(event.id, event.acceptsAll)) }
+            is BridgeUiEvent.AnywhereCallAnswer -> {
+                // It may have ended a moment before the tap.
+                _uiState.update {
+                    if (it.anywhereCall is AnywhereCall.Question) it.copy(anywhereCall = if (event.allow) AnywhereCall.Working else null) else it
+                }
+                anywhere.answerCall(event.allow, event.always)
+            }
+            BridgeUiEvent.AnywhereCallStop -> {
+                _uiState.update { it.copy(anywhereCall = null) }
+                anywhere.stopCall()
+            }
+            BridgeUiEvent.AnywhereNewsShown -> _uiState.update { it.copy(anywhereNews = null) }
+            is BridgeUiEvent.ScreenChanged -> {
+                isVisible = event.isVisible
+                if (isVisible) anywhere.openInbox(inboxDir.apply { mkdirs() }) else closeInboxWhenIdle()
             }
             is BridgeUiEvent.AnywhereForget -> _uiState.update { it.copy(rememberedDevices = anywhere.forget(event.id)) }
             BridgeUiEvent.AnywhereStop -> stopAnywhere()
@@ -1431,7 +1456,8 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
     private fun beginAnywhere() {
         stopHostServer()
         stopAnywhere()
-        isSendingAnywhere = false
+        sentCount = null
+        arrivals.clear()
         _uiState.update {
             it.copy(
                 selectedTab = BridgeTab.TRANSFER, transferPeer = TransferPeer.ANYWHERE,
@@ -1440,35 +1466,39 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    private fun sendAnywhere(uriString: String?) {
+    private fun sendAnywhere(uriStrings: List<String>) {
         beginAnywhere()
-        isSendingAnywhere = true
         val receiver = anywhereReceiver
         anywhereJob = viewModelScope.launch {
             try {
-                if (uriString != null) {
-                    val picked = mediaRepository.inspectMedia(uriString)
-                    _uiState.update { it.copy(selectedMedia = picked) }
-                }
-                val media = _uiState.value.selectedMedia ?: throw IOException(appContext.getString(R.string.error_no_file_selected))
-                val kind = when {
-                    media.isVerifiedMotionPhoto -> P2pKind.MOTION_PHOTO
-                    media.isVideo -> P2pKind.VIDEO
-                    else -> throw IOException(anywhereProblem("unsupported"))
-                }
-                // The core goes by the ending of the name.
-                val ending = if (kind == P2pKind.VIDEO) media.displayName.substringAfterLast('.', "mp4") else "jpg"
-                val file = File(sentDir.apply { mkdirs() }, "file.$ending")
-                val copy = mediaRepository.copyToTempFile(media.uriString, "anywhere-")
-                if (!copy.renameTo(file)) throw IOException(anywhereProblem("storage"))
+                val picked = uriStrings.map { mediaRepository.inspectMedia(it) }
+                picked.singleOrNull()?.let { one -> _uiState.update { it.copy(selectedMedia = one) } }
+                val all = picked.ifEmpty { listOfNotNull(_uiState.value.selectedMedia) }
+                if (all.isEmpty()) throw IOException(appContext.getString(R.string.error_no_file_selected))
+                if (all.size > p2pMaxItems().toInt()) throw IOException(anywhereProblem("too_large"))
+                val items = all.mapIndexed { number, media -> itemToSend(number, media) }
                 ensureActive()
-                anywhere.send(file, kind, media.displayName.substringBeforeLast('.'), receiver)
+                sentCount = items.size
+                anywhere.send(items, receiver)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 endAnywhere(TransferNotice(e.message ?: anywhereProblem("unreadable"), isError = true))
             }
         }
+    }
+
+    private suspend fun itemToSend(number: Int, media: PickedMedia): P2pItem {
+        val kind = when {
+            media.isVerifiedMotionPhoto -> P2pKind.MOTION_PHOTO
+            media.isVideo -> P2pKind.VIDEO
+            else -> throw IOException("${media.displayName}: ${anywhereProblem("unsupported")}")
+        }
+        // The core goes by the ending of the name.
+        val ending = if (kind == P2pKind.VIDEO) media.displayName.substringAfterLast('.', "mp4") else "jpg"
+        val file = File(sentDir.apply { mkdirs() }, "$number.$ending")
+        if (!mediaRepository.copyToTempFile(media.uriString, "anywhere-").renameTo(file)) throw IOException(anywhereProblem("storage"))
+        return P2pItem(media.displayName.substringBeforeLast('.'), listOf(P2pOffer(kind, listOf(file.path))))
     }
 
     private fun receiveAnywhere(code: String) {
@@ -1481,48 +1511,112 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
         fun show(step: AnywhereStep) = _uiState.update { it.copy(anywhere = step) }
         when (event) {
             is P2pEvent.Waiting -> show(AnywhereStep.Code(event.ticket, QrCodeBitmap.generate(event.ticket)))
-            is P2pEvent.WaitingFor -> show(AnywhereStep.WaitingFor(event.deviceName, isSendingAnywhere))
+            is P2pEvent.WaitingFor -> show(AnywhereStep.WaitingFor(event.deviceName))
+            is P2pEvent.WaitingForAccept -> show(AnywhereStep.WaitingForAccept(event.deviceName))
             is P2pEvent.PairingRequest -> show(AnywhereStep.Compare(event.deviceName, event.digits))
             is P2pEvent.WaitingForSender -> show(AnywhereStep.Waiting(event.digits))
-            is P2pEvent.Transferring -> {
-                val share = event.bytesDone.toFloat() / maxOf(event.bytesTotal.toFloat(), 1f)
-                show(AnywhereStep.Moving(share, event.link == P2pLink.RELAY))
-            }
-            is P2pEvent.Completed -> anywhereJob = viewModelScope.launch { finishAnywhere(event) }
-            is P2pEvent.Failed -> endAnywhere(TransferNotice(anywhereProblem(event.code), isError = true))
+            is P2pEvent.Transferring -> show(moving(event))
+            is P2pEvent.Arrived -> arrivals += event
+            is P2pEvent.Completed -> anywhereJob = viewModelScope.launch { finishAnywhere(null) }
+            is P2pEvent.Failed -> anywhereJob = viewModelScope.launch { finishAnywhere(anywhereProblem(event.code)) }
             P2pEvent.Cancelled -> endAnywhere(null)
+            is P2pEvent.Incoming -> Unit
         }
     }
 
-    private suspend fun finishAnywhere(done: P2pEvent.Completed) {
-        val path = done.paths.firstOrNull()
-        if (path == null) {
-            _uiState.update { it.copy(selectedMedia = null) }
-            endAnywhere(TransferNotice(appContext.getString(R.string.status_uploaded, done.title), isError = false))
+    private fun moving(event: P2pEvent.Transferring) = AnywhereStep.Moving(
+        share = event.bytesDone.toFloat() / maxOf(event.bytesTotal.toFloat(), 1f),
+        item = event.item.toInt(), count = event.count.toInt(), isRelayed = event.link == P2pLink.RELAY,
+    )
+
+    /** Saves what has arrived, also when [problem] stopped the rest. */
+    private suspend fun finishAnywhere(problem: String?) {
+        val got = arrivals.toList()
+        arrivals.clear()
+        val sent = sentCount
+        if (got.isEmpty()) {
+            if (problem == null) _uiState.update { it.copy(selectedMedia = null) }
+            val text = problem ?: if (sent == 1) appContext.getString(R.string.anywhere_sent) else appContext.getString(R.string.anywhere_sent_many, sent ?: 0)
+            endAnywhere(TransferNotice(text, isError = problem != null))
             return
         }
-        val file = File(path)
-        if (done.kind == P2pKind.VIDEO) {
+        val only = got.singleOrNull()
+        if (only != null && only.kind == P2pKind.VIDEO) {
             // The Studio reads it from there until the app starts again.
-            endAnywhere(TransferNotice(appContext.getString(R.string.anywhere_opened_video, done.title), isError = false))
-            loadStudioVideo(Uri.fromFile(file).toString())
+            endAnywhere(TransferNotice(appContext.getString(R.string.anywhere_opened_video, only.title), isError = false))
+            loadStudioVideo(Uri.fromFile(File(only.paths[0])).toString())
             return
         }
-        try {
-            val saved = mediaRepository.saveMotionPhotoToGallery(file, "${done.title}.jpg")
-            val history = recordReceivedHistory(file, saved)
-            _uiState.update { it.copy(recentItems = history) }
-            val text = appContext.getString(
-                R.string.status_saved_gallery, "${saved.relativePath}/${saved.displayName}", TransferProtocol.formatByteSize(saved.sizeBytes),
-            )
-            endAnywhere(TransferNotice(text, isError = false, savedUri = saved.uriString))
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            endAnywhere(TransferNotice(appContext.getString(R.string.error_transfer, e.message ?: e.javaClass.simpleName), isError = true))
-        } finally {
-            file.parentFile?.deleteRecursively()
+        val (saved, failure) = saveArrived(got)
+        endAnywhere(TransferNotice(savedText(saved, problem ?: failure), isError = (problem ?: failure) != null, savedUri = saved.lastOrNull()?.uriString))
+    }
+
+    /** One after the other. One that cannot be saved does not stop the others. */
+    private suspend fun saveArrived(got: List<P2pEvent.Arrived>): Pair<List<SavedMedia>, String?> {
+        val saved = mutableListOf<SavedMedia>()
+        var failure: String? = null
+        for (one in got) {
+            val file = File(one.paths[0])
+            try {
+                saved += if (one.kind == P2pKind.VIDEO) {
+                    val type = if (file.extension == "mov") "video/quicktime" else "video/mp4"
+                    mediaRepository.saveNewFile(file, "${one.title}.${file.extension}", type)
+                } else {
+                    mediaRepository.saveMotionPhotoToGallery(file, "${one.title}.jpg").also { photo ->
+                        val history = recordReceivedHistory(file, photo)
+                        _uiState.update { it.copy(recentItems = history) }
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                failure = appContext.getString(R.string.error_transfer, e.message ?: e.javaClass.simpleName)
+            } finally {
+                file.parentFile?.deleteRecursively()
+            }
         }
+        return saved to failure
+    }
+
+    private fun savedText(saved: List<SavedMedia>, problem: String?): String = when {
+        problem != null && saved.isEmpty() -> problem
+        problem != null -> appContext.getString(R.string.anywhere_saved_some, saved.size, problem)
+        saved.size == 1 -> appContext.getString(
+            R.string.status_saved_gallery, "${saved[0].relativePath}/${saved[0].displayName}", TransferProtocol.formatByteSize(saved[0].sizeBytes),
+        )
+        else -> appContext.getString(R.string.anywhere_saved_many, saved.size)
+    }
+
+    /** A remembered device calls. Called on a thread of the core. */
+    private fun onAnywhereCall(event: P2pEvent) {
+        fun show(call: AnywhereCall?) = _uiState.update { it.copy(anywhereCall = call) }
+        when (event) {
+            is P2pEvent.WaitingForSender -> show(AnywhereCall.Digits(event.digits))
+            is P2pEvent.Incoming -> show(AnywhereCall.Question(event.deviceName, event.title, event.count.toInt()))
+            // What arrives without a question must not get in the way.
+            is P2pEvent.Transferring -> _uiState.update { if (it.anywhereCall == null) it else it.copy(anywhereCall = AnywhereCall.Moving(moving(event))) }
+            is P2pEvent.Arrived -> called += event
+            is P2pEvent.Completed -> endCall(null)
+            // "No" was said here, or nobody saw the question.
+            is P2pEvent.Failed -> endCall(anywhereProblem(event.code).takeIf { _uiState.value.anywhereCall != null && event.code != "declined" })
+            P2pEvent.Cancelled -> endCall(null)
+            else -> Unit
+        }
+    }
+
+    private fun endCall(problem: String?) {
+        val got = called.toList()
+        called.clear()
+        viewModelScope.launch {
+            val (saved, failure) = saveArrived(got)
+            val news = if (got.isEmpty() && problem == null) null else savedText(saved, problem ?: failure)
+            _uiState.update { it.copy(anywhereCall = null, anywhereNews = news, rememberedDevices = anywhere.devices()) }
+            closeInboxWhenIdle()
+        }
+    }
+
+    private fun closeInboxWhenIdle() {
+        if (!isVisible && _uiState.value.anywhereCall == null) anywhere.closeInbox()
     }
 
     private fun endAnywhere(notice: TransferNotice?) {
@@ -1653,6 +1747,7 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
         super.onCleared()
         previewExtractJob?.cancel()
         anywhere.stop()
+        anywhere.closeInbox()
         appContext.getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(networkWatch)
         activeServer?.stop()
         activeServer = null

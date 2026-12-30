@@ -6,10 +6,12 @@ use sha2::{Digest, Sha256};
 use tokio::fs::File;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+use crate::wire::ItemInfo;
 use crate::{wire, Kind, Offer, Problem};
 
 /// The same limit as an upload over Wi-Fi.
 pub const MAX_TOTAL_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+pub const MAX_ITEMS: usize = 50;
 const CHUNK_BYTES: usize = 64 * 1024;
 const MAX_TITLE_CHARS: usize = 80;
 
@@ -46,6 +48,16 @@ pub(crate) fn check(kind: Kind, files: &[FileInfo]) -> Result<u64, Problem> {
         .try_fold(0u64, |sum, file| sum.checked_add(file.size))
         .filter(|total| *total <= MAX_TOTAL_BYTES)
         .ok_or(Problem::TooLarge)
+}
+
+/// The same for everything in one transfer.
+pub(crate) fn check_all(items: &[ItemInfo]) -> Result<(), Problem> {
+    if items.is_empty() {
+        return Err(Problem::Unsupported);
+    }
+    let sum = |sum: u64, item: &ItemInfo| check(item.kind, &item.files).map(|size| sum.saturating_add(size));
+    let total = items.iter().try_fold(0, sum)?;
+    if items.len() > MAX_ITEMS || total > MAX_TOTAL_BYTES { Err(Problem::TooLarge) } else { Ok(()) }
 }
 
 pub(crate) fn describe(offer: &Offer) -> Result<Vec<FileInfo>, Problem> {
@@ -97,7 +109,7 @@ pub(crate) async fn send_file(
     wire::send(stream, &wire::FromSender::FileEnd { sha256: wire::hex(&hash.finalize()) }).await
 }
 
-/// A new folder for one transfer. It disappears with everything in it unless the transfer is complete.
+/// A new folder for one item. It disappears with everything in it unless the item is complete.
 pub(crate) struct Staging {
     folder: PathBuf,
     is_kept: bool,

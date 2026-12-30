@@ -1,4 +1,4 @@
-//! Sends one Live Photo, Motion Photo or video straight from one device to another over any network.
+//! Sends Live Photos, Motion Photos and videos straight from one device to another over any network.
 //!
 //! The sender shows a one-time code. The receiver connects with it, both show the same six digits, and the sender allows
 //! it. Connections are encrypted end to end (`iroh`, QUIC with TLS 1.3). When no direct way exists the encrypted bytes
@@ -10,9 +10,11 @@
 //! - `files`: what may be sent, and writing it safely
 //! - `net`: the endpoint and its name lookup
 //! - `session`: one transfer from start to end
+//! - `inbox`: listens for remembered devices while the app is open
 
 mod devices;
 mod files;
+mod inbox;
 mod net;
 mod session;
 mod ticket;
@@ -22,10 +24,11 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-pub use devices::{forget_device, remembered_devices, Device, Me};
-pub use files::MAX_TOTAL_BYTES;
+pub use devices::{forget_device, remembered_devices, set_accepts_all, Device, Me};
+pub use files::{MAX_ITEMS, MAX_TOTAL_BYTES};
+pub use inbox::{start_inbox, Inbox};
 pub use net::Relay;
-pub use session::{start_receive, start_send, Session, Source, Timing};
+pub use session::{start_receive, start_send, Session, Timing};
 pub use ticket::is_ticket;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -36,6 +39,14 @@ pub enum Kind {
     /// One JPEG with the video inside.
     MotionPhoto,
     Video,
+}
+
+/// One thing to send.
+#[derive(Debug, Clone)]
+pub struct Item {
+    pub title: String,
+    /// The same thing in several forms, best first.
+    pub offers: Vec<Offer>,
 }
 
 /// One form of the thing that is sent. The receiver takes the first form it can use.
@@ -59,15 +70,22 @@ pub enum Link {
 pub enum Event {
     /// The sender shows this code.
     Waiting { ticket: String, expires_in_sec: u64 },
-    /// A remembered device has to join: the receiver by asking for it, the sender by sending. Instead of `Waiting`.
+    /// The sender calls a remembered device, which has to have the app open. Instead of `Waiting`.
     WaitingFor { device_name: String },
     /// The sender has to compare the digits and call `answer`. Not for a remembered device.
     PairingRequest { device_name: String, digits: String },
     /// The receiver shows the digits until the sender has answered. Not for a remembered device.
     WaitingForSender { digits: String },
-    Transferring { bytes_done: u64, bytes_total: u64, link: Link },
-    /// Everything arrived. `files` is empty for the sender; the receiver owns them and their folder now.
-    Completed { kind: Kind, title: String, files: Vec<PathBuf> },
+    /// A remembered device wants to send. The receiver has to call `answer`. `title` is that of the first item.
+    Incoming { device_name: String, title: String, count: usize },
+    /// The sender waits until the person at the remembered device has accepted.
+    WaitingForAccept { device_name: String },
+    /// `item` counts from 1.
+    Transferring { bytes_done: u64, bytes_total: u64, item: usize, count: usize, link: Link },
+    /// One item is whole and checked. The receiver owns the files and their folder now, whatever happens to the rest.
+    Arrived { kind: Kind, title: String, files: Vec<PathBuf> },
+    /// Everything arrived.
+    Completed { count: usize },
     Failed { code: Problem },
     Cancelled,
 }
@@ -86,9 +104,9 @@ pub enum Problem {
     Expired,
     #[error("the code is wrong or was used before")]
     Refused,
-    #[error("the sender said no")]
+    #[error("the other person said no")]
     Declined,
-    #[error("the sender did not answer in time")]
+    #[error("nobody answered in time")]
     NoAnswer,
     #[error("the other device cannot use this kind of file")]
     Unsupported,

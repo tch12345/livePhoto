@@ -88,9 +88,12 @@ struct TransferView: View {
             }
         }
         .sheet(isPresented: $viewModel.isPickingPhoto) {
-            LivePhotoPicker(allowVideos: viewModel.pickerPurpose != .sendToAndroidDirect) { assetId in
+            LivePhotoPicker(
+                allowVideos: viewModel.pickerPurpose != .sendToAndroidDirect,
+                limit: viewModel.pickerPurpose == .sendAnywhere ? Int(p2pMaxItems()) : 1
+            ) { assetIds in
                 viewModel.isPickingPhoto = false
-                viewModel.handlePickedAsset(assetId)
+                viewModel.handlePickedAssets(assetIds)
             }
         }
     }

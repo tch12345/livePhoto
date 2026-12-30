@@ -105,6 +105,8 @@
     lastResultScore: null,
     history: [],
     historyQuery: '',
+    /** Ids of the Live Photos chosen to be sent together; null when nothing is being chosen. */
+    historyPicked: null,
     thumbnails: new Map(), // history ID -> data URL, or null when it could not be read
     settings: null,
     cache: null,
@@ -174,6 +176,7 @@
     btnBatchClear: $('btn-batch-clear'),
     btnBatchAdd: $('btn-batch-add'),
     btnBatchPhotos: $('btn-batch-photos'),
+    btnBatchSend: $('btn-batch-send'),
     btnBatchRun: $('btn-batch-run'),
     folderNameSelect: $('folder-name-select'),
     toggleUpdates: $('toggle-updates'),
@@ -354,6 +357,9 @@
 
     libraryEmpty: $('library-empty'),
     libraryList: $('library-list'),
+    libraryBar: $('library-bar'),
+    btnLibraryPick: $('btn-library-pick'),
+    btnLibrarySend: $('btn-library-send'),
     btnLibraryGotoStudio: $('btn-library-goto-studio'),
 
     btnAuditPick: $('btn-audit-pick'),

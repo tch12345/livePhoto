@@ -184,12 +184,12 @@ window.createMockBackend = (state) => {
 
   // One transfer that goes well, step by step.
   let mockP2p = null;
-  let mockDevices = [{ id: 'a1', name: 'iPhone' }, { id: 'b2', name: 'Pixel 9 Pro' }];
+  let mockDevices = [{ id: 'a1', name: 'iPhone', accepts_all: true }, { id: 'b2', name: 'Pixel 9 Pro', accepts_all: false }];
   function mockP2pStatus(transfer) {
     const digits = '482-913';
     if (transfer.device && transfer.step < 6) {
       transfer.step += 1;
-      return { state: 'waiting_for', device_name: transfer.device };
+      return { state: transfer.step < 4 ? 'waiting_for' : 'waiting_for_accept', device_name: transfer.device };
     }
     if (transfer.device) transfer.answer = true;
     if (transfer.isSending && transfer.answer === undefined) {
@@ -202,8 +202,10 @@ window.createMockBackend = (state) => {
     transfer.step += 1;
     if (!transfer.isSending && transfer.step < 6) return { state: 'waiting_for_sender', digits };
     transfer.done = (transfer.done || 0) + 0.2;
-    if (transfer.done > 1) return { state: 'completed', kind: 'live_photo', title: 'Demo', files: [] };
-    return { state: 'transferring', bytes_done: transfer.done * 9e6, bytes_total: 9e6, link: 'direct' };
+    const { count } = transfer;
+    if (transfer.done > 1) return { state: 'completed', count };
+    const item = Math.max(1, Math.ceil(transfer.done * count));
+    return { state: 'transferring', bytes_done: transfer.done * 9e6, bytes_total: 9e6, item, count, link: 'direct' };
   }
 
   return async function mockCommand(cmd, args = {}) {
@@ -334,7 +336,7 @@ window.createMockBackend = (state) => {
         return { active: true, url: 'http://192.168.1.24:54321/demotoken/', downloads: 0 };
       case 'start_p2p_send':
       case 'start_p2p_receive':
-        mockP2p = { isSending: cmd === 'start_p2p_send', step: 0, device: mockDevices.find((one) => one.id === args.deviceId)?.name };
+        mockP2p = { isSending: cmd === 'start_p2p_send', count: args.items?.length || 1, step: 0, device: mockDevices.find((one) => one.id === args.deviceId)?.name };
         return null;
       case 'answer_p2p':
         if (mockP2p) mockP2p.answer = args.allow;
@@ -350,7 +352,14 @@ window.createMockBackend = (state) => {
         mockDevices = mockDevices.filter((one) => one.id !== args.id);
         return mockDevices;
       case 'take_p2p_files':
-        return { kind: 'video', name: 'Demo', history_record: null, path: '/Users/demo/Movies/demo.mov' };
+        return { saved: [{ kind: 'video', name: 'Demo', history_record: null, path: '/Users/demo/Movies/demo.mov' }], problem: null };
+      case 'set_p2p_accepts_all':
+        mockDevices = mockDevices.map((one) => (one.id === args.id ? { ...one, accepts_all: args.acceptsAll } : one));
+        return mockDevices;
+      case 'open_p2p_inbox':
+      case 'answer_p2p_inbox':
+      case 'stop_p2p_inbox':
+        return null;
       case 'start_phone_upload':
         return {
           url: 'http://192.168.1.24:54322/uploadtoken/',

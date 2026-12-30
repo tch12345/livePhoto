@@ -845,6 +845,7 @@
               <div class="batch-actions">
                 <button class="btn-ghost" id="btn-batch-clear" type="button" data-i18n="batch.clear"></button>
                 <button class="btn-secondary" id="btn-batch-add" type="button" data-i18n="batch.add"></button>
+                <button class="btn-secondary" id="btn-batch-send" type="button" data-i18n="batch.sendAll" hidden></button>
                 <button class="btn-secondary" id="btn-batch-photos" type="button" data-i18n="batch.addToPhotos" hidden></button>
                 <button class="btn-primary" id="btn-batch-run" type="button"></button>
               </div>
@@ -867,6 +868,10 @@
               <button class="btn-primary" id="btn-library-goto-studio" type="button" data-i18n="library.goToStudio"></button>
             </div>
 
+            <div class="library-bar" id="library-bar" hidden>
+              <button class="btn-ghost" id="btn-library-pick" type="button"></button>
+              <button class="btn-primary" id="btn-library-send" type="button" hidden></button>
+            </div>
             <div class="library-list" id="library-list"></div>
           </div>
         </section>
@@ -1223,7 +1228,7 @@
         <button class="icon-close-btn" id="btn-close-transfer" type="button" data-i18n-aria-label="transfer.close">✕</button>
       </div>
       <div class="transfer-body">
-        <div class="segmented-control transfer-ways" role="group" data-i18n-aria-label="p2p.way">
+        <div class="segmented-control transfer-ways" id="transfer-ways" role="group" data-i18n-aria-label="p2p.way">
           <button class="seg-btn" type="button" data-transfer-way="wifi" data-i18n="p2p.wifi"></button>
           <button class="seg-btn" type="button" data-transfer-way="anywhere" data-i18n="p2p.anywhere"></button>
         </div>
@@ -1267,6 +1272,24 @@
           </div>
           <button class="btn-secondary btn-sm" id="btn-p2p-again" type="button" data-i18n="p2p.again" hidden></button>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- A remembered device wants to send something -->
+  <div class="popover-backdrop inbox-backdrop" id="inbox-modal" hidden>
+    <div class="shortcuts-popover transfer-sheet" role="alertdialog" aria-modal="true" aria-labelledby="inbox-title" aria-describedby="inbox-line">
+      <div class="popover-header"><h3 id="inbox-title" data-i18n="p2p.inbox"></h3></div>
+      <div class="transfer-body transfer-way">
+        <p class="transfer-subtitle inbox-line" id="inbox-line" role="status"></p>
+        <div class="p2p-digits mono" id="inbox-digits" hidden></div>
+        <progress class="p2p-progress" id="inbox-progress" max="1" value="0" data-i18n-aria-label="p2p.progress" hidden></progress>
+        <label class="p2p-remember" id="inbox-always-row" hidden><input type="checkbox" id="inbox-always" /><span data-i18n="p2p.always"></span></label>
+        <div class="transfer-android-actions" id="inbox-answer" hidden>
+          <button class="btn-secondary btn" id="btn-inbox-decline" type="button" data-i18n="p2p.refuse"></button>
+          <button class="btn-primary btn" id="btn-inbox-accept" type="button" data-i18n="p2p.accept"></button>
+        </div>
+        <button class="btn-secondary btn-sm" id="btn-inbox-stop" type="button" data-i18n="p2p.stop" hidden></button>
       </div>
     </div>
   </div>

@@ -36,6 +36,7 @@ import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -48,6 +49,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.livephotostudio.bridge.R
 import com.livephotostudio.bridge.domain.BridgeTab
@@ -61,6 +63,7 @@ import com.livephotostudio.bridge.ui.recent.RecentPage
 import com.livephotostudio.bridge.ui.studio.StudioPage
 import com.livephotostudio.bridge.ui.studio.VideoSource
 import com.livephotostudio.bridge.ui.theme.App
+import com.livephotostudio.bridge.ui.transfer.CallDialog
 import com.livephotostudio.bridge.ui.transfer.SendWay
 import com.livephotostudio.bridge.ui.transfer.TransferPage
 
@@ -69,6 +72,19 @@ import com.livephotostudio.bridge.ui.transfer.TransferPage
 fun BridgeScreen(viewModel: BridgeViewModel) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
+
+    LifecycleStartEffect(viewModel) {
+        viewModel.onEvent(BridgeUiEvent.ScreenChanged(isVisible = true))
+        onStopOrDispose { viewModel.onEvent(BridgeUiEvent.ScreenChanged(isVisible = false)) }
+    }
+    // Before the scanner, which replaces the pages.
+    state.anywhereCall?.let { CallDialog(it, viewModel::onEvent) }
+    LaunchedEffect(state.anywhereNews) {
+        state.anywhereNews?.let {
+            Toast.makeText(context, it, Toast.LENGTH_LONG).show()
+            viewModel.onEvent(BridgeUiEvent.AnywhereNewsShown)
+        }
+    }
 
     val scanPurpose = state.activeScanPurpose
     if (scanPurpose != null) {
@@ -89,10 +105,15 @@ fun BridgeScreen(viewModel: BridgeViewModel) {
         viewModel.onEvent(
             when (sendWay) {
                 SendWay.SHOW_CODE -> BridgeUiEvent.MediaPickedForHost(address)
-                SendWay.ANYWHERE -> BridgeUiEvent.AnywhereSend(address)
+                // Has a picker of its own, for several files.
+                SendWay.ANYWHERE -> BridgeUiEvent.AnywhereSend(listOf(address))
                 SendWay.SCAN, SendWay.LINK -> BridgeUiEvent.MediaPickedForSend(address, toLink = sendWay == SendWay.LINK)
             },
         )
+    }
+
+    val pickForAnywhere = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isNotEmpty()) viewModel.onEvent(BridgeUiEvent.AnywhereSend(uris.map { it.toString() }))
     }
 
     val pickPhotoToCheck = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -125,7 +146,11 @@ fun BridgeScreen(viewModel: BridgeViewModel) {
         onPickCollageVideo = pickCollageVideo,
         onPickFile = { way ->
             sendWay = way
-            filePicker.launch(if (way == SendWay.SHOW_CODE) arrayOf("image/jpeg") else arrayOf("image/jpeg", "video/*"))
+            when (way) {
+                SendWay.ANYWHERE -> pickForAnywhere.launch(arrayOf("image/jpeg", "video/*"))
+                SendWay.SHOW_CODE -> filePicker.launch(arrayOf("image/jpeg"))
+                SendWay.SCAN, SendWay.LINK -> filePicker.launch(arrayOf("image/jpeg", "video/*"))
+            }
         },
         onOpenInGallery = { openInGallery(context, it) },
         onPickCover = pickCover,

@@ -36,6 +36,9 @@
     dom.btnBatchAdd.addEventListener('click', LP.chooseBatchVideos);
     dom.btnBatchClear.addEventListener('click', () => LP.batch.clear());
     dom.btnBatchPhotos.addEventListener('click', LP.importBatchToPhotos);
+    dom.btnBatchSend.addEventListener('click', () => {
+      LP.sendRecords(LP.batch.items.filter((item) => item.state === 'done').map((item) => item.record));
+    });
     dom.btnBatchRun.addEventListener('click', () => {
       if (LP.batch.running) LP.batch.stop();
       else LP.batch.run({ mute: dom.batchMute.checked, keepInfo: dom.batchKeepInfo.checked });
@@ -336,6 +339,14 @@
     });
 
     dom.libraryList.addEventListener('click', LP.handleHistoryAction);
+    dom.libraryList.addEventListener('change', (e) => {
+      if (e.target.dataset.pick) LP.pickHistory(e.target.dataset.pick, e.target.checked);
+    });
+    dom.btnLibraryPick.addEventListener('click', () => {
+      state.historyPicked = state.historyPicked ? null : new Set();
+      LP.renderHistory();
+    });
+    dom.btnLibrarySend.addEventListener('click', LP.sendPicked);
     dom.btnLibraryGotoStudio.addEventListener('click', () => LP.switchView('studio'));
 
     dom.btnDevicesUploadPhone.addEventListener('click', LP.openPhoneUpload);
@@ -473,6 +484,7 @@
     renderPermissionGate();
     LP.renderSettings();
     LP.renderTransferModal();
+    LP.renderCall();
     LP.renderAuditReport();
     LP.renderCollageUI();
     if (state.fullscreenOpen) LP.syncFullscreenPreview();

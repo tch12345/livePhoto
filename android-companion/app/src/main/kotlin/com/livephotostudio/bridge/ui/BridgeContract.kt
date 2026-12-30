@@ -48,13 +48,24 @@ sealed interface AnywhereStep {
     /** The other device needs this code. */
     data class Code(val ticket: String, val picture: Bitmap?) : AnywhereStep
 
-    /** A remembered device has to join. */
-    data class WaitingFor(val device: String, val isSending: Boolean) : AnywhereStep
+    /** A remembered device is called, which needs the app open there. */
+    data class WaitingFor(val device: String) : AnywhereStep
+
+    /** Somebody has to accept it there. */
+    data class WaitingForAccept(val device: String) : AnywhereStep
 
     /** The sender decides whether both screens show the same digits. */
     data class Compare(val device: String, val digits: String) : AnywhereStep
     data class Waiting(val digits: String) : AnywhereStep
-    data class Moving(val share: Float, val isRelayed: Boolean) : AnywhereStep
+    data class Moving(val share: Float, val item: Int, val count: Int, val isRelayed: Boolean) : AnywhereStep
+}
+
+/** A remembered device wants to send something to this one. */
+sealed interface AnywhereCall {
+    data class Digits(val digits: String) : AnywhereCall
+    data class Question(val device: String, val title: String, val count: Int) : AnywhereCall
+    data object Working : AnywhereCall
+    data class Moving(val step: AnywhereStep.Moving) : AnywhereCall
 }
 
 /** Frames for one playback of the preview, the main video first. A new [id] starts it from the beginning. */
@@ -150,6 +161,10 @@ data class BridgeUiState(
     val transferNotice: TransferNotice? = null,
     /** null while nothing is sent or received over any network. */
     val anywhere: AnywhereStep? = null,
+    /** Shown above every page until it is answered and done. */
+    val anywhereCall: AnywhereCall? = null,
+    /** What a call has brought. Shown once. */
+    val anywhereNews: String? = null,
     val rememberedDevices: List<P2pDevice> = emptyList(),
     // Check of a finished photo
     val isCheckOpen: Boolean = false,
@@ -297,12 +312,19 @@ sealed class BridgeUiEvent {
 
     // Any network
     /** Sends the picked file, or first the one at [uriString]. */
-    data class AnywhereSend(val uriString: String? = null) : BridgeUiEvent()
+    /** Without files it is the one that was picked before. */
+    data class AnywhereSend(val uriStrings: List<String> = emptyList()) : BridgeUiEvent()
     data class AnywhereReceive(val code: String) : BridgeUiEvent()
     data class AnywhereAnswer(val allow: Boolean, val remember: Boolean = false) : BridgeUiEvent()
     /** The remembered device the next thing goes to; null for a new code. */
     data class AnywhereSendTo(val id: String?) : BridgeUiEvent()
-    data class AnywhereReceiveFrom(val id: String) : BridgeUiEvent()
+    data class AnywhereAcceptsAll(val id: String, val acceptsAll: Boolean) : BridgeUiEvent()
+    data class AnywhereCallAnswer(val allow: Boolean, val always: Boolean = false) : BridgeUiEvent()
+    data object AnywhereCallStop : BridgeUiEvent()
+    data object AnywhereNewsShown : BridgeUiEvent()
+
+    /** The app came to the screen or left it. */
+    data class ScreenChanged(val isVisible: Boolean) : BridgeUiEvent()
     data class AnywhereForget(val id: String) : BridgeUiEvent()
     data object AnywhereStop : BridgeUiEvent()
 

@@ -8,7 +8,7 @@
   const $ = (id) => document.getElementById(id);
   const STEP_MS = 500;
 
-  let item = null; // what is sent; null to receive
+  let items = null; // what is sent, see `ToSend` in src-tauri/src/p2p.rs; null to receive
   let openWifi = null; // opens the Wi-Fi side again for the same thing
   let way = 'wifi';
   let devices = [];
@@ -29,7 +29,7 @@
 
   /** Called when the window opens for something. The Wi-Fi side is always the first. */
   function useWifi(what, again) {
-    item = what;
+    items = what && [what];
     openWifi = again;
     way = 'wifi';
   }
@@ -56,23 +56,35 @@
     devices = await invokeCommand('list_p2p_devices').catch(() => []);
     LP.renderTransferModal();
     // Nothing to choose from: straight to the code.
-    if (item && !devices.length) await start('start_p2p_send', item);
+    if (items && !devices.length) await send();
+  }
+
+  const send = (args) => start('start_p2p_send', { items, ...args });
+
+  /** Several finished Live Photos in one transfer. There is no Wi-Fi side for that. */
+  async function sendRecords(records) {
+    await LP.stopActiveTransferServer();
+    items = records.map((one) => ({
+      title: one.source_name, image_path: one.image_path, video_path: one.video_path, keyframe_offset_sec: -1,
+    }));
+    [openWifi, way] = [null, 'wifi'];
+    dom.transferModal.hidden = false;
+    await chooseWay('anywhere');
   }
 
   /** One button for every remembered device, and one for any other. */
   function renderChoice(isOpen) {
     $('p2p-choose').hidden = !isOpen;
-    const command = item ? 'start_p2p_send' : 'start_p2p_receive';
     const button = (text, args) => {
       const one = document.createElement('button');
       one.type = 'button';
       one.className = 'btn-secondary';
       one.textContent = text;
-      one.addEventListener('click', () => start(command, { ...item, ...args }));
+      one.addEventListener('click', () => send(args));
       return one;
     };
-    const known = devices.map(({ id, name }) => button(t(item ? 'p2p.sendTo' : 'p2p.receiveFrom', { device: name }), { deviceId: id }));
-    $('p2p-choose').replaceChildren(...known, ...(item ? [button(t('p2p.newDevice'))] : []));
+    const known = devices.map(({ id, name }) => button(t('p2p.sendTo', { device: name }), { deviceId: id }));
+    $('p2p-choose').replaceChildren(...known, button(t('p2p.newDevice')));
   }
 
   async function start(command, args) {
@@ -98,7 +110,7 @@
       if (['completed', 'failed', 'cancelled'].includes(next.state)) {
         clearInterval(timer);
         timer = null;
-        if (next.state === 'completed' && !item) await takeFiles();
+        if (!items) await takeFiles();
       }
     } catch (err) {
       if (mine !== run) return;
@@ -108,47 +120,77 @@
     renderAnywhere();
   }
 
+  /** Saves everything that has arrived. Returns the Live Photos, the videos and the reason why something is missing. */
+  async function saveArrivals() {
+    const { saved, problem: reason } = await inOrder(() => invokeCommand('take_p2p_files'));
+    const got = { names: [], records: [], videos: [], problem: reason && describeError(reason) };
+    for (const { kind, name, path, history_record: ready } of saved) {
+      try {
+        const record = kind === 'motion_photo'
+          ? (await invokeCommand('convert_android_motion_photo_to_ios', { inputPath: path })).history_record
+          : ready;
+        if (record) got.records.push(record);
+        else got.videos.push(path);
+        got.names.push(name);
+      } catch (err) {
+        got.problem = describeError(err);
+      }
+    }
+    const ids = new Set(got.records.map((one) => one.id));
+    state.history = [...got.records, ...state.history.filter((one) => !ids.has(one.id))];
+    if (ids.size) LP.renderHistory();
+    return got;
+  }
+
+  const receivedText = ({ names }) => (names.length === 1 ? t('p2p.received', { name: names[0] }) : t('p2p.receivedMany', { count: names.length }));
+
   async function takeFiles() {
     problem = null;
     try {
-      const got = await inOrder(() => invokeCommand('take_p2p_files'));
-      const converted = got.kind === 'motion_photo'
-        ? await invokeCommand('convert_android_motion_photo_to_ios', { inputPath: got.path })
-        : null;
-      await LP.closePhoneTransfer();
-      const record = got.history_record || converted?.history_record;
-      if (record) {
-        state.history = [record, ...state.history.filter((one) => one.id !== record.id)];
-        LP.renderHistory();
-        LP.switchView('library');
-      } else {
-        LP.switchView('studio');
-        await LP.loadVideoPath(got.path);
+      const got = await saveArrivals();
+      if (!got.names.length) {
+        problem = got.problem;
+        renderAnywhere();
+        return;
       }
-      showToast(t('p2p.received', { name: got.name }), 'success');
+      const reason = got.problem || (status?.state === 'completed' ? null : line());
+      await LP.closePhoneTransfer();
+      if (got.records.length) LP.switchView('library');
+      if (got.videos.length === 1 && !got.records.length) {
+        LP.switchView('studio');
+        await LP.loadVideoPath(got.videos[0]);
+      } else if (got.videos.length) {
+        await LP.addToBatch(got.videos);
+      }
+      showToast(receivedText(got), 'success');
+      if (reason) showToast(reason, 'error');
     } catch (err) {
       problem = describeError(err);
       renderAnywhere();
     }
   }
 
+  function progressText({ bytes_done: done, bytes_total: total, item, count, link }) {
+    const percent = Math.floor((100 * done) / Math.max(total, 1));
+    const text = t(link === 'relay' ? 'p2p.throughRelay' : 'p2p.direct', { percent });
+    return count > 1 ? t('p2p.itemOf', { item, count, text }) : text;
+  }
+
   function line() {
     if (problem) return problem;
     switch (status?.state) {
       case 'waiting': return t('p2p.scan');
-      case 'waiting_for': return t(item ? 'p2p.waitReceiver' : 'p2p.waitSender', { device: status.device_name });
+      case 'waiting_for': return t('p2p.waitReceiver', { device: status.device_name });
+      case 'waiting_for_accept': return t('p2p.waitAccept', { device: status.device_name });
       case 'pairing_request': return answered ? t('p2p.preparing') : t('p2p.compare', { device: status.device_name });
       case 'waiting_for_sender': return t('p2p.waitAllow');
-      case 'transferring': {
-        const percent = Math.floor((100 * status.bytes_done) / Math.max(status.bytes_total, 1));
-        return t(status.link === 'relay' ? 'p2p.throughRelay' : 'p2p.direct', { percent });
-      }
-      case 'completed': return t(item ? 'p2p.sent' : 'p2p.preparing');
+      case 'transferring': return progressText(status);
+      case 'completed': return t(items ? 'p2p.sent' : 'p2p.preparing');
       case 'failed': return t(`problem.p2p_${status.code}`);
       case 'cancelled': return t('problem.p2p_interrupted');
       default:
         if (last) return t('p2p.preparing');
-        return t(item || devices.length ? 'p2p.choose' : 'p2p.enter');
+        return t(items ? 'p2p.choose' : 'p2p.enter');
     }
   }
 
@@ -161,7 +203,9 @@
       button.classList.toggle('active', isOn);
       button.setAttribute('aria-pressed', String(isOn));
     }
-    if (!item && !state.transferMode) dom.transferTitle.textContent = t('upload.title');
+    $('transfer-ways').hidden = !openWifi;
+    if (items?.length > 1) dom.transferTitle.textContent = t('p2p.sendMany', { count: items.length });
+    if (!items && !state.transferMode) dom.transferTitle.textContent = t('upload.title');
     if (!isHere) return;
 
     const step = problem ? 'problem' : status?.state;
@@ -175,8 +219,8 @@
     $('p2p-qr').hidden = !code;
     $('p2p-code-row').hidden = !code;
     const isOpen = hasEnded || !last;
-    $('p2p-enter').hidden = Boolean(item) || !isOpen;
-    renderChoice(isOpen && devices.length > 0);
+    $('p2p-enter').hidden = Boolean(items) || !isOpen;
+    renderChoice(Boolean(items) && isOpen && devices.length > 0);
     $('p2p-digits').textContent = status?.digits || '';
     $('p2p-digits').hidden = problem || !status?.digits;
     $('p2p-answer').hidden = step !== 'pairing_request' || answered;
@@ -184,7 +228,7 @@
     $('p2p-progress').hidden = step !== 'transferring';
     if (step === 'transferring') $('p2p-progress').value = status.bytes_done / Math.max(status.bytes_total, 1);
     // What has arrived is kept, so saving it can be tried again.
-    $('btn-p2p-again').hidden = !hasEnded || (!item && status?.state !== 'completed');
+    $('btn-p2p-again').hidden = !hasEnded || (!items && status?.state !== 'completed');
   }
 
   function answer(allow) {
@@ -203,23 +247,87 @@
       return;
     }
     $('p2p-devices').hidden = devices.length === 0;
-    $('p2p-device-list').replaceChildren(...devices.map(({ id, name }) => {
+    $('p2p-device-list').replaceChildren(...devices.map(({ id, name, accepts_all: acceptsAll }) => {
       const row = document.createElement('div');
-      row.className = 'settings-row settings-detail';
+      row.className = 'p2p-device';
       const label = document.createElement('span');
       label.textContent = name;
+      const always = document.createElement('label');
+      const box = document.createElement('input');
+      box.type = 'checkbox';
+      box.checked = acceptsAll;
+      box.addEventListener('change', () => showDevices(() => invokeCommand('set_p2p_accepts_all', { id, acceptsAll: box.checked })));
+      always.append(box, t('p2p.acceptsAll'));
       const forget = document.createElement('button');
       forget.type = 'button';
       forget.className = 'btn-ghost';
       forget.textContent = t('p2p.forget');
       forget.setAttribute('aria-label', `${t('p2p.forget')}: ${name}`);
       forget.addEventListener('click', () => showDevices(() => invokeCommand('forget_p2p_device', { id })));
-      row.append(label, forget);
+      row.append(label, always, forget);
       return row;
     }));
   }
 
+  // A remembered device calls this computer. The window opens by itself, whatever the user is doing.
+  let call = null; // the last event
+  let isCallAnswered = false;
+
+  async function onCall(event) {
+    call = event;
+    if (event.state === 'incoming') {
+      isCallAnswered = false;
+      $('inbox-always').checked = false;
+    }
+    // What arrives without a question must not get in the way.
+    if (['incoming', 'waiting_for_sender'].includes(event.state)) $('inbox-modal').hidden = false;
+    renderCall();
+    if (!['completed', 'failed', 'cancelled'].includes(event.state)) return;
+    const wasShown = !$('inbox-modal').hidden;
+    $('inbox-modal').hidden = true;
+    try {
+      const got = await saveArrivals();
+      if (got.names.length) showToast(receivedText(got), 'success');
+      if (got.videos.length === 1 && !state.metadata) await LP.loadVideoPath(got.videos[0]);
+      else if (got.videos.length) await LP.batch.add(got.videos);
+      if (got.problem) showToast(got.problem, 'error');
+    } catch (err) {
+      showToast(describeError(err), 'error');
+    }
+    const isOwnNo = event.code === 'declined' && isCallAnswered;
+    if (event.state === 'failed' && wasShown && !isOwnNo) showToast(t(`problem.p2p_${event.code}`), 'error');
+  }
+
+  function renderCall() {
+    if (!call) return;
+    const isQuestion = call.state === 'incoming' && !isCallAnswered;
+    const isMoving = call.state === 'transferring';
+    const { device_name: device, title, count } = call;
+    $('inbox-line').textContent = isQuestion ? t(count > 1 ? 'p2p.incomingMany' : 'p2p.incoming', { device, name: title, count })
+      : call.state === 'waiting_for_sender' ? t('p2p.waitAllow')
+      : isMoving ? progressText(call) : t('p2p.preparing');
+    $('inbox-digits').textContent = call.digits || '';
+    $('inbox-digits').hidden = !call.digits;
+    $('inbox-progress').hidden = !isMoving;
+    if (isMoving) $('inbox-progress').value = call.bytes_done / Math.max(call.bytes_total, 1);
+    $('inbox-always-row').hidden = !isQuestion;
+    $('inbox-answer').hidden = !isQuestion;
+    $('btn-inbox-stop').hidden = isQuestion;
+  }
+
+  function answerCall(allow) {
+    isCallAnswered = true;
+    renderCall();
+    invokeCommand('answer_p2p_inbox', { allow, always: allow && $('inbox-always').checked }).catch(() => {});
+  }
+
   function setupAnywhere() {
+    // Everything else still works when nobody can call.
+    window.__TAURI__?.event?.listen('p2p-inbox', ({ payload }) => onCall(payload))
+      .then(() => invokeCommand('open_p2p_inbox')).catch((err) => console.warn('p2p inbox:', err));
+    $('btn-inbox-accept').addEventListener('click', () => answerCall(true));
+    $('btn-inbox-decline').addEventListener('click', () => answerCall(false));
+    $('btn-inbox-stop').addEventListener('click', () => invokeCommand('stop_p2p_inbox').catch(() => {}));
     for (const button of document.querySelectorAll('[data-transfer-way]')) {
       button.addEventListener('click', () => chooseWay(button.dataset.transferWay));
     }
@@ -230,7 +338,7 @@
     });
     $('btn-p2p-allow').addEventListener('click', () => answer(true));
     $('btn-p2p-decline').addEventListener('click', () => answer(false));
-    $('btn-p2p-again').addEventListener('click', () => (item ? start(...last) : takeFiles()));
+    $('btn-p2p-again').addEventListener('click', () => (items ? start(...last) : takeFiles()));
     $('btn-p2p-copy').addEventListener('click', async () => {
       try {
         await navigator.clipboard.writeText(status.ticket);
@@ -239,5 +347,5 @@
     });
   }
 
-  Object.assign(LP, { useWifi, stopAnywhere, renderAnywhere, setupAnywhere, showDevices });
+  Object.assign(LP, { useWifi, sendRecords, stopAnywhere, renderAnywhere, setupAnywhere, showDevices, onCall, renderCall });
 })();

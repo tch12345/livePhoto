@@ -4,13 +4,14 @@ use iroh::EndpointId;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::files::FileInfo;
 use crate::devices::Key;
+use crate::files::FileInfo;
 use crate::ticket::Token;
 use crate::{Kind, Problem};
 
-pub(crate) const ALPN: &[u8] = b"livephoto-studio/p2p/1";
+pub(crate) const ALPN: &[u8] = b"livephoto-studio/p2p/2";
 const PROOF: &[u8] = b"livephoto-p2p-proof-v1";
+const SENDER_PROOF: &[u8] = b"livephoto-p2p-sender-v1";
 const MARK: &[u8] = b"livephoto-p2p-mark-v1";
 const LASTING: &[u8] = b"livephoto-p2p-lasting-v1";
 const MAX_FRAME_BYTES: usize = 64 * 1024;
@@ -31,7 +32,7 @@ pub(crate) struct Hello {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub(crate) enum FromSender {
     /// The proof was right. Unless this device is remembered, the person at the sender compares the digits now.
-    Paired { is_known: bool },
+    Paired { is_known: bool, proof: String },
     Manifest(Manifest),
     /// Follows the bytes of each file.
     FileEnd { sha256: String },
@@ -39,12 +40,21 @@ pub(crate) enum FromSender {
 
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Manifest {
-    pub kind: Kind,
-    pub title: String,
     /// The name of the sender, when the person there chose to remember this device.
     pub remember_as: Option<String>,
+    pub items: Vec<ItemInfo>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct ItemInfo {
+    pub kind: Kind,
+    pub title: String,
     pub files: Vec<FileInfo>,
 }
+
+/// The receiver wants the files now. For a remembered device a person may have to accept first.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Ready {}
 
 /// The last message of the receiver: everything is on its disk and correct.
 #[derive(Serialize, Deserialize)]
@@ -132,6 +142,15 @@ impl Channel {
     /// Takes the same time for every wrong proof.
     pub fn is_proof(&self, token: &Token, proof: &str) -> bool {
         self.is_mac(token, PROOF, proof)
+    }
+
+    /// The same from the sender. An inbox must not listen to anybody else.
+    pub fn sender_proof(&self, token: &Token) -> String {
+        hex(&self.mac(token, SENDER_PROOF).finalize().into_bytes())
+    }
+
+    pub fn is_sender_proof(&self, token: &Token, proof: &str) -> bool {
+        self.is_mac(token, SENDER_PROOF, proof)
     }
 
     /// Shows that the receiver was remembered before, for this connection only.

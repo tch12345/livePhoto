@@ -64,6 +64,13 @@
         )
       : state.history;
 
+    const picked = state.historyPicked;
+    dom.libraryBar.hidden = total < 2 && !picked;
+    dom.btnLibraryPick.textContent = t(picked ? 'library.pickEnd' : 'library.pick');
+    dom.btnLibrarySend.hidden = !picked;
+    dom.btnLibrarySend.disabled = !picked?.size;
+    dom.btnLibrarySend.textContent = t('library.sendPicked', { count: picked?.size || 0 });
+
     dom.libraryEmpty.hidden = filtered.length > 0;
     dom.libraryList.hidden = filtered.length === 0;
 
@@ -115,6 +122,7 @@
               <div class="history-meta">${escapeHtml(rec.created_at)}</div>
               ${badge ? `<span class="badge ${badge[0]}">${escapeHtml(t(badge[1]))}</span>` : ''}
             </div>
+            ${picked && !rec.files_missing ? `<input class="history-pick" type="checkbox" data-pick="${id}" aria-label="${escapeHtml(rec.source_name)}" ${picked.has(rec.id) ? 'checked' : ''} />` : ''}
           </div>
           <div class="history-actions">
             ${primary}
@@ -130,6 +138,23 @@
         </article>
       `;
     }).join('');
+  }
+
+  /** Up to 50 go in one transfer (`MAX_ITEMS` in crates/livephoto-p2p). */
+  const MAX_PICKED = 50;
+
+  function pickHistory(id, isPicked) {
+    if (!isPicked) state.historyPicked.delete(id);
+    else if (state.historyPicked.size < MAX_PICKED) state.historyPicked.add(id);
+    else showToast(t('library.pickLimit', { count: MAX_PICKED }), 'warn');
+    renderHistory();
+  }
+
+  async function sendPicked() {
+    const records = state.history.filter((one) => state.historyPicked.has(one.id));
+    state.historyPicked = null;
+    renderHistory();
+    await LP.sendRecords(records);
   }
 
   async function handleHistoryAction(e) {
@@ -413,6 +438,7 @@
     dom.batchMute.disabled = batch.running;
     dom.batchKeepInfo.disabled = batch.running;
     dom.btnBatchClear.disabled = batch.running || items.length === 0;
+    dom.btnBatchSend.hidden = batch.running || doneCount === 0;
     dom.btnBatchPhotos.hidden = LP.isWindows() || batch.running || unsaved === 0;
     dom.btnBatchRun.textContent = batch.running ? t(batch.stopping ? 'batch.stopping' : 'batch.stop') : t('batch.convertAll', { count: waiting });
     dom.btnBatchRun.hidden = !batch.running && waiting === 0;
@@ -437,7 +463,7 @@
   /** `quiet` is for the check at the start: only a newer version is worth a message. */
 
   Object.assign(LP, {
-    loadHistory, loadThumbnails, thumbnailHtml, renderHistory, handleHistoryAction,
+    loadHistory, loadThumbnails, thumbnailHtml, renderHistory, handleHistoryAction, pickHistory, sendPicked,
     refreshDevices, renderDevices, loadIphoneVideos, importIphoneVideo, renderIphoneVideos,
     openDropped, batch, addToBatch, chooseBatchVideos, chooseBatchFolder, batchItemText,
     renderBatch, importBatchToPhotos,
