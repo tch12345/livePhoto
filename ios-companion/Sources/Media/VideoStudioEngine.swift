@@ -1010,6 +1010,70 @@ struct VideoStudioEngine: VideoStudioProcessing {
                 panelWidth: panels[index].width, panelHeight: panels[index].height, zoom: edit.panels[index].zoom
             ))
         }
+        let ciContext = CIContext(options: [.cacheIntermediates: false])
+        let canvasRect = CGRect(origin: .zero, size: outputSize.cgSize)
+        let framed = edit.isFramed
+
+        func scaledToCanvas(_ image: CIImage) -> CIImage {
+            let extent = image.extent
+            let sx = canvasRect.width / max(1, extent.width)
+            let sy = canvasRect.height / max(1, extent.height)
+            return image
+                .transformed(by: CGAffineTransform(translationX: -extent.minX, y: -extent.minY))
+                .transformed(by: CGAffineTransform(scaleX: sx, y: sy), highQualityDownsample: true)
+                .clampedToExtent()
+                .cropped(to: canvasRect)
+        }
+
+        /// Core Image counts y upwards, the framing counts it downwards.
+        func placed(_ image: CIImage, _ framing: Framing, in panel: CGSize, staysInside: Bool) -> CIImage {
+            let extent = image.extent
+            let spot = framing.drawnRect(source: extent.size, panel: panel, staysInside: staysInside)
+            return image
+                .transformed(by: CGAffineTransform(translationX: -extent.minX, y: -extent.minY))
+                .transformed(
+                    by: CGAffineTransform(scaleX: spot.width / extent.width, y: spot.height / extent.height),
+                    highQualityDownsample: true
+                )
+                .transformed(by: CGAffineTransform(translationX: spot.minX, y: panel.height - spot.maxY))
+        }
+
+        /// One video in its panel, or alone on the whole canvas with a background around it.
+        func framedPicture(_ index: Int, _ image: CIImage) -> CIImage {
+            let size = panels[index].size
+            let area = CGRect(origin: .zero, size: size)
+            let front = placed(image, edit.panels[index], in: size, staysInside: edit.isCollage)
+            if edit.isCollage || front.extent.insetBy(dx: -0.5, dy: -0.5).contains(area) {
+                return front.clampedToExtent().cropped(to: area)
+            }
+            var back = CIImage(color: .black).cropped(to: area)
+            if edit.blurredBackground {
+                back = placed(image, Framing(), in: size, staysInside: false)
+                    .clampedToExtent()
+                    .applyingGaussianBlur(sigma: size.width * 0.05)
+                    .applyingFilter("CIExposureAdjust", parameters: [kCIInputEVKey: -0.6])
+                    .cropped(to: area)
+            }
+            return front.composited(over: back).cropped(to: area)
+        }
+
+        /// Without framing the frames keep their size, because the cover needs it.
+        func drawing(_ index: Int) -> FrameDrawing? {
+            framed ? FrameDrawing(context: ciContext, size: panels[index].size) { framedPicture(index, $0) } : nil
+        }
+
+        /// The finished picture on the canvas: one video, or the panels of a collage.
+        func composed(_ images: [CIImage]) -> CIImage {
+            guard framed else { return scaledToCanvas(images[0]) }
+            guard images.count > 1 else { return images[0] }
+            return zip(images, panels).reduce(CIImage(color: .black).cropped(to: canvasRect)) { picture, next in
+                let (image, panel) = next
+                return image
+                    .transformed(by: CGAffineTransform(translationX: panel.minX, y: canvasRect.height - panel.maxY))
+                    .composited(over: picture)
+            }.cropped(to: canvasRect)
+        }
+
         let mainDivider = divider(0, videoTrack, preferredTransform)
         let mainLoop: LoopingSource?
         let source: FrameSource?
@@ -1026,13 +1090,18 @@ struct VideoStudioEngine: VideoStudioProcessing {
                 schedule: nil
             )
             let offset = panelStartOffset(coverSec: customCover, clipCover: coverOffset, videoDuration: mainDuration)
-            mainLoop = try LoopingSource(video: mainVideo, startOffset: offset, divider: mainDivider, turn: edit.turn)
+            mainLoop = try LoopingSource(
+                mainVideo.clip(divider: mainDivider, turn: edit.turn, drawing: drawing(0)), length: mainDuration, startOffset: offset
+            )
             source = nil
         } else {
             mainLoop = nil
+            let mainVideo = CollageVideo(
+                asset: asset, track: videoTrack, transform: preferredTransform, isHDR: isHDR, duration: clipLength,
+                range: timeRange, schedule: schedule
+            )
             source = try FrameSource(
-                asset: asset, track: videoTrack, transform: preferredTransform, isHDR: isHDR, range: timeRange, divider: mainDivider,
-                schedule: schedule, plan: order.plan, turn: edit.turn
+                mainVideo.clip(divider: mainDivider, turn: edit.turn, drawing: drawing(0)), plan: order.plan
             )
         }
         let extras = try collage.enumerated().map { idx, item in
@@ -1042,7 +1111,10 @@ struct VideoStudioEngine: VideoStudioProcessing {
                 } ?? 0
                 : 0
             return try LoopingSource(
-                video: item, startOffset: offset, divider: divider(idx + 1, item.track, item.transform), turn: edit.turn(of: idx + 1)
+                item.clip(
+                    divider: divider(idx + 1, item.track, item.transform), turn: edit.turn(of: idx + 1), drawing: drawing(idx + 1)
+                ),
+                length: item.duration, startOffset: offset
             )
         }
         defer {
@@ -1083,67 +1155,6 @@ struct VideoStudioEngine: VideoStudioProcessing {
             throw writer.error ?? CompanionError.exportFailed("Could not write still-image-time metadata")
         }
         metaInput.markAsFinished()
-
-        let ciContext = CIContext(options: [.cacheIntermediates: false])
-        let canvasRect = CGRect(origin: .zero, size: outputSize.cgSize)
-        let framed = edit.isFramed
-
-        func scaledToCanvas(_ image: CIImage) -> CIImage {
-            let extent = image.extent
-            let sx = canvasRect.width / max(1, extent.width)
-            let sy = canvasRect.height / max(1, extent.height)
-            return image
-                .transformed(by: CGAffineTransform(translationX: -extent.minX, y: -extent.minY))
-                .transformed(by: CGAffineTransform(scaleX: sx, y: sy), highQualityDownsample: true)
-                .clampedToExtent()
-                .cropped(to: canvasRect)
-        }
-
-        /// Core Image counts y upwards, the framing counts it downwards.
-        func placed(_ image: CIImage, _ framing: Framing, in panel: CGRect, staysInside: Bool) -> CIImage {
-            let extent = image.extent
-            let spot = framing.drawnRect(source: extent.size, panel: panel.size, staysInside: staysInside)
-            return image
-                .transformed(by: CGAffineTransform(translationX: -extent.minX, y: -extent.minY))
-                .transformed(
-                    by: CGAffineTransform(scaleX: spot.width / extent.width, y: spot.height / extent.height),
-                    highQualityDownsample: true
-                )
-                .transformed(by: CGAffineTransform(
-                    translationX: panel.minX + spot.minX, y: canvasRect.height - panel.minY - spot.maxY
-                ))
-        }
-
-        func upright(_ panel: CGRect) -> CGRect {
-            CGRect(x: panel.minX, y: canvasRect.height - panel.maxY, width: panel.width, height: panel.height)
-        }
-
-        /// The finished picture on the canvas: one framed video, or the panels of a collage.
-        func composed(_ images: [CIImage]) -> CIImage {
-            guard framed else { return scaledToCanvas(images[0]) }
-            var picture = CIImage(color: .black).cropped(to: canvasRect)
-            if images.count > 1 {
-                for (index, image) in images.enumerated() {
-                    let area = upright(panels[index])
-                    picture = placed(image, edit.panels[index], in: panels[index], staysInside: true)
-                        .clampedToExtent().cropped(to: area)
-                        .composited(over: picture)
-                }
-                return picture.cropped(to: canvasRect)
-            }
-            let front = placed(images[0], edit.panels[0], in: panels[0], staysInside: false)
-            if front.extent.insetBy(dx: -0.5, dy: -0.5).contains(canvasRect) {
-                return front.clampedToExtent().cropped(to: canvasRect)
-            }
-            if edit.blurredBackground {
-                picture = placed(images[0], Framing(), in: panels[0], staysInside: false)
-                    .clampedToExtent()
-                    .applyingGaussianBlur(sigma: canvasRect.width * 0.05)
-                    .applyingFilter("CIExposureAdjust", parameters: [kCIInputEVKey: -0.6])
-                    .cropped(to: canvasRect)
-            }
-            return front.composited(over: picture).cropped(to: canvasRect)
-        }
 
         let coverIdx = outputOffsets.lastIndex(where: { $0 <= outCover + 0.0005 }) ?? 0
         var coverImage: CGImage?
@@ -1453,177 +1464,7 @@ struct VideoStudioEngine: VideoStudioProcessing {
 
 // MARK: - Decoding for the Encoded Path
 
-private struct DecodedFrame {
-    let timeSec: Double
-    let image: CIImage
-}
-
-/// Decodes the frames of a clip that does not play forward. A video can only be read forwards, so it reads a few frames
-/// at a time and keeps no more than those in memory.
-private final class PlannedFrames {
-    private let asset: AVURLAsset
-    private let track: AVAssetTrack
-    private let settings: [String: Any]
-    private let start: CMTime
-    /// The moment in the source clip and the moment at which it is shown, in the order of showing.
-    private let plan: [(source: Double, shown: Double)]
-    private var next = 0
-    private var ready: [(time: Double, buffer: CVPixelBuffer)] = []
-
-    init(asset: AVURLAsset, track: AVAssetTrack, settings: [String: Any], start: CMTime, plan: [(source: Double, shown: Double)]) {
-        (self.asset, self.track, self.settings, self.start, self.plan) = (asset, track, settings, start, plan)
-    }
-
-    /// nil after the last frame.
-    func read() throws -> (shown: Double, buffer: CVPixelBuffer)? {
-        guard next < plan.count else { return nil }
-        let wanted = plan[next]
-        if found(wanted.source) == nil { try load(from: next) }
-        guard let buffer = found(wanted.source) else {
-            throw CompanionError.exportFailed("Source video could not be read completely")
-        }
-        next += 1
-        return (wanted.shown, buffer)
-    }
-
-    /// The nearest one counts: a read can also return the end of the frame before the wanted ones.
-    private func found(_ moment: Double) -> CVPixelBuffer? {
-        guard let nearest = ready.min(by: { abs($0.time - moment) < abs($1.time - moment) }),
-              abs(max(0, nearest.time) - moment) < 0.001 else { return nil }
-        return nearest.buffer
-    }
-
-    private func load(from first: Int) throws {
-        // Eight 1080p frames take 64 MB, and a 4K frame is four times as large.
-        let large = ready.first.map { CVPixelBufferGetWidth($0.buffer) * CVPixelBufferGetHeight($0.buffer) > 3_000_000 } ?? true
-        ready = []
-        let moments = plan[first..<min(first + (large ? 3 : 8), plan.count)].map(\.source)
-        let reader = try AVAssetReader(asset: asset)
-        func time(_ seconds: Double) -> CMTime { CMTimeAdd(start, CMTime(seconds: seconds, preferredTimescale: 60000)) }
-        reader.timeRange = CMTimeRange(start: CMTimeMaximum(.zero, time(moments.min()! - 0.002)), end: time(moments.max()! + 0.002))
-        let output = AVAssetReaderTrackOutput(track: track, outputSettings: settings)
-        guard reader.canAdd(output) else { throw CompanionError.exportFailed("Could not read video track") }
-        reader.add(output)
-        guard reader.startReading() else { throw reader.error ?? CompanionError.exportFailed("Could not start reading source video") }
-        while let sample = output.copyNextSampleBuffer() {
-            guard let buffer = CMSampleBufferGetImageBuffer(sample) else { continue }
-            ready.append((CMTimeSubtract(CMSampleBufferGetOutputPresentationTimeStamp(sample), start).seconds, buffer))
-        }
-        guard reader.status == .completed else {
-            throw reader.error ?? CompanionError.exportFailed("Source video could not be read completely")
-        }
-    }
-}
-
-/// Decodes one video in order and hands out the picture on screen at a moment. Moments must not go back.
-private final class FrameSource {
-    private let reader: AVAssetReader
-    private let output: AVAssetReaderTrackOutput
-    private let start: CMTime
-    private let isHDR: Bool
-    private let orientation: CGImagePropertyOrientation
-    private var current: DecodedFrame?
-    private var upcoming: DecodedFrame?
-    private let schedule: FrameSchedule?
-    /// Turned by the user, after the stored rotation.
-    private let turn: CGImagePropertyOrientation
-    private var planned: PlannedFrames?
-    private var planFailure: Error?
-
-    /// With a `schedule`, repeated frames are skipped and the others get their new times.
-    /// With a `plan`, the frames are shown in its order instead. `divider` 2 reads half of the width and height.
-    init(
-        asset: AVURLAsset, track: AVAssetTrack, transform: CGAffineTransform, isHDR: Bool, range: CMTimeRange, divider: Int,
-        schedule: FrameSchedule? = nil, plan: [(source: Double, shown: Double)]? = nil,
-        turn: CGImagePropertyOrientation = .up
-    ) throws {
-        self.schedule = schedule
-        start = range.start
-        self.isHDR = isHDR
-        orientation = VideoStudioEngine.orientation(from: transform)
-        self.turn = turn
-        reader = try AVAssetReader(asset: asset)
-        reader.timeRange = range
-        // HDR frames in the decoder's own format (video range) are its own buffers, and tone mapping them kept up to 2 GB
-        // in memory for a collage. Full range makes AVFoundation copy each frame: the same picture, 150 MB.
-        let pixelFormat = isHDR ? kCVPixelFormatType_420YpCbCr10BiPlanarFullRange : kCVPixelFormatType_32BGRA
-        var settings = [kCVPixelBufferPixelFormatTypeKey as String: Int(pixelFormat)]
-        if divider > 1 {
-            settings[kCVPixelBufferWidthKey as String] = Int(track.naturalSize.width) / divider / 2 * 2
-            settings[kCVPixelBufferHeightKey as String] = Int(track.naturalSize.height) / divider / 2 * 2
-        }
-        output = AVAssetReaderTrackOutput(track: track, outputSettings: settings)
-        if let plan {
-            planned = PlannedFrames(asset: asset, track: track, settings: settings, start: range.start, plan: plan)
-        } else {
-            guard reader.canAdd(output) else { throw failure }
-            reader.add(output)
-            guard reader.startReading() else { throw failure }
-        }
-        current = read()
-        upcoming = read()
-        guard current != nil else { throw failure }
-    }
-
-    private var failure: Error {
-        planFailure ?? reader.error ?? CompanionError.exportFailed("Source video could not be read completely")
-    }
-
-    private func read() -> DecodedFrame? {
-        if let planned {
-            do {
-                return try planned.read().map { DecodedFrame(timeSec: $0.shown, image: picture(in: $0.buffer)) }
-            } catch {
-                planFailure = error
-                return nil
-            }
-        }
-        while let sample = output.copyNextSampleBuffer() {
-            guard let buffer = CMSampleBufferGetImageBuffer(sample) else { continue }
-            var time = max(0, CMTimeSubtract(CMSampleBufferGetOutputPresentationTimeStamp(sample), start).seconds)
-            if let schedule {
-                guard let newTime = schedule.newTime(of: time) else { continue }
-                time = newTime
-            }
-            return DecodedFrame(timeSec: time, image: picture(in: buffer))
-        }
-        return nil
-    }
-
-    private func picture(in buffer: CVPixelBuffer) -> CIImage {
-        VideoStudioEngine.picture(in: buffer, isHDR: isHDR).oriented(orientation).oriented(turn)
-    }
-
-    /// `blended` mixes the two frames around the moment.
-    func picture(at time: Double, blended: Bool) throws -> CIImage {
-        while let next = upcoming, next.timeSec <= time + 0.001 {
-            current = next
-            upcoming = read()
-        }
-        guard planFailure == nil, reader.status != .failed, let current else { throw failure }
-        guard blended, let next = upcoming, next.timeSec > current.timeSec else { return current.image }
-        let mix = max(0, min(1, (time - current.timeSec) / (next.timeSec - current.timeSec)))
-        guard mix > 0.02 else { return current.image }
-        let blend = CIFilter.dissolveTransition()
-        blend.inputImage = current.image
-        blend.targetImage = next.image
-        blend.time = Float(mix)
-        return blend.outputImage?.cropped(to: current.image.extent) ?? current.image
-    }
-
-    /// Reads to the end. nil means "finished" or "failed" while reading; only the status tells them apart.
-    func finish() throws {
-        while upcoming != nil { upcoming = read() }
-        if planned != nil {
-            // Every planned frame was looked for by its time, so none can be missing here.
-            if let planFailure { throw planFailure }
-            return
-        }
-        guard reader.status == .completed else { throw failure }
-    }
-
-    func cancel() { reader.cancelReading() }
-}
+func frameReadFailure(_ detail: String) -> Error { CompanionError.exportFailed(detail) }
 
 /// One of the videos added to a collage.
 private struct CollageVideo: @unchecked Sendable {
@@ -1636,6 +1477,15 @@ private struct CollageVideo: @unchecked Sendable {
     let range: CMTimeRange
     /// Set when repeated frames are left out.
     let schedule: FrameSchedule?
+
+    func clip(divider: Int, turn: CGImagePropertyOrientation, drawing: FrameDrawing?) -> FrameSource.Clip {
+        let (isHDR, orientation) = (isHDR, VideoStudioEngine.orientation(from: transform))
+        return FrameSource.Clip(
+            asset: asset, track: track, range: range, isHDR: isHDR, divider: divider,
+            picture: { VideoStudioEngine.picture(in: $0, isHDR: isHDR).oriented(orientation).oriented(turn) },
+            newTime: schedule.map { schedule in { schedule.newTime(of: $0) } }, drawing: drawing
+        )
+    }
 
     init(
         asset: AVURLAsset,
@@ -1684,35 +1534,26 @@ private struct CollageVideo: @unchecked Sendable {
 
 /// Starts again when the video is shorter than the clip, or when phase-shifted for a per-panel cover frame.
 private final class LoopingSource {
-    private let video: CollageVideo
+    private let clip: FrameSource.Clip
+    private let length: Double
     private let startOffset: Double
-    private let divider: Int
-    private let turn: CGImagePropertyOrientation
     private var source: FrameSource
     private var round = 0
 
-    init(video: CollageVideo, startOffset: Double = 0, divider: Int, turn: CGImagePropertyOrientation) throws {
-        self.video = video
+    init(_ clip: FrameSource.Clip, length: Double, startOffset: Double = 0) throws {
+        self.clip = clip
+        self.length = max(0.1, length)
         self.startOffset = max(0, startOffset)
-        self.divider = divider
-        self.turn = turn
-        source = try Self.open(video, divider: divider, turn: turn)
-    }
-
-    private static func open(_ video: CollageVideo, divider: Int, turn: CGImagePropertyOrientation) throws -> FrameSource {
-        try FrameSource(
-            asset: video.asset, track: video.track, transform: video.transform, isHDR: video.isHDR,
-            range: video.range, divider: divider, schedule: video.schedule, turn: turn
-        )
+        source = try FrameSource(clip)
     }
 
     func picture(at time: Double, blended: Bool) throws -> CIImage {
-        let length = max(0.1, video.duration)
         let shifted = time + startOffset
         let wanted = Int(shifted / length)
         if wanted != round {
             try source.finish()
-            source = try Self.open(video, divider: divider, turn: turn)
+            source.cancel()
+            source = try FrameSource(clip)
             round = wanted
         }
         return try source.picture(at: shifted - Double(wanted) * length, blended: blended)

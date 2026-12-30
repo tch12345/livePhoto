@@ -35,13 +35,17 @@ Peak memory of the iPhone export code on a Mac (Catalyst), 30 December 2026:
 | One HDR video with a curve | 438 MB | 176 MB |
 | One HDR video on a blurred background | 938 MB | 184 MB |
 
+These numbers count only the app's own process. On a Mac the decoder runs in another one, which used about 1.5 GB in the same
+kind of export. `FrameDecoder.swift` (30 December 2026) brought both together down to about 450 MB. What an iPhone counts is not
+measured. See "Decoder memory hides" in `.agents/rules/3-traps.md`.
+
 A video is also read at half size when its panel shows no more than that. `spec/decode-policy.json` has the examples, and
 Rust, iPhone and Android are tested against it. `blackbox_hdr_memory` guards the Mac: 84 MB now, 809 MB with the old format.
 
 **Not proven:** that memory closed the app on the iPhone. iOS kept no log. Only the same export on the phone can show it.
 
 ## Left out on purpose
-- **A memory budget with permits.** An export uses about 150 MB, whatever the videos. A budget would add code to every
+- **A memory budget with permits.** An export uses about 450 MB with the decoder, whatever the videos. A budget would add code to every
   decoder and could only stop exports that work.
 - **The drawing maths of the Mac renderer, FFmpeg and the page.** They run inside Core Image, a filter text and JavaScript.
   `spec/adjustments.json` keeps them the same.

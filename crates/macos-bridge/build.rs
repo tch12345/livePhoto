@@ -2,6 +2,9 @@ use std::env;
 use std::path::PathBuf;
 use std::process::Command;
 
+/// Reads videos in the Mac and the iPhone app.
+const FRAME_DECODER: &str = "../../ios-companion/Sources/Media/FrameDecoder.swift";
+
 fn main() {
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("macos") {
         return;
@@ -9,6 +12,7 @@ fn main() {
 
     println!("cargo:rerun-if-changed=swift");
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed={FRAME_DECODER}");
 
     let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR not set"));
     let module_cache_dir = out_dir.join("module-cache");
@@ -41,6 +45,7 @@ fn main() {
             "swift/ClipAnalysis.swift",
             "swift/SourceInfo.swift",
             "swift/Extras.swift",
+            FRAME_DECODER,
             "-o",
             lib_path.to_str().unwrap(),
         ])

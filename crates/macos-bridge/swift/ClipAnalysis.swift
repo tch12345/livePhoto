@@ -83,35 +83,21 @@ public func lp_motion_differences(
             start: CMTime(seconds: max(0, startSec), preferredTimescale: 600),
             duration: CMTime(seconds: min(max(durationSec, 0.2), 6), preferredTimescale: 600)
         )
-        let reader = try AVAssetReader(asset: asset)
-        reader.timeRange = range
-        let output = AVAssetReaderTrackOutput(track: loaded.videoTrack, outputSettings: [
+        let decoder = try FrameDecoder(asset: asset, track: loaded.videoTrack, range: range, pictureSettings: [
             kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_420YpCbCr8BiPlanarFullRange),
-        ])
-        output.alwaysCopiesSampleData = false
-        guard reader.canAdd(output) else {
-            throw BridgeFailure(code: "read_failed", detail: "Could not read the video track")
-        }
-        reader.add(output)
-        guard reader.startReading() else {
-            throw reader.error ?? BridgeFailure(code: "read_failed", detail: "Could not start reading the video")
-        }
+        ], keep: { $0 })
         var previous: [Float]?
         var changes: [FrameChange] = []
         var times: [Double] = []
-        while let sample = output.copyNextSampleBuffer() {
-            autoreleasepool {
-                guard let buffer = CMSampleBufferGetImageBuffer(sample), let grid = brightnessGrid(buffer) else { return }
-                if let previous {
-                    let moved = zip(previous, grid).map { Double(abs($0 - $1)) }
-                    changes.append(FrameChange(mean: moved.reduce(0, +) / Double(moved.count), peak: moved.max() ?? 0))
-                }
-                times.append(max(0, CMTimeSubtract(CMSampleBufferGetPresentationTimeStamp(sample), range.start).seconds))
-                previous = grid
+        while let (time, picture) = try decoder.next() {
+            // Measured here, so the next frame is decoded meanwhile.
+            guard let grid = brightnessGrid(picture) else { continue }
+            if let previous {
+                let moved = zip(previous, grid).map { Double(abs($0 - $1)) }
+                changes.append(FrameChange(mean: moved.reduce(0, +) / Double(moved.count), peak: moved.max() ?? 0))
             }
-        }
-        guard reader.status == .completed else {
-            throw BridgeFailure(code: "read_failed", detail: reader.error?.localizedDescription ?? "The video could not be read completely")
+            times.append(max(0, CMTimeSubtract(time, range.start).seconds))
+            previous = grid
         }
         guard previous != nil else {
             throw BridgeFailure(code: "read_failed", detail: "No frame could be measured")
