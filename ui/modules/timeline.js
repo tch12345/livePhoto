@@ -8,14 +8,32 @@
 
   const LP = window.LP;
   const { LOCK_SCREEN_LEAD_FRAMES, WAKE_MAX_SOURCE_SEC, isTauri, invokeCommand, state, dom, formatTimecode, clamp, round2, round3, debounce, showToast, updateLockScreenClock } = LP;
-  function timelineWindow(fixed = null) {
-    if (fixed) return fixed;
+
+  /** What is dragged on the track: 'clip', 'start', 'end' or 'keyframe'. */
+  let dragMode = null;
+  /** The clip the view was last fitted to. */
+  let shownClip = '';
+
+  /** The part of the video on the track. It stays where the user left it, see `followClip`. */
+  function timelineWindow() {
     const total = Math.max(0.5, Number(state.metadata?.duration_sec) || 0.5);
     const zoom = total > 4 ? state.timelineZoom : 1;
     const len = total / zoom;
-    const center = state.startSec + state.durationSec / 2;
-    const start = clamp(center - len / 2, 0, Math.max(0, total - len));
+    if (state.timelineStart === null) state.timelineStart = state.startSec + state.durationSec / 2 - len / 2;
+    const start = clamp(state.timelineStart, 0, Math.max(0, total - len));
     return { start, end: start + len, len, total, zoom };
+  }
+
+  /** Moves the view just far enough to show a clip that has moved. A dragged handle is always in view already. */
+  function followClip() {
+    const clip = `${state.startSec}|${state.durationSec}`;
+    if (clip === shownClip) return;
+    shownClip = clip;
+    if (dragMode && dragMode !== 'clip') return;
+    const win = timelineWindow();
+    const end = state.startSec + state.durationSec;
+    if (end > win.end) state.timelineStart = end - win.len;
+    if (state.startSec < timelineWindow().start) state.timelineStart = state.startSec;
   }
 
   function syncTimelineUI() {
@@ -31,10 +49,18 @@
     state.startSec = round2(clamp(state.startSec, 0, Math.max(0, total - state.durationSec)));
     state.keyframeSec = round3(clamp(state.keyframeSec, state.startSec, state.startSec + state.durationSec));
 
+    followClip();
     const win = timelineWindow();
-    const startPct = clamp(((state.startSec - win.start) / win.len) * 100, 0, 100);
-    const widthPct = clamp((state.durationSec / win.len) * 100, 1, 100 - startPct);
-    const keyPct = clamp(((state.keyframeSec - win.start) / win.len) * 100, 0, 100);
+    const place = (sec) => ((sec - win.start) / win.len) * 100;
+    const inView = (sec) => place(sec) > -0.1 && place(sec) < 100.1;
+    const endSec = state.startSec + state.durationSec;
+    // A zoomed track can show only a part of the clip.
+    const startPct = clamp(place(state.startSec), 0, 100);
+    const widthPct = Math.max(0, clamp(place(endSec), 0, 100) - startPct);
+    dom.timelineClip.hidden = widthPct === 0;
+    dom.handleStart.hidden = !inView(state.startSec);
+    dom.handleEnd.hidden = !inView(endSec);
+    dom.handleKeyframe.hidden = !inView(state.keyframeSec);
 
     dom.timelineClip.style.left = `${startPct}%`;
     dom.timelineClip.style.width = `${widthPct}%`;
@@ -51,14 +77,17 @@
     dom.timelineClip.classList.toggle('sweet-spot', inSweetSpot);
     dom.valDurationSec.classList.toggle('warn', !inSweetSpot);
 
-    dom.handleKeyframe.style.left = `${keyPct}%`;
+    dom.handleKeyframe.style.left = `${clamp(place(state.keyframeSec), 0, 100)}%`;
 
     const outFps = Math.max(1, LP.writtenFps() || 30);
     const leadSec = LP.wakeFitMode() === 'wake'
       ? Math.max(0, state.keyframeSec - state.startSec)
       : Math.min((LOCK_SCREEN_LEAD_FRAMES / outFps) * LP.wakeTimeScale(), state.keyframeSec - state.startSec);
-    dom.clipLockBand.style.left = `${((state.keyframeSec - leadSec - state.startSec) / state.durationSec) * 100}%`;
-    dom.clipLockBand.style.width = `${(leadSec / state.durationSec) * 100}%`;
+    const bandStart = clamp(place(state.keyframeSec - leadSec), startPct, startPct + widthPct);
+    const bandEnd = clamp(place(state.keyframeSec), bandStart, startPct + widthPct);
+    const ofClip = 100 / Math.max(0.001, widthPct);
+    dom.clipLockBand.style.left = `${(bandStart - startPct) * ofClip}%`;
+    dom.clipLockBand.style.width = `${(bandEnd - bandStart) * ofClip}%`;
 
     dom.valStartSec.textContent = `${state.startSec.toFixed(2)}s`;
     dom.valDurationSec.textContent = `${state.durationSec.toFixed(2)}s`;
@@ -104,7 +133,7 @@
     if (startSec !== undefined) state.startSec = startSec;
     if (durationSec !== undefined) state.durationSec = durationSec;
     if (keyframeSec !== undefined) state.keyframeSec = keyframeSec;
-    LP.stopPreviewPlayback();
+    if (!LP.isScrubbing()) LP.stopPreviewPlayback();
 
     discardLastResult();
     syncTimelineUI();
@@ -113,8 +142,16 @@
       LP.debouncedAnalyzeMotion();
     }
     if (refreshFrame) {
-      LP.debouncedFramePreview(state.keyframeSec);
+      if (LP.isScrubbing()) LP.scrubTo(scrubMoment());
+      else LP.debouncedFramePreview(state.keyframeSec);
     }
+  }
+
+  /** What a finger on a handle wants to see: where the clip starts or ends, or the main frame. */
+  function scrubMoment() {
+    if (dragMode === 'start') return state.startSec;
+    if (dragMode === 'end') return Math.max(state.startSec, state.startSec + state.durationSec - 1.5 / Math.max(1, Number(state.metadata.fps) || 30));
+    return LP.shownMoment(state.keyframeSec);
   }
 
   /** Makes the frame on screen at `sec` the main frame. The clip moves when the frame lies outside it. */
@@ -143,9 +180,8 @@
       LP.playPreview({ toVideoEnd: true });
       return;
     }
-    const collagePlaying = dom.previewVideo.hidden;
-    const video = collagePlaying ? dom.collageStage?.querySelector('video') : dom.previewVideo;
-    if (video) setMainFrame(video.currentTime);
+    const { playing } = state;
+    if (playing) setMainFrame(state.startSec + playing.video.currentTime - playing.start);
   }
 
   function renderPickButton() {
@@ -161,16 +197,14 @@
     dom.btnFrameNext.addEventListener('click', () => stepMainFrame(1));
     dom.btnFramePick.addEventListener('click', pickMainFrame);
 
-    let dragMode = null; // 'clip' | 'start' | 'end' | 'keyframe'
     let dragOriginX = 0;
     let initStart = 0;
     let initDuration = 0;
-    let dragWindow = null;
 
-    function clientXToSec(clientX, fixedWin = null) {
+    function clientXToSec(clientX) {
       const rect = dom.timelineTrack.getBoundingClientRect();
       const ratio = clamp((clientX - rect.left) / Math.max(1, rect.width), 0, 1);
-      const win = timelineWindow(fixedWin);
+      const win = timelineWindow();
       return win.start + ratio * win.len;
     }
 
@@ -216,47 +250,37 @@
 
     dom.btnTimelineZoom?.addEventListener('click', () => {
       state.timelineZoom = state.timelineZoom === 1 ? 2 : state.timelineZoom === 2 ? 4 : 1;
+      state.timelineStart = null;
       syncTimelineUI();
     });
 
-    dom.handleKeyframe.addEventListener('pointerdown', (e) => {
-      e.stopPropagation();
-      hideHoverPip();
-      dragMode = 'keyframe';
-      dragWindow = timelineWindow();
-      dom.handleKeyframe.setPointerCapture(e.pointerId);
-    });
+    dom.timelineTrack.addEventListener('wheel', (e) => {
+      if (!state.metadata || dragMode) return;
+      const win = timelineWindow();
+      if (win.zoom === 1) return;
+      e.preventDefault();
+      const moved = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+      state.timelineStart = clamp(win.start + (moved / Math.max(1, dom.timelineTrack.clientWidth)) * win.len, 0, win.total - win.len);
+      syncTimelineUI();
+    }, { passive: false });
 
-    dom.handleStart.addEventListener('pointerdown', (e) => {
+    const grab = (e, mode) => {
       e.stopPropagation();
+      if (!state.metadata) return;
       hideHoverPip();
-      dragMode = 'start';
-      initStart = state.startSec;
-      initDuration = state.durationSec;
-      dragWindow = timelineWindow();
-      dom.handleStart.setPointerCapture(e.pointerId);
-    });
-
-    dom.handleEnd.addEventListener('pointerdown', (e) => {
-      e.stopPropagation();
-      hideHoverPip();
-      dragMode = 'end';
-      initStart = state.startSec;
-      initDuration = state.durationSec;
-      dragWindow = timelineWindow();
-      dom.handleEnd.setPointerCapture(e.pointerId);
-    });
-
-    dom.timelineClip.addEventListener('pointerdown', (e) => {
-      if (e.target === dom.handleStart || e.target === dom.handleEnd) return;
-      e.stopPropagation();
-      hideHoverPip();
-      dragMode = 'clip';
+      dragMode = mode;
       dragOriginX = e.clientX;
       initStart = state.startSec;
       initDuration = state.durationSec;
-      dragWindow = timelineWindow();
-      dom.timelineClip.setPointerCapture(e.pointerId);
+      e.currentTarget.setPointerCapture(e.pointerId);
+    };
+
+    dom.handleKeyframe.addEventListener('pointerdown', (e) => grab(e, 'keyframe'));
+    dom.handleStart.addEventListener('pointerdown', (e) => grab(e, 'start'));
+    dom.handleEnd.addEventListener('pointerdown', (e) => grab(e, 'end'));
+    dom.timelineClip.addEventListener('pointerdown', (e) => {
+      if (e.target === dom.handleStart || e.target === dom.handleEnd) return;
+      grab(e, 'clip');
     });
 
     dom.timelineTrack.addEventListener('pointerdown', (e) => {
@@ -272,10 +296,12 @@
       const total = Math.max(0.5, state.metadata.duration_sec);
       const minDur = Math.min(0.8, total);
       const maxDur = Math.min(LP.wakeFitMode() !== 'off' ? WAKE_MAX_SOURCE_SEC : 3.5, total);
-      const win = timelineWindow(dragWindow);
+      if (!LP.isScrubbing() && Math.abs(e.clientX - dragOriginX) < 3) return;
+      LP.startScrub();
+      const win = timelineWindow();
 
       if (dragMode === 'keyframe') {
-        setMainFrame(clientXToSec(e.clientX, win));
+        setMainFrame(clientXToSec(e.clientX));
       } else if (dragMode === 'clip') {
         const rect = dom.timelineTrack.getBoundingClientRect();
         const deltaSec = ((e.clientX - dragOriginX) / Math.max(1, rect.width)) * win.len;
@@ -287,7 +313,7 @@
         }, true);
       } else if (dragMode === 'start') {
         const endSec = initStart + initDuration;
-        const sec = clamp(clientXToSec(e.clientX, win), Math.max(0, endSec - maxDur), endSec - minDur);
+        const sec = clamp(clientXToSec(e.clientX), Math.max(0, endSec - maxDur), endSec - minDur);
         const nextDur = endSec - sec;
         const nextKey = clamp(state.keyframeSec, sec, endSec);
         setTimelineValues({
@@ -296,7 +322,7 @@
           keyframeSec: round3(nextKey),
         }, true);
       } else if (dragMode === 'end') {
-        const sec = clamp(clientXToSec(e.clientX, win), initStart + minDur, Math.min(total, initStart + maxDur));
+        const sec = clamp(clientXToSec(e.clientX), initStart + minDur, Math.min(total, initStart + maxDur));
         const nextDur = sec - initStart;
         const nextKey = clamp(state.keyframeSec, initStart, sec);
         setTimelineValues({
@@ -306,14 +332,22 @@
       }
     });
 
-    window.addEventListener('pointerup', (e) => {
-      // A plain click inside the clip chooses the main frame, a drag moves the clip.
-      if (dragMode === 'clip' && Math.abs(e.clientX - dragOriginX) < 3) setMainFrame(clientXToSec(e.clientX, dragWindow));
+    const release = (e) => {
+      if (!dragMode) return;
+      const isClick = e.type === 'pointerup' && dragMode === 'clip' && !LP.isScrubbing();
       dragMode = null;
-      dragWindow = null;
-    });
+      LP.endScrub();
+      // A plain click inside the clip chooses the main frame, a drag moves the clip.
+      if (isClick) setMainFrame(clientXToSec(e.clientX));
+    };
+    window.addEventListener('pointerup', release);
+    window.addEventListener('pointercancel', release);
 
     // Synced precision sliders
+    for (const range of [dom.rangeStart, dom.rangeDuration, dom.rangeKeyframe]) {
+      range.addEventListener('input', LP.startScrub);
+      range.addEventListener('change', LP.endScrub);
+    }
     dom.rangeStart.addEventListener('input', () => {
       const nextStart = Number(dom.rangeStart.value);
       const keyOffset = state.keyframeSec - state.startSec;
@@ -500,71 +534,7 @@
       stopFullscreenPlayback();
       return;
     }
-    const extras = state.collageSlots.filter(Boolean);
-    if (extras.length > 0 && dom.fsCollageStage && !dom.fsCollageStage.hidden) {
-      const panels = Array.from(dom.fsCollageStage.querySelectorAll('.collage-panel'));
-      const videos = panels.map((panel) => panel.querySelector('video'));
-      const slots = panels.map((panel) => Number(panel.dataset.slot));
-      const clipCover = Math.max(0, state.keyframeSec - state.startSec);
-      let main;
-      let mainShifted = false;
-      try {
-        main = await LP.clipToPlay();
-        await Promise.all(videos.map(async (v, idx) => {
-          const slot = slots[idx];
-          const path = slot === 0 ? main.path : state.collageSlots[slot - 1].path;
-          const src = window.__TAURI__.core.convertFileSrc(path);
-          if (v.src !== src) v.src = src;
-          const custom = state.collagePanels[slot]?.coverSec;
-          const dur = LP.panelDuration(slot);
-          if (custom != null && (slot > 0 || !main.baked)) {
-            if (slot === 0) mainShifted = true;
-            await LP.seekVideo(v, LP.panelStartOffset(custom, clipCover, dur));
-          } else {
-            await LP.seekVideo(v, slot === 0 ? main.start : 0);
-          }
-          v.playbackRate = LP.settleRate(0);
-          await v.play();
-          v.hidden = false;
-        }));
-        dom.btnFsPlay.classList.add('playing');
-      } catch (err) {
-        if (err.name === 'AbortError') return;
-        stopFullscreenPlayback();
-        showToast(t('error.playPreview'), 'error');
-        return;
-      }
-      const primary = videos[0];
-      const mainDur = Math.max(0.05, primary?.duration || LP.panelDuration(0));
-      let elapsed = 0;
-      let lastTime = primary ? primary.currentTime : 0;
-      const watchFsCollage = () => {
-        if (!dom.btnFsPlay.classList.contains('playing') || !state.fullscreenOpen) return;
-        let played = 0;
-        if (primary) {
-          if (mainShifted) {
-            const cur = primary.currentTime;
-            let delta = cur - lastTime;
-            if (delta < -0.5) delta += mainDur;
-            if (delta > 0 && delta < mainDur) elapsed += delta;
-            lastTime = cur;
-            played = elapsed;
-          } else {
-            played = primary.currentTime - main.start;
-          }
-        }
-        if (!primary || (!mainShifted && primary.ended) || played >= state.durationSec) {
-          stopFullscreenPlayback();
-          return;
-        }
-        const rate = LP.settleRate(played);
-        videos.forEach((v) => { v.playbackRate = rate; });
-        requestAnimationFrame(watchFsCollage);
-      };
-      watchFsCollage();
-      return;
-    }
-    const video = dom.fsVideo;
+    const video = dom.fsCollageStage.hidden ? dom.fsVideo : dom.fsCollageStage.querySelector('.collage-movie');
     let start = state.startSec;
     let baked = false;
     let fsEnd = state.durationSec;
@@ -593,7 +563,7 @@
         stopFullscreenPlayback();
         return;
       }
-      if (!baked) video.playbackRate = LP.settleRate(video.currentTime - start);
+      if (!baked) LP.setRate(video, LP.settleRate(video.currentTime - start));
       requestAnimationFrame(watch);
     };
     watch();

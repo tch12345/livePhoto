@@ -3,7 +3,7 @@
 //! history or the settings of the app.
 
 use livephoto_core::{
-    best_moment, evaluate_unedited_readiness, AppPaths, CheckStatus, ClipEdit, ConversionRequest, FolderName, Playback,
+    best_moment, evaluate_clip, AppPaths, CheckStatus, ClipEdit, ConversionRequest, ExportChoices, FolderName, Playback,
     SMOOTH_STRENGTH,
 };
 use serde_json::{json, Value};
@@ -81,7 +81,7 @@ fn parse(arguments: &[String]) -> Result<Options, String> {
 fn request_for(video: &str, options: &Options) -> Result<ConversionRequest, CommandError> {
     let metadata = platform::probe_video(video)?;
     let total = metadata.duration_sec;
-    let first = evaluate_unedited_readiness(&metadata, 0.0, total.clamp(0.5, 2.5), (total * 0.75).min(1.875), false);
+    let first = evaluate_clip(&metadata, 0.0, total.clamp(0.5, 2.5), (total * 0.75).min(1.875), &ExportChoices::default());
     let mut start = first.recommended_start_sec;
     let mut length = first.recommended_duration_sec;
     let mut cover = first.recommended_keyframe_sec;
@@ -98,7 +98,7 @@ fn request_for(video: &str, options: &Options) -> Result<ConversionRequest, Comm
 
     let small = livephoto_core::enlarged_size(metadata.width, metadata.height).is_some();
     let edited = !options.keep_original && (small || options.playback != Playback::Forward);
-    let readiness = evaluate_unedited_readiness(&metadata, start, length, cover, false);
+    let readiness = evaluate_clip(&metadata, start, length, cover, &ExportChoices::default());
     let fits = metadata.is_passthrough_compatible
         && !readiness.checks.iter().any(|check| ["resize", "autofix", "lighter"].contains(&check.id.as_str()));
     // Copied unless leaving out repeated frames makes it move more evenly, as in the app.

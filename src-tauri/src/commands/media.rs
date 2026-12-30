@@ -2,10 +2,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use livephoto_core::{
-    best_moment, enlarged_size, evaluate_edited_readiness, evaluate_official_live_audit,
-    evaluate_unedited_readiness, inspect_mov_atoms, inspect_still_asset_id, BestMoment, ClipEdit,
-    LiveAuditInput, LivePhotoAuditReport, MotionAnalysis, Playback, VideoMetadata,
-    WallpaperReadiness, SMOOTH_STRENGTH,
+    audit_live_photo_files, best_moment, enlarged_size, evaluate_clip, BestMoment, ClipEdit, ExportChoices,
+    LivePhotoAuditReport, MotionAnalysis, VideoMetadata, WallpaperReadiness, SMOOTH_STRENGTH,
 };
 use serde::Serialize;
 use tauri::{AppHandle, Manager, State};
@@ -161,7 +159,7 @@ pub async fn probe_video(
         let rec_start = 0.0;
         let rec_keyframe = (rec_start + rec_duration * 0.75).min(metadata.duration_sec.max(0.0));
         let readiness =
-            evaluate_unedited_readiness(&metadata, rec_start, rec_duration, rec_keyframe, false);
+            evaluate_clip(&metadata, rec_start, rec_duration, rec_keyframe, &ExportChoices::default());
         let small = enlarged_size(metadata.width, metadata.height).is_some();
         let info = platform::read_source_info(&path).unwrap_or_default().stored();
         Ok(ProbeResponse {
@@ -186,26 +184,21 @@ pub fn evaluate_wallpaper(
     keyframe_sec: f64,
     edited: bool,
     framed: bool,
+    changes_speed: bool,
     keep_original: bool,
     wake_fit: Option<livephoto_core::WakeFit>,
     wake_target_sec: Option<f64>,
 ) -> WallpaperReadiness {
-    let mode = wake_fit.unwrap_or(livephoto_core::WakeFit::Off);
-    if mode.is_active() {
-        livephoto_core::evaluate_fit_wake_readiness(
-            &metadata,
-            framed,
-            start_sec,
-            duration_sec,
-            keyframe_sec,
-            mode,
-            wake_target_sec.unwrap_or(ClipEdit::WAKE_DURATION_SEC),
-        )
-    } else if edited {
-        evaluate_edited_readiness(&metadata, framed, start_sec, duration_sec, keyframe_sec)
-    } else {
-        evaluate_unedited_readiness(&metadata, start_sec, duration_sec, keyframe_sec, keep_original)
-    }
+    let choices = ExportChoices {
+        keep_original,
+        edited,
+        framed,
+        changes_speed,
+        wake_fit: wake_fit.unwrap_or_default(),
+        wake_target_sec: wake_target_sec.unwrap_or(ClipEdit::WAKE_DURATION_SEC),
+        for_android: false,
+    };
+    evaluate_clip(&metadata, start_sec, duration_sec, keyframe_sec, &choices)
 }
 
 /// Measures frame-to-frame motion continuity (frozen frames and hard scene cuts) on the selected window.
@@ -270,47 +263,23 @@ pub(crate) fn audit(input_path: &str) -> Result<LivePhotoAuditReport, CommandErr
         Err(err) => return Err(err),
     };
 
-    let mov_bytes = fs::read(&mov_path).map_err(CommandError::storage)?;
-    let mov_atoms = inspect_mov_atoms(&mov_bytes);
-    let still_info = match &still_path {
-        Some(sp) => fs::read(sp).ok().map(|b| inspect_still_asset_id(&b)),
-        None => None,
-    };
-
     let mov_str = mov_path.to_string_lossy().into_owned();
     let metadata = platform::probe_video(&mov_str).map_err(CommandError::from)?;
-    let (shown_frame_times, all_packet_count) =
-        platform::probe_frame_times(&mov_str).unwrap_or_default();
+    let (shown_frame_times, all_packet_count) = platform::probe_frame_times(&mov_str).unwrap_or_default();
     let motion = platform::analyze_clip_motion(&mov_str, 0.0, metadata.duration_sec.max(0.5)).ok();
 
-    Ok(evaluate_official_live_audit(LiveAuditInput {
-        mov_path: mov_str,
-        still_path: still_path.map(|p| p.to_string_lossy().into_owned()),
-        metadata,
-        mov_atoms,
-        still_info,
-        shown_frame_times,
-        all_packet_count,
-        motion,
-    }))
+    audit_live_photo_files(&mov_path, still_path.as_deref(), metadata, shown_frame_times, all_packet_count, motion)
+        .map_err(CommandError::storage)
 }
 
-/// A small movie of a clip that was turned, condensed, or does not play forward, for the preview: a page plays a file as it is.
-/// It starts at 0 and replaces the one before it.
+/// A movie of a changed clip for the preview, because a page plays a file as it is. It starts at 0.
 #[tauri::command]
-#[allow(clippy::too_many_arguments)]
 pub async fn preview_playback(
     path: String,
     start_sec: f64,
     duration_sec: f64,
-    keyframe_sec: Option<f64>,
-    playback: Playback,
-    quarter_turns: u8,
-    mirrored: bool,
-    wake_fit: Option<livephoto_core::WakeFit>,
-    wake_target_sec: Option<f64>,
-    settle: Option<f64>,
-    motion_curve: Option<livephoto_core::MotionCurve>,
+    keyframe_sec: f64,
+    edit: ClipEdit,
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<String, CommandError> {
@@ -318,18 +287,7 @@ pub async fn preview_playback(
     let cache_use = state.cache_use.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let _using_cache = cache_use.read().map_err(CommandError::internal)?;
-        let edit = ClipEdit {
-            playback,
-            quarter_turns,
-            mirrored,
-            wake_fit: wake_fit.unwrap_or(livephoto_core::WakeFit::Off),
-            wake_target_sec: wake_target_sec.unwrap_or(ClipEdit::WAKE_DURATION_SEC),
-            settle: settle.unwrap_or(0.0),
-            motion_curve: motion_curve.unwrap_or(livephoto_core::MotionCurve::EaseOut),
-            ..ClipEdit::UNCHANGED
-        };
-        let kf = keyframe_sec.unwrap_or(start_sec);
-        let movie = render_playback_preview(&paths.preview_dir()?, &path, start_sec, duration_sec, kf, &edit)?;
+        let movie = render_playback_preview(&paths.preview_dir()?, &path, start_sec, duration_sec, keyframe_sec, &edit)?;
         app.asset_protocol_scope().allow_file(&movie).map_err(CommandError::internal)?;
         Ok(movie)
     })
@@ -337,6 +295,7 @@ pub async fn preview_playback(
     .map_err(CommandError::internal)?
 }
 
+/// A collage is drawn as it is exported, a single video small and in its own shape.
 pub(super) fn render_playback_preview(
     dir: &Path,
     path: &str,
@@ -345,12 +304,16 @@ pub(super) fn render_playback_preview(
     keyframe_sec: f64,
     edit: &ClipEdit,
 ) -> Result<String, CommandError> {
-    let source = platform::probe_video(path)?;
-    let scale = (960.0 / f64::from(source.width.max(source.height).max(1))).min(1.0);
-    let even = |side: u32| ((f64::from(side) * scale / 2.0).round() as u32 * 2).max(2);
+    let size = if edit.collage_videos.is_empty() {
+        let source = platform::probe_video(path)?;
+        let scale = (960.0 / f64::from(source.width.max(source.height).max(1))).min(1.0);
+        let even = |side: u32| ((f64::from(side) * scale / 2.0).round() as u32 * 2).max(2);
+        edit.turned_size(even(source.width), even(source.height))
+    } else {
+        ClipEdit::CANVAS
+    };
     // A new name each time, or the page would show the movie it already knows.
     let movie = dir.join(format!("{}.mov", Uuid::new_v4())).to_string_lossy().into_owned();
-    let size = edit.turned_size(even(source.width), even(source.height));
     Ok(platform::render_wallpaper_edit(path, &movie, start_sec, duration_sec, keyframe_sec, edit, size, &[])?.video_path)
 }
 

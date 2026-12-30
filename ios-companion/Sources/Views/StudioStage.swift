@@ -36,6 +36,12 @@ struct StudioStage: View {
                     } else {
                         panel(0, edit: edit, size: geo.size)
                     }
+                    if edit.isCollage {
+                        // One movie of all videos, so they cannot drift apart.
+                        PlayerLayerView(player: player.player, gravity: .resize)
+                            .opacity(player.showsVideo && player.isWholeScreen ? 1 : 0)
+                            .allowsHitTesting(false)
+                    }
                     Color.black.opacity(player.shade).allowsHitTesting(false)
                 }
                 .contentShape(Rectangle())
@@ -67,10 +73,8 @@ struct StudioStage: View {
                     Image(uiImage: image).resizable().aspectRatio(contentMode: .fit)
                 }
             }
-            if let main = player.players.first {
-                PlayerLayerView(player: main, gravity: .resizeAspect)
-                    .opacity(player.showsVideo ? 1 : 0)
-            }
+            PlayerLayerView(player: player.player, gravity: .resizeAspect)
+                .opacity(player.showsVideo ? 1 : 0)
         }
         .clipped()
     }
@@ -80,7 +84,8 @@ struct StudioStage: View {
     /// Drawn as overlays: a picture larger than its frame would otherwise widen the whole page.
     private func panel(_ index: Int, edit: ClipEdit, size: CGSize) -> some View {
         let source = viewModel.pictureSize(index)
-        let spot = edit.panels[index].drawnRect(source: source, panel: size, staysInside: edit.isCollage)
+        let framing = edit.panels.indices.contains(index) ? edit.panels[index] : Framing()
+        let spot = framing.drawnRect(source: source, panel: size, staysInside: edit.isCollage)
         let image = viewModel.stillImage(index)
         return Color.black
             .frame(width: size.width, height: size.height)
@@ -96,8 +101,8 @@ struct StudioStage: View {
             .overlay {
                 ZStack {
                     if let image { Image(uiImage: image).resizable() }
-                    if player.players.indices.contains(index) {
-                        PlayerLayerView(player: player.players[index], gravity: .resize)
+                    if !edit.isCollage {
+                        PlayerLayerView(player: player.player, gravity: .resize)
                             .opacity(player.showsVideo ? 1 : 0)
                     }
                 }
@@ -115,23 +120,30 @@ struct StudioStage: View {
     // MARK: - Gestures
 
     private func panelIndex(at point: CGPoint, scale: CGFloat) -> Int {
+        guard scale > 0.001 else { return viewModel.safePanelIndex }
         let spot = CGPoint(x: point.x / scale, y: point.y / scale)
-        return viewModel.edit.panelRects.firstIndex { $0.insetBy(dx: -6, dy: -6).contains(spot) } ?? viewModel.activePanel
+        return viewModel.edit.panelRects.firstIndex { $0.insetBy(dx: -6, dy: -6).contains(spot) } ?? viewModel.safePanelIndex
     }
 
     private func drag(_ scale: CGFloat) -> some Gesture {
         DragGesture(minimumDistance: 3)
             .updating($isDragging) { _, held, _ in held = true }
             .onChanged { value in
+                guard scale > 0.001 else { return }
                 if dragStart == nil {
                     viewModel.selectPanel(panelIndex(at: value.startLocation, scale: scale))
-                    dragStart = viewModel.edit.panels[viewModel.activePanel]
+                    dragStart = viewModel.framing
                 }
                 guard let dragStart else { return }
-                let panel = viewModel.edit.panelRects[viewModel.activePanel].size
-                var next = viewModel.edit.panels[viewModel.activePanel]
-                next.offsetX = dragStart.offsetX + value.translation.width / (panel.width * scale)
-                next.offsetY = dragStart.offsetY + value.translation.height / (panel.height * scale)
+                let idx = viewModel.safePanelIndex
+                let rects = viewModel.edit.panelRects
+                guard rects.indices.contains(idx), viewModel.edit.panels.indices.contains(idx) else { return }
+                let panel = rects[idx].size
+                let denomW = max(1, panel.width * scale)
+                let denomH = max(1, panel.height * scale)
+                var next = viewModel.edit.panels[idx]
+                next.offsetX = dragStart.offsetX + value.translation.width / denomW
+                next.offsetY = dragStart.offsetY + value.translation.height / denomH
                 viewModel.setFraming(next)
             }
     }
@@ -140,9 +152,11 @@ struct StudioStage: View {
         MagnificationGesture()
             .updating($isPinching) { _, held, _ in held = true }
             .onChanged { value in
-                if pinchStart == nil { pinchStart = viewModel.edit.panels[viewModel.activePanel] }
+                if pinchStart == nil { pinchStart = viewModel.framing }
                 guard let pinchStart else { return }
-                var next = viewModel.edit.panels[viewModel.activePanel]
+                let idx = viewModel.safePanelIndex
+                guard viewModel.edit.panels.indices.contains(idx) else { return }
+                var next = viewModel.edit.panels[idx]
                 next.zoom = pinchStart.zoom * value
                 viewModel.setFraming(next)
             }

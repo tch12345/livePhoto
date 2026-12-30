@@ -44,25 +44,7 @@
         output_dir: null,
         mute: state.mute,
         keep_info: state.hasInfo && state.keepInfo,
-        edit: LP.isEdited() ? {
-          zoom: state.edit.zoom,
-          offset_x: state.edit.offsetX,
-          offset_y: state.edit.offsetY,
-          blurred_background: state.edit.blurredBackground,
-          settle: state.edit.settle,
-          wake_fit: LP.wakeFitMode(),
-          wake_target_sec: LP.wakeTargetSec(),
-          motion_curve: state.edit.motionCurve,
-          playback: LP.playback(),
-          quarter_turns: state.edit.quarterTurns,
-          mirrored: state.edit.mirrored,
-          collage_videos: LP.activeCollagePaths(),
-          collage_layout: state.collageLayout,
-          collage_panels: LP.filledCollageSlots().map((slot) => {
-            const { zoom, offsetX, offsetY, coverSec } = state.collagePanels[slot];
-            return { zoom, offset_x: offsetX, offset_y: offsetY, cover_sec: coverSec ?? null };
-          }),
-        } : null,
+        edit: LP.isEdited() ? LP.clipEdit() : null,
       };
 
       const { result, history_record: record } = await invokeCommand('convert_video', { request });

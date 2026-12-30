@@ -8,7 +8,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -25,6 +25,7 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -47,28 +48,26 @@ import androidx.compose.ui.unit.dp
 import com.livephotostudio.bridge.R
 import com.livephotostudio.bridge.domain.BatchItem
 import com.livephotostudio.bridge.domain.BatchItemState
-import com.livephotostudio.bridge.domain.MotionPassVerdict
 import com.livephotostudio.bridge.media.MadePhoto
 import com.livephotostudio.bridge.ui.BridgeUiEvent
 import com.livephotostudio.bridge.ui.BridgeUiState
+import com.livephotostudio.bridge.ui.components.ActionButton
 import com.livephotostudio.bridge.ui.components.AppCard
 import com.livephotostudio.bridge.ui.components.HelpTip
 import com.livephotostudio.bridge.ui.components.MovingPhotoIcon
-import com.livephotostudio.bridge.ui.components.PageHeader
-import com.livephotostudio.bridge.ui.components.PillButton
-import com.livephotostudio.bridge.ui.components.PillStyle
+import com.livephotostudio.bridge.ui.components.PageScaffold
 import com.livephotostudio.bridge.ui.components.RowOrStack
 import com.livephotostudio.bridge.ui.components.SymbolButton
 import com.livephotostudio.bridge.ui.studio.SwitchRow
 import com.livephotostudio.bridge.ui.studio.verdictText
 import com.livephotostudio.bridge.ui.theme.App
-import com.livephotostudio.bridge.ui.theme.Type
 import com.livephotostudio.bridge.ui.theme.digits
 import com.livephotostudio.bridge.ui.theme.weight
+import com.livephotostudio.core.Verdict
 
 /** Several videos, one after the other, each with the choices the Studio would start with. */
 @Composable
-internal fun BatchPage(state: BridgeUiState, isWide: Boolean, onAdd: () -> Unit, onEvent: (BridgeUiEvent) -> Unit) {
+internal fun BatchPage(state: BridgeUiState, onAdd: () -> Unit, onEvent: (BridgeUiEvent) -> Unit) {
     val view = LocalView.current
     // Android slows an app down, or ends it, once the screen is off.
     DisposableEffect(view, state.isBatchRunning) {
@@ -76,20 +75,16 @@ internal fun BatchPage(state: BridgeUiState, isWide: Boolean, onAdd: () -> Unit,
         onDispose { view.keepScreenOn = false }
     }
     val isBusy = state.isBatchRunning || state.isBatchSaving
-    Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+    PageScaffold(
+        stringResource(R.string.batch_title),
+        actions = { SymbolButton(Icons.Rounded.Close, stringResource(R.string.batch_close), { onEvent(BridgeUiEvent.BatchClosed) }) },
+        bottomBar = { BatchBar(state, isBusy, onAdd, onEvent) },
+    ) {
         LazyColumn(
-            Modifier.weight(1f).widthIn(max = 712.dp),
+            Modifier.align(Alignment.TopCenter).widthIn(max = 712.dp).fillMaxHeight(),
             contentPadding = PaddingValues(bottom = 12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            item {
-                PageHeader(stringResource(R.string.batch_title), isWide) {
-                    SymbolButton(
-                        Icons.Rounded.Close, stringResource(R.string.batch_close),
-                        { onEvent(BridgeUiEvent.BatchClosed) }, color = App.colors.label, size = 22.dp,
-                    )
-                }
-            }
             item {
                 AppCard(Modifier.padding(horizontal = 16.dp)) {
                     val options = state.batchOptions
@@ -105,7 +100,6 @@ internal fun BatchPage(state: BridgeUiState, isWide: Boolean, onAdd: () -> Unit,
                 BatchRow(item, state.batchThumbs[item.id], canChange = !state.isBatchSaving, onEvent)
             }
         }
-        BatchBar(state, isBusy, onAdd, onEvent)
     }
 }
 
@@ -126,7 +120,7 @@ private fun BatchRow(item: BatchItem<MadePhoto>, thumb: Bitmap?, canChange: Bool
                 }
             }
             Column(Modifier.weight(1f).padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(item.name, style = Type.subheadline.weight(FontWeight.Medium), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(item.name, style = MaterialTheme.typography.bodyMedium.weight(FontWeight.Medium), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 val (text, ink) = when (item.state) {
                     BatchItemState.WAITING -> stringResource(R.string.batch_waiting) to colors.secondary
                     BatchItemState.WORKING -> stringResource(R.string.batch_working) to colors.accent
@@ -134,7 +128,7 @@ private fun BatchRow(item: BatchItem<MadePhoto>, thumb: Bitmap?, canChange: Bool
                     BatchItemState.DONE -> {
                         val verdict = item.verdict
                         val words = stringResource(verdictText(verdict))
-                        val ground = if (verdict == MotionPassVerdict.PASS) colors.green else colors.orange
+                        val ground = if (verdict == Verdict.PASS) colors.green else colors.orange
                         (if (item.isSaved) "${stringResource(R.string.result_title)} · $words" else words) to ground
                     }
                 }
@@ -146,10 +140,10 @@ private fun BatchRow(item: BatchItem<MadePhoto>, thumb: Bitmap?, canChange: Bool
                         BatchItemState.WAITING -> colors.secondary.copy(alpha = 0.5f)
                         BatchItemState.WORKING -> colors.accent
                         BatchItemState.FAILED -> colors.red
-                        BatchItemState.DONE -> if (item.verdict == MotionPassVerdict.PASS) colors.green else colors.orange
+                        BatchItemState.DONE -> if (item.verdict == Verdict.PASS) colors.green else colors.orange
                     }
                     Box(Modifier.size(7.dp).background(dotColor, CircleShape))
-                    Text(text, style = Type.caption, color = ink, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                    Text(text, style = MaterialTheme.typography.bodySmall, color = ink, maxLines = 3, overflow = TextOverflow.Ellipsis)
                 }
             }
             if (item.state == BatchItemState.FAILED) {
@@ -174,7 +168,7 @@ private fun BatchRow(item: BatchItem<MadePhoto>, thumb: Bitmap?, canChange: Bool
 
 @Composable
 private fun BatchBar(state: BridgeUiState, isBusy: Boolean, onAdd: () -> Unit, onEvent: (BridgeUiEvent) -> Unit) = Box(
-    Modifier.fillMaxWidth().background(App.colors.card),
+    Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainer),
     contentAlignment = Alignment.Center,
 ) {
     val waiting = state.batchItems.count { it.state == BatchItemState.WAITING }
@@ -198,34 +192,34 @@ private fun BatchBar(state: BridgeUiState, isBusy: Boolean, onAdd: () -> Unit, o
             )
         }
         Row(Modifier.heightIn(min = 44.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(batchSummary(state), style = Type.subheadline.digits().weight(FontWeight.SemiBold))
+            Text(batchSummary(state), style = MaterialTheme.typography.bodyMedium.digits().weight(FontWeight.SemiBold))
             HelpTip(R.string.batch_help)
             state.batchNotice?.let {
-                Text(it, style = Type.caption, color = App.colors.secondary, modifier = Modifier.weight(1f))
+                Text(it, style = MaterialTheme.typography.bodySmall, color = App.colors.secondary, modifier = Modifier.weight(1f))
             }
         }
         RowOrStack {
-            PillButton(
+            ActionButton(
                 stringResource(R.string.batch_clear), { isAsking = true },
                 enabled = !isBusy && state.batchItems.isNotEmpty(),
             )
-            PillButton(stringResource(R.string.batch_add), onAdd, enabled = !state.isBatchSaving)
+            ActionButton(stringResource(R.string.batch_add), onAdd, enabled = !state.isBatchSaving)
         }
         if (hasUnsaved && !state.isBatchRunning) {
-            PillButton(
+            ActionButton(
                 stringResource(R.string.batch_save_all), { onEvent(BridgeUiEvent.BatchSaveAll) }, Modifier.fillMaxWidth(),
-                style = if (waiting == 0) PillStyle.PRIMARY else PillStyle.GREY, enabled = !state.isBatchSaving && !state.isCreating,
+                isMain = waiting == 0, enabled = !state.isBatchSaving && !state.isCreating,
             )
         }
         if (state.isBatchRunning) {
-            PillButton(
+            ActionButton(
                 stringResource(if (state.isBatchStopping) R.string.batch_stopping else R.string.batch_stop),
-                { onEvent(BridgeUiEvent.BatchStop) }, Modifier.fillMaxWidth(), height = 50.dp, enabled = !state.isBatchStopping,
+                { onEvent(BridgeUiEvent.BatchStop) }, Modifier.fillMaxWidth(), enabled = !state.isBatchStopping,
             )
         } else if (waiting > 0) {
-            PillButton(
+            ActionButton(
                 pluralStringResource(R.plurals.batch_convert_all, waiting, waiting), { onEvent(BridgeUiEvent.BatchRun) },
-                Modifier.fillMaxWidth(), style = PillStyle.PRIMARY, height = 50.dp, textStyle = Type.headline,
+                Modifier.fillMaxWidth(), isMain = true,
                 enabled = !state.isBatchSaving && !state.isCreating,
             )
         }
@@ -235,7 +229,7 @@ private fun BatchBar(state: BridgeUiState, isBusy: Boolean, onAdd: () -> Unit, o
 @Composable
 private fun ConfirmDialog(questionRes: Int, actionRes: Int, onDismiss: () -> Unit, onConfirm: () -> Unit) = AlertDialog(
     onDismissRequest = onDismiss,
-    text = { Text(stringResource(questionRes), style = Type.subheadline) },
+    text = { Text(stringResource(questionRes), style = MaterialTheme.typography.bodyMedium) },
     confirmButton = {
         TextButton(onClick = {
             onDismiss()

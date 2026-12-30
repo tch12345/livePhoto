@@ -2,8 +2,8 @@ use std::fs;
 use std::path::Path;
 
 use livephoto_core::{
-    evaluate_wallpaper_readiness, extract_android_motion_photo, inspect_still_asset_id, is_too_heavy,
-    lock_screen_size, CheckStatus, ClipEdit, ConversionRequest, ConversionResult,
+    evaluate_wallpaper_readiness, inspect_still_asset_id, is_plain_mp4, is_too_heavy, lock_screen_size,
+    split_motion_photo_file, CheckStatus, ClipEdit, ConversionRequest, ConversionResult,
     LivePhotoAuditReport, Playback, SourceInfo, WriteOptions, SMOOTH_STRENGTH,
 };
 use uuid::Uuid;
@@ -125,12 +125,11 @@ fn blackbox_exports_pass_the_audit_and_become_android_photos() {
         assert_eq!(status("timestamp_integrity"), livephoto_core::CheckStatus::Pass);
         assert_eq!(status("video_quality_gating"), livephoto_core::CheckStatus::Pass);
 
-        let photo = transfer::build_android_motion_photo_bytes(
-            Path::new(&made.image_path), Path::new(&made.video_path), made.keyframe_offset_sec).unwrap();
-        let video = extract_android_motion_photo(&photo).unwrap().video_bytes;
-        assert_ne!(&video[8..12], b"qt  ", "Android shows a QuickTime file as a still");
-        let mp4 = dir.join(format!("{index}.mp4"));
-        fs::write(&mp4, &video).unwrap();
+        let (photo, mp4) = (dir.join(format!("{index}.jpg")), dir.join(format!("{index}.mp4")));
+        transfer::write_android_motion_photo(
+            Path::new(&made.image_path), Path::new(&made.video_path), made.keyframe_offset_sec, &photo).unwrap();
+        split_motion_photo_file(&photo, None, Some(&mp4)).unwrap();
+        assert!(is_plain_mp4(&mp4), "Android shows a QuickTime file as a still");
         let copy = platform::probe_video(&mp4.to_string_lossy()).unwrap();
         assert_eq!((copy.width, copy.height, copy.has_audio), (made.width, made.height, true));
         assert!((copy.duration_sec - made.duration_sec).abs() < 0.1, "{} s", copy.duration_sec);
@@ -525,6 +524,11 @@ fn blackbox_a_clip_can_play_backwards_and_there_and_back() {
     let small = render_playback_preview(&dir, &clip, 0.5, 2.0, 0.5, &ClipEdit { playback: Playback::Reverse, ..ClipEdit::UNCHANGED }).unwrap();
     let small = platform::probe_video(&small).unwrap();
     assert!(small.width.max(small.height) <= 960 && (small.duration_sec - 2.0).abs() < 0.04);
+    // A collage is one movie, with the videos where the export puts them.
+    let collage = ClipEdit { collage_videos: vec![clip.clone(), clip.clone()], ..ClipEdit::UNCHANGED };
+    let whole = render_playback_preview(&dir, &clip, 0.5, 2.0, 2.0, &collage).unwrap();
+    let whole = platform::probe_video(&whole).unwrap();
+    assert!((whole.width, whole.height) == ClipEdit::CANVAS && (whole.duration_sec - 2.0).abs() < 0.04);
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -592,7 +596,7 @@ fn blackbox_collage_stacks_and_repeats_videos() {
     // Shorter than the clip, so it has to start again once. That jump is only a warning.
     let short = platform::convert_video_to_live_photo(
         &clip, &dir.join("short").to_string_lossy(), 1.0, 1.5, 1.8, false).unwrap().video_path;
-    let framed = PanelFraming { zoom: 1.6, offset_x: 0.2, offset_y: -0.1, cover_sec: None };
+    let framed = PanelFraming { zoom: 1.6, offset_x: 0.2, offset_y: -0.1, ..PanelFraming::default() };
     for (name, settle, extras, collage_layout, collage_panels) in [
         ("two", 0.0, vec![short.clone()], CollageLayout::Rows, vec![]),
         ("three", 0.5, vec![short.clone(), clip.clone()], CollageLayout::Rows, vec![framed]),

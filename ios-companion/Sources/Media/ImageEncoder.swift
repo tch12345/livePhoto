@@ -15,20 +15,14 @@ enum ImageEncoder {
     /// Avoiding `CGImageDestinationAddImageFromSource` on iPhone HEIC photos prevents ImageIO from
     /// copying Apple's auxiliary HDR Gain Map after the primary JPEG EOI (`FF D9`), which would
     /// corrupt Samsung Gallery and Android Motion Photo container offsets.
-    static func encodeFullResJPEG(from sourceURL: URL, quality: CGFloat) throws -> Data {
+    static func encodeFullResJPEG(from sourceURL: URL, to outputURL: URL, quality: CGFloat) throws {
         guard let source = CGImageSourceCreateWithURL(sourceURL as CFURL, nil) else {
             throw CompanionError.invalidMedia("Could not open cover photo")
         }
         guard let cgImage = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
             throw CompanionError.invalidMedia("Could not decode cover image")
         }
-        let mutableData = NSMutableData()
-        guard let dest = CGImageDestinationCreateWithData(
-            mutableData as CFMutableData,
-            UTType.jpeg.identifier as CFString,
-            1,
-            nil
-        ) else {
+        guard let dest = CGImageDestinationCreateWithURL(outputURL as CFURL, UTType.jpeg.identifier as CFString, 1, nil) else {
             throw CompanionError.writeFailed("Could not create JPEG encoder")
         }
 
@@ -69,10 +63,9 @@ enum ImageEncoder {
         cleanProps[kCGImagePropertyTIFFDictionary as String] = tiff
 
         CGImageDestinationAddImage(dest, cgImage, cleanProps as CFDictionary)
-        guard CGImageDestinationFinalize(dest), mutableData.length >= 4 else {
+        guard CGImageDestinationFinalize(dest) else {
             throw CompanionError.writeFailed("Could not finalize JPEG cover photo")
         }
-        return mutableData as Data
     }
 
     // MARK: - Preview Thumbnail Downsampling
@@ -118,11 +111,11 @@ enum ImageEncoder {
     /// Writes a HEIC (or JPEG fallback) still image carrying the Apple Live Photo asset identifier
     /// under `MakerApple["17"]`.
     static func writeStillWithAssetId(
-        jpegData: Data,
+        photo: URL,
         assetId: String,
         outputDir: URL
     ) throws -> URL {
-        guard let source = CGImageSourceCreateWithData(jpegData as CFData, nil) else {
+        guard let source = CGImageSourceCreateWithURL(photo as CFURL, nil) else {
             throw CompanionError.invalidJPEG
         }
         let existingProps = (CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any]) ?? [:]

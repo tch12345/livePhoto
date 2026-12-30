@@ -1,0 +1,8 @@
+[bindings.kotlin]
+package_name = "com.livephotostudio.core"
+cdylib_name = "livephoto_ffi"
+generate_immutable_records = true
+
+[bindings.swift]
+ffi_module_name = "LivePhotoCoreFFI"
+module_name = "LivePhotoCore"

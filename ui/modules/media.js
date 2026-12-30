@@ -100,6 +100,7 @@
       state.activeFramingPreset = null;
       state.waveform = [];
       state.timelineZoom = 1;
+      state.timelineStart = null;
       state.comparingOriginal = false;
       state.rawPreviewUrl = null;
       state.turnedPreviewUrl = null;
@@ -294,7 +295,7 @@
       const timeSec = custom != null ? clamp(custom, 0, Math.max(0.1, slot.duration || 2)) : collageStillSec(slot.duration);
       try {
         const frame = await invokeCommand('extract_frame_preview', { path: slot.path, timeSec, maxWidth: 900 });
-        if (reqId === state.frameReqId) slot.thumbUrl = frame.data_url;
+        if (reqId === state.frameReqId) await LP.showPanelStill(idx, frame.data_url);
       } catch (err) {
         console.error(err); // the earlier picture stays
       }
@@ -336,8 +337,7 @@
     try {
       const frame = await invokeCommand('extract_frame_preview', { path: video.path, timeSec, maxWidth: 900 });
       if (req !== panelStillReqs[slot] || state.collageSlots[slot - 1]?.path !== video.path) return;
-      video.thumbUrl = frame.data_url;
-      LP.renderCollageUI();
+      await LP.showPanelStill(slot - 1, frame.data_url);
       if (state.fullscreenOpen) LP.syncFullscreenPreview();
     } catch (err) {
       console.error(err);
@@ -348,39 +348,14 @@
     refreshPanelStill(slot);
   }, 70);
 
-  /** The videos to play: the collage, or only the main one. */
-  async function previewPlayers(toVideoEnd) {
-    const panels = dom.collageStage.hidden ? [] : [...dom.collageStage.querySelectorAll('.collage-panel')];
-    if (panels.length === 0) {
-      const clip = toVideoEnd ? { path: state.metadata.path, start: state.startSec } : await LP.clipToPlay();
-      return [{ video: dom.previewVideo, ...clip, duration: state.metadata.duration_sec, phaseShifted: false }];
+  /** What to play and where: a collage is one movie over all panels, so its videos cannot drift apart. */
+  async function previewPlayer(toVideoEnd) {
+    const collage = !dom.collageStage.hidden;
+    if (toVideoEnd) {
+      const video = collage ? dom.collageStage.querySelector('.collage-panel video') : dom.previewVideo;
+      return { video, path: state.metadata.path, start: state.startSec, baked: false };
     }
-    // In collage mode, play all panels directly so Lock Fit (Wake / All) and per-panel coverSec stay in sync.
-    const main = toVideoEnd || !LP.isTurned()
-      ? { path: state.metadata.path, start: state.startSec, baked: false }
-      : await LP.clipToPlay({ skipWakeBake: true });
-    const clipCover = Math.max(0, state.keyframeSec - state.startSec);
-    return panels.map((panel) => {
-      const slot = Number(panel.dataset.slot);
-      const custom = toVideoEnd ? null : state.collagePanels[slot]?.coverSec;
-      const duration = LP.panelDuration(slot);
-      if (slot === 0) {
-        if (custom != null && !main.baked) {
-          return {
-            video: panel.querySelector('video'),
-            path: main.path,
-            start: LP.panelStartOffset(custom, clipCover, duration),
-            duration,
-            phaseShifted: true,
-            baked: false,
-          };
-        }
-        return { video: panel.querySelector('video'), ...main, duration, phaseShifted: false };
-      }
-      const path = state.collageSlots[slot - 1].path;
-      const start = custom != null ? LP.panelStartOffset(custom, clipCover, duration) : 0;
-      return { video: panel.querySelector('video'), path, start, duration, phaseShifted: custom != null };
-    });
+    return { video: collage ? dom.collageStage.querySelector('.collage-movie') : dom.previewVideo, ...await LP.clipToPlay() };
   }
 
   function stopPreviewPlayback() {
@@ -392,8 +367,64 @@
     }
     dom.wakeShade.classList.remove('dark');
     dom.curveDot.hidden = true;
+    state.playing = null;
     dom.btnPlayPreview.classList.remove('playing');
     LP.renderPickButton();
+  }
+
+  /**
+   * While a handle is dragged the video itself stands on the moment under it. That is much quicker than reading a picture
+   * for every place. It seeks once at a time and always goes on to the newest place.
+   */
+  const scrub = { isOn: false, wanted: null, isSeeking: false };
+
+  const isScrubbing = () => scrub.isOn;
+
+  function startScrub() {
+    if (scrub.isOn || !state.metadata) return;
+    stopPreviewPlayback();
+    scrub.isOn = true;
+  }
+
+  async function scrubTo(sec) {
+    // The page plays a file as it is, so a turned video or a collage still needs pictures.
+    if (!isTauri() || !dom.collageStage.hidden || LP.isTurned() || state.comparingOriginal) {
+      debouncedFramePreview(state.keyframeSec);
+      return;
+    }
+    scrub.wanted = sec;
+    if (scrub.isSeeking) return;
+    scrub.isSeeking = true;
+    const id = state.playId;
+    const video = dom.previewVideo;
+    try {
+      const src = window.__TAURI__.core.convertFileSrc(state.metadata.path);
+      if (video.src !== src) video.src = src;
+      while (scrub.wanted !== null && id === state.playId) {
+        const next = scrub.wanted;
+        scrub.wanted = null;
+        await seekVideo(video, next);
+        if (id === state.playId) video.hidden = false;
+      }
+    } catch (err) {
+      console.warn('scrubbing failed:', err);
+      if (id === state.playId) {
+        video.hidden = true;
+        debouncedFramePreview(state.keyframeSec);
+      }
+    } finally {
+      scrub.isSeeking = false;
+    }
+  }
+
+  /** Reads the exact main frame, and takes the video away once it is there. */
+  async function endScrub() {
+    if (!scrub.isOn) return;
+    scrub.isOn = false;
+    scrub.wanted = null;
+    const id = state.playId;
+    await requestFramePreview(state.keyframeSec);
+    if (id === state.playId && !scrub.isOn) dom.previewVideo.hidden = true;
   }
 
   /** How long to play, counted from the start of the clip. */
@@ -425,6 +456,11 @@
     const seeked = videoEvent(video, 'seeked');
     video.currentTime = timeSec;
     await seeked;
+  }
+
+  /** Changes the speed only when it can be seen: each change can cost a picture. */
+  function setRate(video, rate) {
+    if (Math.abs(video.playbackRate - rate) > 0.08 * rate) video.playbackRate = rate;
   }
 
   /**
@@ -459,25 +495,19 @@
 
   async function playOnce(over, toVideoEnd) {
     const wakes = state.previewMode !== 'original' && !toVideoEnd;
-    const players = await previewPlayers(toVideoEnd);
+    const { video, path, start, baked } = await previewPlayer(toVideoEnd);
     if (over()) return;
-    const baked = Boolean(players[0]?.baked);
     const outFps = Math.max(1, LP.writtenFps() || 30);
     const wakeTarget = LP.wakeTargetSec();
     const wakeCoverFrame = Math.max(LOCK_SCREEN_LEAD_FRAMES, Math.round(wakeTarget * WAKE_FPS) - 2);
     const bakedCover = LP.wakeFitMode() === 'wake'
       ? (wakeCoverFrame / WAKE_FPS)
       : clamp((state.keyframeSec - state.startSec) / LP.wakeTimeScale(), 0.05, LP.wakeOutputDuration());
-    const wakeMode = LP.wakeFitMode();
     const length = baked
       ? (wakes ? bakedCover : LP.wakeOutputDuration())
       : previewLength(toVideoEnd);
     const lockWindow = wakes
-      ? (baked
-        ? Math.min(LOCK_SCREEN_LEAD_FRAMES / WAKE_FPS, Math.max(0.05, length))
-        : wakeMode === 'wake'
-          ? Math.max(0.05, length)
-          : Math.min(LOCK_SCREEN_LEAD_FRAMES / outFps, Math.max(0.05, length)))
+      ? Math.min(LOCK_SCREEN_LEAD_FRAMES / (baked ? WAKE_FPS : outFps), Math.max(0.05, length))
       : length;
     const wakeStartOffset = wakes ? Math.max(0, length - lockWindow) : 0;
     const rate = (offset) => {
@@ -493,71 +523,49 @@
       return clamp(baseRate * iosEase * curveFactor, 0.12, 4);
     };
     if (wakes) dom.wakeShade.classList.add('dark');
-    await Promise.all(players.map(async ({ video, path, start, duration, phaseShifted }, idx) => {
-      const src = window.__TAURI__.core.convertFileSrc(path);
-      if (video.src !== src) video.src = src;
-      const dur = Math.max(0.05, Number(duration) || 2);
-      const seekAt = phaseShifted
-        ? (start + wakeStartOffset) % dur
-        : (idx === 0 ? start + wakeStartOffset : wakeStartOffset % dur);
-      await seekVideo(video, seekAt);
-    }));
+    const src = window.__TAURI__.core.convertFileSrc(path);
+    if (video.src !== src) video.src = src;
+    await seekVideo(video, start + wakeStartOffset);
     if (over()) return;
-    for (const { video } of players) {
-      video.classList.remove('fading-out');
-      video.hidden = false;
-      video.playbackRate = rate(wakeStartOffset);
-    }
+    video.classList.remove('fading-out');
+    video.hidden = false;
+    video.playbackRate = rate(wakeStartOffset);
     if (wakes) {
       dom.wakeShade.getBoundingClientRect(); // black is drawn before it fades
       dom.wakeShade.classList.remove('dark');
       await pause(160);
       if (over()) return;
     }
-    await Promise.all(players.map(({ video }) => video.play()));
+    await video.play();
+    if (over()) return;
+    state.playing = { video, start };
 
-    const main = players[0].video;
-    const mainShifted = Boolean(players[0].phaseShifted);
-    const mainDur = Math.max(0.05, main.duration || players[0].duration || state.metadata.duration_sec || 2);
-    let elapsed = wakeStartOffset;
-    let lastMainTime = main.currentTime;
-    const played = () => {
-      if (!mainShifted) return main.currentTime - players[0].start;
-      const cur = main.currentTime;
-      let delta = cur - lastMainTime;
-      if (delta < -0.5) delta += mainDur;
-      if (delta > 0 && delta < mainDur) elapsed += delta;
-      lastMainTime = cur;
-      return elapsed;
-    };
     await new Promise((resolve) => {
       const watch = () => {
-        const p = played();
-        if (over() || (!mainShifted && main.ended) || p >= length) {
+        const played = video.currentTime - start;
+        if (over() || video.ended || played >= length) {
           resolve();
           return;
         }
-        const now = rate(p);
-        for (const { video } of players) video.playbackRate = now;
-        if (!toVideoEnd) LP.showCurveDot(p);
+        setRate(video, rate(played));
+        if (!toVideoEnd) LP.showCurveDot(played);
         requestAnimationFrame(watch);
       };
       watch();
     });
     if (over()) return;
-    for (const { video } of players) video.pause();
+    video.pause();
     if (!wakes) return;
     LP.showCurveDot(state.keyframeSec - state.startSec);
-    for (const { video } of players) video.classList.add('fading-out');
+    video.classList.add('fading-out');
     await pause(220);
     if (over()) return;
-    for (const { video } of players) video.hidden = true;
+    video.hidden = true;
   }
 
-  /** Shows a changed motion on the Lock Screen at once, from the start. */
+  /** Shows a changed motion immediately in the user's current preview mode. */
   function replayMotion() {
     if (!state.metadata || state.isConverting) return;
-    if (state.previewMode === 'original') LP.setLockscreenMode(true);
     stopPreviewPlayback();
     playPreview();
   }
@@ -589,6 +597,7 @@
         keyframeSec: state.keyframeSec,
         edited: LP.isEdited(),
         framed: LP.isFramed(),
+        changesSpeed: state.edit.settle > 0.001,
         keepOriginal: state.losslessPassthrough,
         wakeFit: LP.wakeFitMode(),
         wakeTargetSec: LP.wakeTargetSec(),
@@ -642,8 +651,8 @@
   Object.assign(LP, {
     openVideoDialog, findBestMoment, renderBestMoment, startingClip, loadVideoPath,
     loadFilmstrip, loadWaveform, renderWaveform, requestFramePreview, collageStillSec,
-    refreshCollageStills, refreshPanelStill, debouncedPanelStill, previewPlayers,
-    stopPreviewPlayback, previewLength, pause,
+    refreshCollageStills, refreshPanelStill, debouncedPanelStill, setRate,
+    stopPreviewPlayback, isScrubbing, startScrub, scrubTo, endScrub, previewLength, pause,
     videoEvent, seekVideo, playPreview, playOnce, replayMotion, setLoopPreview,
     debouncedFramePreview, debouncedEvaluateWallpaper, evaluateSoon, debouncedAnalyzeMotion,
   });

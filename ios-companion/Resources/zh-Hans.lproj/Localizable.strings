@@ -42,17 +42,15 @@
 "studio.timeline.end" = "结束";
 "studio.timeline.clipA11y" = "片段范围";
 "studio.timeline.cover" = "主画面";
-"studio.timeline.coverA11y" = "封面静态照片帧";
-
-/* 2D X-Y Live Animation Pad */
-"xypad.passZone" = "适合锁屏";
-"xypad.axisX" = "主画面 →";
-"xypad.axisY" = "↑ 时长";
-"xypad.a11y" = "二维实况动画调节板，左右拖动调整封面帧落点，上下拖动调整动态时长。";
-"xypad.preset.snappy" = "轻快 1.8s";
-"xypad.preset.balanced" = "标准 2.5s";
-"xypad.preset.cinema" = "舒缓 3.0s";
-"xypad.help" = "拖动蓝色手柄可更改起点或结束，拖动中间的部分可移动整个片段。在绿色面板上拖动圆点：向右让主画面更靠后，向上让片段更长。绿色区域最适合锁屏（1.5–3.0 秒）。动画会停在主画面。";
+"studio.timeline.frameBack" = "−1 帧";
+"studio.timeline.frameOn" = "+1 帧";
+"studio.timeline.help" = "拖动黄色手柄选择主画面，拖动蓝色手柄更改起点或结束，拖动中间的部分可移动整个片段。黄色区域是锁屏会播放的部分。在片段旁边拖动可滚动，双指可缩放。逐帧按钮会移动你最后碰过的部分。1.5–3.0 秒的片段最适合锁屏。";
+"curve.axisStrength" = "↑ 强度";
+"curve.axisCover" = "主画面 →";
+"curve.safeArea" = "安全区";
+"studio.details.title" = "检查与选项";
+"studio.details.done" = "完成";
+"autofix.short" = "修复";
 
 /* Studio Readiness & Pass Indicator */
 "verdict.pass" = "可用作锁屏壁纸";
@@ -101,6 +99,12 @@
 "check.resize.pass.detail" = "%@（照片保持 %d×%d）";
 "check.autofix.pass.title" = "调整后帧率";
 "check.autofix.pass.detail" = "%.0f fps";
+"check.edit.pass.title" = "已按 iPhone 调整";
+"check.edit.pass.detail" = "编码一次，%@";
+"check.date.title" = "日期";
+"check.date.pass" = "完整";
+"check.date.warn" = "照片没有日期";
+"check.date.fail" = "视频没有日期";
 
 "autofix.button" = "一键适配锁屏";
 "autofix.duration" = "时长";
@@ -126,6 +130,7 @@
 "studio.create.extractingCover" = "正在保存主画面…";
 "studio.create.remuxing" = "正在复制视频…";
 "studio.create.encoding" = "正在编码视频…";
+"studio.create.interrupted" = "上次的实况照片还没完成，App 就关闭了。请重新创建。（%@ %d MB）";
 "studio.create.verifying" = "正在检查结果…";
 "studio.create.savingPhotos" = "正在存入照片…";
 "studio.create.caching" = "即将完成…";
@@ -361,6 +366,7 @@
 "check.condense.warn.detail" = "倍速偏高，稳镜头更易过，晃动画面可能被拒";
 "check.condense.fail.detail" = "倍速过高，iPhone 锁屏可能会拒绝动态效果";
 "fitWake.hint" = "「整段」把所选片段（最长 15 秒）浓缩到目标时长（1.5–3.0 秒，24 fps 拿到苹果最大 0.58 秒锁屏窗）；「仅黄区」把起点到封面连同曲线压进黄色锁屏窗。加速后会移除声音。";
+"fitWake.note" = "相册长按偏快属正常，设成锁屏壁纸后会自动放慢插帧，动作更顺滑。";
 "recent.addToPhotos" = "添加到“照片”";
 "recent.moreA11y" = "%@的更多操作";
 "recent.working" = "正在处理…";

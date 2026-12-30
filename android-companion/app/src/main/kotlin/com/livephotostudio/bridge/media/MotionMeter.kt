@@ -9,11 +9,12 @@ import android.media.MediaFormat
 import android.net.Uri
 import android.os.SystemClock
 import com.livephotostudio.bridge.domain.BrightnessGrid
-import com.livephotostudio.bridge.domain.FrameChange
-import com.livephotostudio.bridge.domain.FrameMotion
+import com.livephotostudio.core.FrameChange
+import com.livephotostudio.core.FrameMotion
 import com.livephotostudio.bridge.domain.FrameScan
-import com.livephotostudio.bridge.domain.ScannedFrame
-import com.livephotostudio.bridge.domain.bestMoment
+import com.livephotostudio.core.ScannedFrame
+import com.livephotostudio.core.analyzeMotion
+import com.livephotostudio.core.bestMoment
 import java.io.IOException
 import kotlin.math.abs
 import kotlin.math.max
@@ -38,7 +39,7 @@ internal object MotionMeter {
         }
         val times = stored.map { max(0L, it - startUs) / 1e6 }
         val fps = changes.size / max(0.001, times.last() - times.first())
-        return Reading(FrameMotion(changes, fps), times)
+        return Reading(analyzeMotion(changes, fps), times)
     }
 
     /** Looks quickly through the beginning of a video, for [bestMoment]. Blocks, and stops through [checkpoint]. */

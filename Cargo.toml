@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "crates/livephoto-core",
+    "crates/livephoto-ffi",
     "crates/macos-bridge",
     "crates/windows-bridge",
     "crates/device-sync",
@@ -9,7 +10,7 @@ members = [
 resolver = "2"
 
 [workspace.package]
-version = "0.8.1"
+version = "0.9.0"
 edition = "2021"
 authors = ["LivePhoto Studio"]
 license-file = "LICENSE"

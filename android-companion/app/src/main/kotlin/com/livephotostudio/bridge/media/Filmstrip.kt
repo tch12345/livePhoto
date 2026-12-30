@@ -10,9 +10,9 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 
-/** Small frames of a whole video, one after the other, for the bar below the trimmer. */
+/** Small frames of a whole video, one after the other, for the trimmer. */
 internal object Filmstrip {
-    const val FRAMES = 10
+    const val FRAMES = 20
     private const val LONG_SIDE = 240
 
     /** Emits the frames read so far. Ends early when the video cannot be decoded. */

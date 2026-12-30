@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
 
+use crate::timing::ClipTiming;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VideoMetadata {
     pub path: String,
@@ -124,6 +126,12 @@ pub struct PanelFraming {
     /// Live Photo's `still-image-time`.
     #[serde(default)]
     pub cover_sec: Option<f64>,
+    /// The video of this panel is first turned clockwise this many quarter turns, then `mirrored` left to right.
+    /// Zoom and position count from the turned picture. The apps keep the turn of the main video in [`ClipEdit`].
+    #[serde(default)]
+    pub quarter_turns: u8,
+    #[serde(default)]
+    pub mirrored: bool,
 }
 
 /// Computes the start phase offset (in seconds, `[0, video_duration)`) for a collage panel so that
@@ -146,7 +154,7 @@ fn default_wake_target_sec() -> f64 {
 
 impl Default for PanelFraming {
     fn default() -> Self {
-        Self { zoom: 1.0, offset_x: 0.0, offset_y: 0.0, cover_sec: None }
+        Self { zoom: 1.0, offset_x: 0.0, offset_y: 0.0, cover_sec: None, quarter_turns: 0, mirrored: false }
     }
 }
 
@@ -289,62 +297,43 @@ impl ClipEdit {
     pub const WAKE_FPS: f64 = 24.0;
     /// Duration of the 14-frame yellow Lock Screen wake window at 24 fps (`14 / 24 = 0.583333 s`).
     pub const WAKE_WINDOW_SEC: f64 = 14.0 / 24.0;
+    /// The strongest motion curve.
+    pub const MAX_STRENGTH: f64 = 0.8;
+    /// The longest clip the phone apps let the user choose without `wake_fit`. The Lock Screen itself wants a shorter one.
+    pub const MAX_CLIP_SEC: f64 = 6.0;
     /// Longest source span allowed when `wake_fit` is active.
     pub const WAKE_MAX_SOURCE_SEC: f64 = 15.0;
 
-    /// Clamped target output duration in seconds (`1.5..=3.0`).
+    /// Target output duration in seconds, within its limits (`1.5..=3.0`).
     pub fn clamped_wake_target(target: f64) -> f64 {
         if target.is_finite() { target.clamp(Self::WAKE_DURATION_SEC, Self::WAKE_MAX_TARGET_SEC) } else { Self::WAKE_DURATION_SEC }
     }
 
-    /// Output length in seconds for a `wake_fit` mode and target duration on a `source_duration` clip.
-    pub fn wake_output_duration(mode: WakeFit, source_duration: f64, target_sec: f64) -> f64 {
-        let target = Self::clamped_wake_target(target_sec);
-        match mode {
-            WakeFit::Off => source_duration,
-            WakeFit::Clip => {
-                if source_duration > target + 0.01 { target } else { source_duration }
-            }
-            WakeFit::Wake => target,
-        }
-    }
-
-    /// Speed factor (`source / output`) for `wake_fit`.
-    pub fn wake_time_scale(mode: WakeFit, source_duration: f64, target_sec: f64) -> f64 {
-        match mode {
-            WakeFit::Off => 1.0,
-            WakeFit::Clip => {
-                let out = Self::wake_output_duration(mode, source_duration, target_sec);
-                if out > 0.0 { source_duration / out } else { 1.0 }
-            }
-            WakeFit::Wake => (source_duration / Self::WAKE_WINDOW_SEC).max(1.0),
+    /// How a clip of this length with its cover at `cover` runs with this edit.
+    pub fn timing(&self, duration: f64, cover: f64) -> ClipTiming {
+        ClipTiming {
+            duration,
+            cover,
+            curve: self.motion_curve,
+            strength: self.settle,
+            wake_fit: self.wake_fit,
+            wake_target_sec: self.wake_target_sec,
         }
     }
 
     /// Output clip length in seconds for this edit.
     pub fn output_duration(&self, source_duration: f64) -> f64 {
-        Self::wake_output_duration(self.wake_fit, source_duration, self.wake_target_sec)
+        self.timing(source_duration, 0.0).output_duration()
     }
 
     /// Speed factor (`source / output`) for this edit.
     pub fn time_scale(&self, source_duration: f64) -> f64 {
-        Self::wake_time_scale(self.wake_fit, source_duration, self.wake_target_sec)
+        self.timing(source_duration, 0.0).time_scale()
     }
 
     /// Relative cover offset in the output clip, preserving the same source frame.
     pub fn output_cover(&self, source_duration: f64, rel_cover: f64) -> f64 {
-        match self.wake_fit {
-            WakeFit::Off => rel_cover.clamp(0.0, source_duration.max(0.0)),
-            WakeFit::Clip => {
-                let out = self.output_duration(source_duration);
-                (rel_cover / self.time_scale(source_duration)).clamp(0.0, out.max(0.0))
-            }
-            WakeFit::Wake => {
-                let total_frames = (Self::clamped_wake_target(self.wake_target_sec) * Self::WAKE_FPS).round() as u32;
-                let cover_frame = total_frames.saturating_sub(2).max(14);
-                f64::from(cover_frame) / Self::WAKE_FPS
-            }
-        }
+        self.timing(source_duration, rel_cover).output_cover()
     }
 
     /// Whether anything differs from the video as it is.
@@ -374,6 +363,15 @@ impl ClipEdit {
         if self.quarter_turns % 2 == 1 { (height, width) } else { (width, height) }
     }
 
+    /// How the video of a collage panel is turned: quarter turns clockwise, then mirrored. 0 is the main video.
+    /// Meant for an edit after [`Self::sanitized`], which keeps the whole turn of the main video in one place.
+    pub fn panel_turn(&self, panel: usize) -> (u8, bool) {
+        if panel == 0 {
+            return (self.quarter_turns % 4, self.mirrored);
+        }
+        self.collage_panels.get(panel).map_or((0, false), |framing| (framing.quarter_turns % 4, framing.mirrored))
+    }
+
     /// Whether the motion curve changes the speed. Such a clip is written at 60 fps.
     pub fn changes_speed(&self) -> bool {
         self.settle > 0.001
@@ -391,7 +389,8 @@ impl ClipEdit {
             .take(2)
             .map(ToString::to_string)
             .collect();
-        let collage_panels = self
+        let (mut quarter_turns, mut mirrored) = (self.quarter_turns % 4, self.mirrored);
+        let mut collage_panels: Vec<PanelFraming> = self
             .collage_panels
             .iter()
             .take(3)
@@ -400,18 +399,29 @@ impl ClipEdit {
                 offset_x: within(panel.offset_x, -1.0, 1.0, 0.0),
                 offset_y: within(panel.offset_y, -1.0, 1.0, 0.0),
                 cover_sec: panel.cover_sec.filter(|v| v.is_finite() && *v >= 0.0),
+                quarter_turns: panel.quarter_turns % 4,
+                mirrored: panel.mirrored,
             })
             .collect();
+        // A turn given to the first panel comes after the one of the main video. A mirrored picture turns the other way
+        // underneath.
+        if let Some(first) = collage_panels.first_mut() {
+            if !collage_videos.is_empty() {
+                quarter_turns = (quarter_turns + if mirrored { 4 - first.quarter_turns } else { first.quarter_turns }) % 4;
+                mirrored ^= first.mirrored;
+            }
+            (first.quarter_turns, first.mirrored) = (0, false);
+        }
         Self {
             zoom: within(self.zoom, 0.1, 4.0, 1.0),
             offset_x: within(self.offset_x, -4.0, 4.0, 0.0),
             offset_y: within(self.offset_y, -4.0, 4.0, 0.0),
             blurred_background: self.blurred_background,
-            settle: within(self.settle, 0.0, 0.8, 0.0),
+            settle: within(self.settle, 0.0, Self::MAX_STRENGTH, 0.0),
             wake_fit: self.wake_fit,
             wake_target_sec: Self::clamped_wake_target(self.wake_target_sec),
-            quarter_turns: self.quarter_turns % 4,
-            mirrored: self.mirrored,
+            quarter_turns,
+            mirrored,
             motion_curve: self.motion_curve,
             playback: if collage_videos.is_empty() { self.playback } else { Playback::Forward },
             collage_videos,

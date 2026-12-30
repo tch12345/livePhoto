@@ -433,15 +433,17 @@
                         <input type="range" id="range-zoom" min="0" max="100" step="0.5" value="50" />
                         <span class="adjust-value mono" id="val-zoom">100%</span>
                       </label>
-                      <div class="adjust-buttons dock-fit-buttons">
+                      <div class="adjust-buttons dock-fit-buttons" id="fit-buttons">
                         <button class="btn-secondary btn-sm" id="btn-adjust-fill" type="button" data-i18n="adjust.fill"></button>
                         <button class="btn-secondary btn-sm" id="btn-adjust-fit" type="button" data-i18n="adjust.fit"></button>
-                        <button class="btn-secondary btn-sm turn-btn" id="btn-turn" type="button" data-i18n-title="adjust.turn" data-i18n-aria-label="adjust.turn">
-                          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M3 7.5h7.5v6H3zM5 4.5a5 5 0 0 1 8 3.5M13.5 5v3.2h-3.2" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" /></svg>
-                        </button>
-                        <button class="btn-secondary btn-sm turn-btn" id="btn-mirror" type="button" data-i18n-title="adjust.mirror" data-i18n-aria-label="adjust.mirror">
-                          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 2v12M6 4.5 2 12h4zM10 4.5l4 7.5h-4z" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" /></svg>
-                        </button>
+                        <span class="turn-buttons" id="turn-buttons">
+                          <button class="btn-secondary btn-sm turn-btn" id="btn-turn" type="button" data-i18n-title="adjust.turn" data-i18n-aria-label="adjust.turn">
+                            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M3 7.5h7.5v6H3zM5 4.5a5 5 0 0 1 8 3.5M13.5 5v3.2h-3.2" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" /></svg>
+                          </button>
+                          <button class="btn-secondary btn-sm turn-btn" id="btn-mirror" type="button" data-i18n-title="adjust.mirror" data-i18n-aria-label="adjust.mirror">
+                            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 2v12M6 4.5 2 12h4zM10 4.5l4 7.5h-4z" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" /></svg>
+                          </button>
+                        </span>
                       </div>
                       <div class="adjust-row dock-bg-row" id="adjust-background-row">
                         <span class="adjust-label" data-i18n="adjust.background"></span>
@@ -570,6 +572,7 @@
                         <input type="range" id="range-wake-target" min="1.5" max="3.0" step="0.1" value="2.3" />
                         <span class="adjust-value mono" id="val-wake-target">2.3s</span>
                       </label>
+                      <p class="wake-note" id="wake-note" data-i18n="fitWake.note" hidden></p>
                       <div class="xypad-presets">
                         <button class="btn-secondary btn-sm xypad-preset" id="btn-xypad-original" type="button" data-i18n="xypad.presetOriginal"></button>
                         <button class="btn-secondary btn-sm xypad-preset" id="btn-xypad-smooth" type="button" data-i18n="xypad.presetSmooth"></button>

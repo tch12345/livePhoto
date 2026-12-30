@@ -1,56 +1,24 @@
 package com.livephotostudio.bridge.domain
 
+import com.livephotostudio.core.ClipFacts
+import com.livephotostudio.core.LockScreenLimits
+import com.livephotostudio.core.VideoSize
+import com.livephotostudio.core.lockScreenLimits
+import com.livephotostudio.core.neededAdaptation
 import kotlin.math.roundToInt
 
 data class PixelSize(val width: Int, val height: Int) {
+    constructor(size: VideoSize) : this(size.width, size.height)
+
     override fun toString(): String = "$width×$height"
 }
 
-/** What the iPhone Lock Screen can move. The same limits in every app, tested with `spec/wallpaper-rules.json`. */
+/** What the iPhone Lock Screen can move. The rules are in the Rust core (`wallpaper.rs`). */
 object LockScreen {
-    const val MIN_FPS = 24.0
-    const val MAX_FPS = 60.0
-    const val TARGET_FPS = 30.0
-
-    /** iOS refuses to load the movie it makes from a clip above this. See `LOCK_SCREEN_MAX_BIT_RATE` in wallpaper.rs. */
-    const val MAX_BIT_RATE = 32_000_000.0
-    const val ENCODED_BIT_RATE = 24_000_000
-
-    /** A video that does not tell its size is not blamed. */
-    fun isTooHeavy(video: StudioVideoInfo): Boolean =
-        video.durationMs > 0 && video.fileSizeBytes * 8000.0 / video.durationMs > MAX_BIT_RATE
-
-    /** The curve a small video starts with. Slower movement before the main frame is easier for the iPhone. */
-    const val SMALL_VIDEO_STRENGTH = 0.4
-
-    /** A shaky 360×480 clip failed at its own size even when slowed, and passed at 720×960. */
-    private const val SMALLEST_LONG_SIDE = 960
-
-    private fun longestSide(width: Int, height: Int) = if (width * 4 < height * 3) 1920 else 2208
-
-    private fun scaled(width: Int, height: Int, longSide: Int): PixelSize {
-        val scale = longSide.toDouble() / maxOf(width, height)
-        fun even(side: Int) = maxOf(2, (side * scale / 2).roundToInt() * 2)
-        return PixelSize(even(width), even(height))
-    }
-
-    /** The smaller size for a video that is too large, or null when it fits. */
-    fun smallerSize(width: Int, height: Int): PixelSize? {
-        val limit = longestSide(width, height)
-        return if (width > 0 && height > 0 && maxOf(width, height) > limit) scaled(width, height, limit) else null
-    }
-
-    /** The larger size for a video that is too small, or null when it is large enough. */
-    fun enlargedSize(width: Int, height: Int): PixelSize? =
-        if (width > 0 && height > 0 && maxOf(width, height) < SMALLEST_LONG_SIDE) scaled(width, height, SMALLEST_LONG_SIDE) else null
+    val LIMITS: LockScreenLimits = lockScreenLimits()
 
     /** The frame rate a clip has to get, or null when it is fine or not known. */
-    fun adjustedFps(fps: Double): Double? = when {
-        fps <= 0.0 -> null
-        fps < MIN_FPS -> TARGET_FPS
-        fps > MAX_FPS + 0.5 -> MAX_FPS
-        else -> null
-    }
+    fun adjustedFps(fps: Double): Double? = neededAdaptation(ClipFacts(0, 0, fps, 0.0, 0L, true)).fps
 }
 
 /**

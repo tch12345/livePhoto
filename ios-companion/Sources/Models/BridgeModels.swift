@@ -90,13 +90,6 @@ struct PCUploadResult: Sendable {
 
 // MARK: - Codec & Media Results
 
-/// Parsed components of an Android Motion Photo `.jpg`.
-struct ParsedMotionPhoto: Sendable {
-    let jpegData: Data
-    let mp4Data: Data
-    let presentationTimestampUs: Int64
-}
-
 /// Unmodified `.HEIC`/`.JPG` and `.MOV` files exported from PhotoKit.
 struct ExportedLivePhotoPair: Sendable {
     let photoURL: URL
@@ -133,6 +126,16 @@ enum CompanionError: LocalizedError, Sendable {
     case serverFailed(String)
     case networkFailed(String)
     case photoLibrary(String)
+
+    init(_ error: PhotoFileError) {
+        switch error {
+        case .NotAJpeg: self = .invalidJPEG
+        case .NotAnMp4: self = .emptyVideo
+        case .NotAMotionPhoto: self = .notMotionPhoto
+        case .VideoTooLarge: self = .writeFailed(error.localizedDescription)
+        case .File(let reason): self = .writeFailed(reason)
+        }
+    }
 
     var errorDescription: String? {
         switch self {

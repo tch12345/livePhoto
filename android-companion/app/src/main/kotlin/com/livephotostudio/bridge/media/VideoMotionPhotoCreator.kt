@@ -11,14 +11,13 @@ import android.net.Uri
 import android.os.Build
 import android.provider.OpenableColumns
 import com.livephotostudio.bridge.codec.CameraNames
-import com.livephotostudio.bridge.codec.MotionPhotoCodec
 import com.livephotostudio.bridge.codec.PhotoExif
 import com.livephotostudio.bridge.data.RecentHistoryStore
 import com.livephotostudio.bridge.domain.ClipEdit
 import com.livephotostudio.bridge.domain.MediaRepository
-import com.livephotostudio.bridge.domain.MotionPassVerdict
+import com.livephotostudio.core.Verdict
 import com.livephotostudio.bridge.domain.PixelSize
-import com.livephotostudio.bridge.domain.Playback
+import com.livephotostudio.core.Playback
 import com.livephotostudio.bridge.domain.RecentHistoryItem
 import com.livephotostudio.bridge.domain.RecentItemSource
 import com.livephotostudio.bridge.domain.SourceInfo
@@ -27,18 +26,20 @@ import com.livephotostudio.bridge.domain.StudioTrimPlan
 import com.livephotostudio.bridge.domain.StudioVideoInfo
 import com.livephotostudio.bridge.domain.TransferProtocol
 import com.livephotostudio.bridge.domain.averageRate
-import com.livephotostudio.bridge.domain.evaluateStudioReadiness
+import com.livephotostudio.bridge.domain.evaluateFinishedVideo
 import com.livephotostudio.bridge.domain.isSmallVideo
 import com.livephotostudio.bridge.domain.needsEncoding
 import com.livephotostudio.bridge.domain.parsePlace
 import com.livephotostudio.bridge.domain.writtenVideo
+import com.livephotostudio.core.isPlainMp4
+import com.livephotostudio.core.timedClip
+import com.livephotostudio.core.writeMotionPhoto
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
-import java.io.FileOutputStream
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.util.Locale
@@ -52,18 +53,18 @@ class MadePhoto(
     val width: Int,
     val height: Int,
     val durationMs: Long,
-    val videoBytes: Int,
+    val videoBytes: Long,
     val keyframeOffsetMs: Long,
     val score: Int,
-    val verdict: MotionPassVerdict,
+    val verdict: Verdict,
     val isEncoded: Boolean,
 )
 
 /**
  * On-device lossless Video -> Android Motion Photo creator powered purely by Android SDK
- * `MediaMetadataRetriever` + `MediaExtractor` + `MediaMuxer` (API 26+) and [MotionPhotoCodec].
+ * `MediaMetadataRetriever` + `MediaExtractor` + `MediaMuxer` (API 26+). The Rust core puts photo and video together.
  *
- * Zero FFmpeg / zero native `.so` bloat: video and audio tracks are remuxed without re-encoding,
+ * Zero FFmpeg: video and audio tracks are remuxed without re-encoding,
  * paired with a full-resolution 95% JPEG cover frame and dual Samsung SEFT + Google XMP metadata.
  */
 object VideoMotionPhotoCreator {
@@ -248,8 +249,8 @@ object VideoMotionPhotoCreator {
 
     /**
      * Losslessly trims the selected video window into a clean ISO MP4, extracts a full-resolution
-     * JPEG cover frame, packages both via [MotionPhotoCodec.build] (Samsung SEFT + Google XMP),
-     * and re-verifies the bytes before it writes them to [output]. Nothing is left there when it fails.
+     * JPEG cover frame, and lets the Rust core write both into [output] (Samsung SEFT + Google XMP)
+     * in small pieces and read them back. Nothing is left there when it fails.
      * A clip with changes, or one the iPhone Lock Screen could not move well ([needsEncoding]), is encoded once by
      * [EditRenderer]. [keepOriginal] always copies. [removeSound] and [keepInfo] (place and camera) apply to both ways.
      * A clip that plays in reverse or bounces has no sound.
@@ -269,6 +270,7 @@ object VideoMotionPhotoCreator {
     ): MadePhoto = withContext(Dispatchers.IO) {
         val stagingDir = File(context.cacheDir, "studio-staging").apply { mkdirs() }
         val tempMp4 = File.createTempFile("studio-clip-", ".mp4", stagingDir)
+        val tempCover = File.createTempFile("studio-cover-", ".jpg", stagingDir)
         var isWritten = false
 
         try {
@@ -290,7 +292,7 @@ object VideoMotionPhotoCreator {
                     measured(Uri.parse(it.uriString), 0L, minOf(plan.clipDurationMs, it.durationMs))?.repeatedTimes.orEmpty()
                 }
             }
-            val written = writtenVideo(videoInfo, edit, keepOriginal)
+            val written = writtenVideo(videoInfo, plan.clipDurationMs, edit, keepOriginal)
             val isEncoded = needsEncoding(videoInfo, edit, keepOriginal, repeats.any { it.isNotEmpty() }, plan.startMs)
             // Sound does not fit a picture that runs backwards.
             val isSilent = removeSound || (isEncoded && edit.direction != Playback.FORWARD)
@@ -327,12 +329,15 @@ object VideoMotionPhotoCreator {
                 )
             }
 
-            // A copy can begin before the chosen start; report the length it really has.
-            val writtenMs = plan.endMs - actualStartUs / 1000L
+            // A copy can begin before the chosen start, and a condensed clip is shorter; report the length it really has.
+            val writtenMs = if (rendered != null) {
+                (timedClip(edit.timing(plan.clipDurationMs / 1000.0, plan.keyframeOffsetSec)).duration * 1000).roundToLong()
+            } else {
+                plan.endMs - actualStartUs / 1000L
+            }
 
             onStepProgress(0.60f)
-            val mp4Bytes = tempMp4.readBytes()
-            if (!MotionPhotoCodec.looksLikeIsoVideo(mp4Bytes)) {
+            if (!isPlainMp4(tempMp4.path)) {
                 throw IOException("Trimmed MP4 is missing a valid ISO ftyp header")
             }
             if (isSilent) {
@@ -346,32 +351,20 @@ object VideoMotionPhotoCreator {
             val keyframeUs = plan.keyframeMs * 1000L
             // The cover of an edited clip is the very picture that was written into the movie.
             val cover = rendered?.coverJpeg ?: extractCoverJpegBytes(context, uri, keyframeUs)
-            val jpegBytes = if (keepInfo) PhotoExif.adding(videoInfo.source, cover) else cover
+            tempCover.writeBytes(if (keepInfo) PhotoExif.adding(videoInfo.source, cover) else cover)
             val exactKeyframeOffsetUs = rendered?.let { (it.coverSec * 1e6).roundToLong() }
                 ?: (keyframeUs - actualStartUs).coerceAtLeast(0L)
             val exactKeyframeOffsetSec = exactKeyframeOffsetUs / 1_000_000.0
 
             onStepProgress(0.80f)
-            val motionPhotoBytes = MotionPhotoCodec.build(
-                jpegBytes = jpegBytes,
-                mp4Bytes = mp4Bytes,
-                keyframeOffsetSec = exactKeyframeOffsetSec,
-            )
-            // Re-open and verify generated bytes so we never save a partial or malformed Motion Photo.
-            val verifiedInfo = MotionPhotoCodec.verify(motionPhotoBytes)
-
-            FileOutputStream(output).use { out ->
-                out.write(motionPhotoBytes)
-                out.flush()
-            }
+            // Reads the new photo back, so a partial or malformed one is never saved.
+            val made = writeMotionPhoto(tempCover.path, tempMp4.path, exactKeyframeOffsetSec, null, output.path)
 
             // The data rate is measured: an encoder may go over the rate it was given.
-            val measured = written.copy(durationMs = writtenMs, fileSizeBytes = verifiedInfo.videoSize.toLong())
-            val readiness = evaluateStudioReadiness(measured, plan).let { report ->
-                reading?.let { report.adding(it.motion, repaired = !keepOriginal) } ?: report
-            }
+            val measured = written.copy(durationMs = writtenMs, fileSizeBytes = made.videoSize.toLong())
+            val readiness = evaluateFinishedVideo(measured, exactKeyframeOffsetSec, reading?.motion, isRepaired = !keepOriginal)
             // A small picture only moves on the Lock Screen when the motion is smoothed.
-            val verdict = if (!edit.changesSpeed && isSmallVideo(videoInfo, edit)) MotionPassVerdict.FAIL else readiness.verdict
+            val verdict = if (!edit.changesSpeed && isSmallVideo(videoInfo, edit)) Verdict.FAIL else readiness.verdict
             isWritten = true
             MadePhoto(
                 file = output,
@@ -379,7 +372,7 @@ object VideoMotionPhotoCreator {
                 width = written.displayWidth,
                 height = written.displayHeight,
                 durationMs = writtenMs,
-                videoBytes = verifiedInfo.videoSize,
+                videoBytes = made.videoSize.toLong(),
                 keyframeOffsetMs = exactKeyframeOffsetUs / 1000L,
                 score = readiness.score,
                 verdict = verdict,
@@ -387,6 +380,7 @@ object VideoMotionPhotoCreator {
             )
         } finally {
             tempMp4.delete()
+            tempCover.delete()
             if (!isWritten) output.delete()
         }
     }

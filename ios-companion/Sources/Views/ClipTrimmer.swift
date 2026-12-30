@@ -1,307 +1,379 @@
 import SwiftUI
 import UIKit
 
-/// Trims the clip: two handles, the bar between them, and 0.1 s buttons for the last bit.
-/// The strip is a close-up around the clip; the bar with pictures below it is the whole video.
-struct ClipTrimmer: View {
-    let trim: ClipTrim
-    let span: ClipTrim.Span
-    let coverSec: Double
+/// The one track of the timeline: the whole video as pictures and sound, the clip as a blue frame, the main frame as a
+/// yellow line with a grip below the track, and in yellow what the Lock Screen plays.
+///
+/// The view stays where the user left it. It moves only with a finger, or just far enough to show a clip that something
+/// else has moved.
+struct ClipTrimmer<Accessory: View>: View {
+    let range: TrimRange
+    let clip: TrimClip
+    /// What the Lock Screen plays before the main frame, in seconds.
+    let wakeWindow: Double
     /// Pictures of the whole video, empty until the first one is read.
     let filmstrip: [UIImage]
     /// Normalized mono audio peaks (0...1), empty when silent or muted.
     let waveform: [Float]
-    let isIdeal: Bool
-    let onChange: (ClipTrim.Span, ClipTrim.Part) -> Void
+    let feel: (TrimClip, TrimPart) -> TrimFeel
+    let onChange: (TrimClip, TrimPart) -> Void
     /// True while a finger holds the trimmer, so the page can stop scrolling.
     let onHold: (Bool) -> Void
+    @ViewBuilder let accessory: () -> Accessory
 
     private struct Hold: Equatable {
-        let part: ClipTrim.Part
-        let span: ClipTrim.Span
-        let view: ClipTrim.Span
+        /// Nothing: the finger scrolls the track.
+        let part: TrimPart?
+        let clip: TrimClip
+        let view: TrimView
+        let moment: Double
+    }
+
+    private struct Pinch: Equatable {
+        let view: TrimView
+        let moment: Double
     }
 
     // Gesture state resets by itself when iOS cancels a touch, so scrolling can never stay switched off.
     @GestureState private var hold: Hold?
-    @GestureState private var isScrubbing = false
-    @State private var ticks = FrameTicks()
-    @State private var zoomLevel: Double = 1.0
+    @GestureState private var pinch: Pinch?
+    @State private var chosenView: TrimView?
+    /// The part the frame buttons move.
+    @State private var selected = TrimPart.cover
+    @State private var wasHeld: TrimPart?
+    @State private var movedHere = false
+    @State private var taps = TrimTaps()
 
+    private let trackHeight: CGFloat = 60
+    private let gripHeight: CGFloat = 26
     private let handleWidth: CGFloat = 14
+    /// Room on both sides keeps a handle's whole touch area on the track, away from the screen edge.
+    private let inset: CGFloat = 22
 
-    private var view: ClipTrim.Span {
-        guard let hold else { return trim.closeUp(of: span, zoom: zoomLevel) }
-        return ClipTrim.following(span, in: hold.view)
-    }
+    private var view: TrimView { chosenView ?? trimOpeningView(clip: clip, total: range.total) }
 
     var body: some View {
-        VStack(spacing: 6) {
-            range
-            strip
-            if trim.hasOverview { wholeVideo }
-            if !waveform.isEmpty { waveformStrip }
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 8) {
-                    edge(.start, L10n.tr("studio.timeline.start"))
-                    Spacer(minLength: 4)
-                    edge(.end, L10n.tr("studio.timeline.end"))
-                }
-                VStack(spacing: 8) {
-                    edge(.start, L10n.tr("studio.timeline.start"))
-                    edge(.end, L10n.tr("studio.timeline.end"))
-                }
+        VStack(spacing: 4) {
+            header
+            track
+            stepRow
+        }
+        .onAppear { if chosenView == nil { chosenView = view } }
+        .onChange(of: hold) { now in
+            if let part = now?.part, part != wasHeld {
+                selected = part
+                taps.grab(feel(clip, part))
             }
+            wasHeld = now?.part
+            onHold(now != nil)
         }
-        .onChange(of: hold?.part) { part in
-            if part != nil { ticks.grab() }
-            onHold(part != nil)
-        }
-        .onChange(of: isScrubbing) { active in
-            if active { ticks.grab() }
-            onHold(active)
+        .onChange(of: clip) { now in
+            // Undo, "Best Moment" and "Fix" can move the clip out of sight.
+            if hold == nil, !movedHere { chosenView = trimViewShowingClip(view: view, clip: now, total: range.total) }
+            movedHere = false
         }
         .onDisappear { onHold(false) }
     }
 
-    // MARK: - Range
+    // MARK: - Times
 
-    /// Above the strip, where the finger does not cover it. The buttons move the whole clip.
-    private var range: some View {
-        HStack(spacing: 8) {
-            nudgeButton(.window, -1, L10n.tr("studio.timeline.clipA11y"))
-            VStack(spacing: 1) {
-                HStack(spacing: 6) {
-                    time(span.start, isHeld: isScrubbing || hold?.part == .start || hold?.part == .window)
-                    Text("→").foregroundStyle(.secondary)
-                    time(span.end, isHeld: isScrubbing || hold?.part == .end || hold?.part == .window)
-                }
-                .font(.body.monospacedDigit().weight(.semibold))
-                Text(String(format: "%.2fs", span.length))
+    private var header: some View {
+        HStack(spacing: 4) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text("\(ClipTrim.shortText(clip.start)) → \(ClipTrim.shortText(clip.end))")
+                    .font(.subheadline.monospacedDigit().weight(.semibold))
+                Text(String(format: "%.2fs", clip.length))
                     .font(.caption.monospacedDigit())
-                    .foregroundStyle(isIdeal ? Color.secondary : Color.orange)
+                    .foregroundStyle(feel(clip, .window).idealLength ? Color.secondary : Color.orange)
             }
             .lineLimit(1)
             .minimumScaleFactor(0.7)
-            .frame(maxWidth: .infinity)
             .accessibilityHidden(true)
-            if trim.hasOverview {
-                Button {
-                    zoomLevel = zoomLevel == 1 ? 2 : (zoomLevel == 2 ? 4 : 1)
-                } label: {
-                    Text("\(Int(zoomLevel))×")
-                        .font(.caption.monospacedDigit().weight(.semibold))
-                        .frame(minWidth: 36, minHeight: 44)
-                        .background(zoomLevel > 1 ? Color.accentColor.opacity(0.18) : Color(uiColor: .tertiarySystemGroupedBackground))
-                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(Color.accentColor)
-                .accessibilityLabel(L10n.tr("studio.timeline.zoom"))
+            Spacer(minLength: 4)
+            accessory()
+            Button {
+                let close = trimCloseView(clip: clip, total: range.total)
+                chosenView = isClose ? trimOpeningView(clip: clip, total: range.total) : close
+            } label: {
+                Image(systemName: isClose ? "minus.magnifyingglass" : "plus.magnifyingglass")
+                    .font(.subheadline.weight(.semibold))
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
             }
-            nudgeButton(.window, 1, L10n.tr("studio.timeline.clipA11y"))
-        }
-    }
-
-    private func time(_ seconds: Double, isHeld: Bool) -> some View {
-        Text(ClipTrim.shortText(seconds))
-            .foregroundStyle(isHeld ? Color.accentColor : Color.primary)
-    }
-
-    // MARK: - Close-up
-
-    private var strip: some View {
-        GeometryReader { geo in
-            // Room on both sides keeps a handle's whole touch area inside the strip, away from the screen edge.
-            let inset = ClipTrim.reach
-            let width = max(1, geo.size.width - inset * 2)
-            let shown = view
-            let x = { (sec: Double) in inset + width * CGFloat((sec - shown.start) / max(0.01, shown.length)) }
-            let startX = x(span.start), endX = x(span.end)
-
-            ZStack(alignment: .topLeading) {
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(Color(uiColor: .tertiarySystemGroupedBackground))
-                    .padding(.horizontal, inset - handleWidth)
-
-                Rectangle()
-                    .fill(Color.accentColor.opacity(hold?.part == .window ? 0.34 : 0.2))
-                    .overlay(alignment: .top) { Color.accentColor.frame(height: 3) }
-                    .overlay(alignment: .bottom) { Color.accentColor.frame(height: 3) }
-                    .overlay {
-                        Image(systemName: "line.3.horizontal")
-                            .font(.footnote.weight(.semibold))
-                            .foregroundStyle(Color.accentColor)
-                    }
-                    .frame(width: max(1, endX - startX))
-                    .offset(x: startX)
-
-                Capsule()
-                    .fill(Color(uiColor: .systemYellow))
-                    .frame(width: 3)
-                    .padding(.vertical, 6)
-                    .offset(x: min(max(x(coverSec), startX + 1), endX - 4))
-
-                handle(leading: true, isHeld: hold?.part == .start).offset(x: startX - handleWidth)
-                handle(leading: false, isHeld: hold?.part == .end).offset(x: endX)
-            }
-            .contentShape(Rectangle())
-            .highPriorityGesture(
-                DragGesture(minimumDistance: 0)
-                    .updating($hold) { value, hold, _ in
-                        guard hold == nil,
-                              let part = ClipTrim.part(at: value.startLocation.x, startX: startX, endX: endX) else { return }
-                        hold = Hold(part: part, span: span, view: shown)
-                    }
-                    .onChanged { value in
-                        guard let hold else { return }
-                        let seconds = Double(value.translation.width / width) * hold.view.length
-                        change(to: trim.moved(hold.span, hold.part, by: seconds), hold.part)
-                    }
-            )
-        }
-        .frame(height: 56)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(L10n.tr("studio.timeline.clipA11y"))
-        .accessibilityValue("\(ClipTrim.timeText(span.start)) – \(ClipTrim.timeText(span.end))")
-        .accessibilityAdjustableAction { direction in
-            nudge(.window, direction == .increment ? 1 : -1)
-        }
-    }
-
-    private func handle(leading: Bool, isHeld: Bool) -> some View {
-        UnevenHandle(leading: leading)
-            .fill(Color.accentColor)
-            .overlay { Capsule().fill(Color.white).frame(width: 3, height: 20) }
-            .frame(width: handleWidth)
-            .scaleEffect(y: isHeld ? 1.12 : 1)
-    }
-
-    // MARK: - Whole video
-
-    private var wholeVideo: some View {
-        GeometryReader { geo in
-            let inset = ClipTrim.reach
-            let width = max(1, geo.size.width - inset * 2)
-            let clipWidth = max(12, width * CGFloat(span.length / trim.total))
-            let clipX = inset + (width - clipWidth) * CGFloat(span.start / max(0.01, trim.total - span.length))
-            ZStack(alignment: .leading) {
-                FilmstripBar(pictures: filmstrip)
-                    .frame(width: width, height: 32)
-                    .offset(x: inset)
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(Color.accentColor.opacity(isScrubbing ? 0.34 : 0.2))
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Color.accentColor, lineWidth: 3)
-                    }
-                    .frame(width: clipWidth, height: isScrubbing ? 40 : 36)
-                    .offset(x: clipX)
-            }
-            .frame(maxHeight: .infinity)
-            .contentShape(Rectangle())
-            .highPriorityGesture(
-                DragGesture(minimumDistance: 0)
-                    .updating($isScrubbing) { _, active, _ in active = true }
-                    .onChanged { value in
-                        let middle = Double((value.location.x - inset) / width) * trim.total
-                        change(to: trim.moved(span, .window, by: middle - span.length / 2 - span.start), .window)
-                    }
-            )
+            .accessibilityLabel(L10n.tr("studio.timeline.zoom"))
         }
         .frame(height: 44)
-        .accessibilityHidden(true) // the strip above moves the same clip
     }
 
-    private var waveformStrip: some View {
-        let inset = ClipTrim.reach
-        return Canvas { context, size in
-            let width = max(1, size.width - inset * 2)
-            let count = waveform.count
-            guard count > 0, trim.total > 0 else { return }
-            let step = width / CGFloat(count)
-            let barWidth = max(1.5, step * 0.6)
-            for (index, amp) in waveform.enumerated() {
-                let t = (Double(index) + 0.5) / Double(count) * trim.total
-                let inClip = t >= span.start && t <= span.end
-                let h = max(2, CGFloat(amp) * (size.height - 4))
-                let x = inset + CGFloat(index) * step + (step - barWidth) / 2
-                let rect = CGRect(x: x, y: (size.height - h) / 2, width: barWidth, height: h)
-                let color = inClip ? Color.accentColor.opacity(0.82) : Color.secondary.opacity(0.32)
-                context.fill(Path(roundedRect: rect, cornerRadius: barWidth / 2), with: .color(color))
+    private var isClose: Bool {
+        let opening = trimOpeningView(clip: clip, total: range.total)
+        return view.end - view.start < (opening.end - opening.start) * 0.98
+    }
+
+    // MARK: - Track
+
+    private var track: some View {
+        GeometryReader { geo in
+            let width = max(1, geo.size.width - inset * 2)
+            let shown = view
+            let secondsPerPoint = (shown.end - shown.start) / Double(width)
+            let x = { (sec: Double) in inset + CGFloat((sec - shown.start) / secondsPerPoint) }
+            let (startX, endX, coverX) = (x(clip.start), x(clip.end), x(clip.cover))
+
+            ZStack(alignment: .topLeading) {
+                ZStack(alignment: .topLeading) {
+                    TrackPictures(pictures: filmstrip, waveform: waveform, total: range.total, view: shown, inset: inset)
+
+                    Color.black.opacity(0.55).frame(width: max(0, startX - x(0))).offset(x: x(0))
+                    Color.black.opacity(0.55).frame(width: max(0, x(range.total) - endX)).offset(x: endX)
+
+                    let windowX = x(clip.cover - wakeWindow)
+                    Color(uiColor: .systemYellow).opacity(0.3)
+                        .overlay(alignment: .bottom) { Color(uiColor: .systemYellow).frame(height: 5) }
+                        .frame(width: max(0, coverX - windowX))
+                        .offset(x: windowX)
+
+                    clipFrame(startX: startX, endX: endX)
+                }
+                .frame(width: geo.size.width, height: trackHeight, alignment: .topLeading)
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+                coverHandle.offset(x: coverX - inset)
+
+                if let hold, let part = hold.part {
+                    bubble(for: part)
+                        .position(x: min(max(x(clip.time(of: part)), 48), geo.size.width - 48), y: -24)
+                }
             }
-            let coverX = inset + width * CGFloat(coverSec / trim.total)
-            context.fill(
-                Path(CGRect(x: coverX - 0.75, y: 1, width: 1.5, height: size.height - 2)),
-                with: .color(Color(uiColor: .systemYellow).opacity(0.9))
+            .contentShape(Rectangle())
+            .highPriorityGesture(
+                drag(startX: startX, endX: endX, coverX: coverX, secondsPerPoint: secondsPerPoint)
+                    .simultaneously(with: zoom)
             )
         }
-        .frame(height: 18)
-        .accessibilityHidden(true)
+        .frame(height: trackHeight + gripHeight)
+        .zIndex(1) // the bubble lies over the times
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(L10n.tr("studio.timeline.clipA11y"))
     }
 
-    // MARK: - Buttons
-
-    private func edge(_ part: ClipTrim.Part, _ title: String) -> some View {
-        HStack(spacing: 6) {
-            nudgeButton(part, -1, title)
-            VStack(spacing: 1) {
-                Text(title).font(.caption2).foregroundStyle(.secondary)
-                time(part == .start ? span.start : span.end, isHeld: hold?.part == part)
-                    .font(.caption.monospacedDigit().weight(.semibold))
+    private func drag(startX: CGFloat, endX: CGFloat, coverX: CGFloat, secondsPerPoint: Double) -> some Gesture {
+        DragGesture(minimumDistance: 0)
+            .updating($hold) { value, hold, _ in
+                guard hold == nil else { return }
+                let place = value.startLocation
+                let part = trimPartAt(
+                    places: TrimPlaces(start: startX, end: endX, cover: coverX), x: place.x, onGrip: place.y > trackHeight
+                )
+                hold = Hold(part: part, clip: clip, view: view, moment: view.start + Double(place.x - inset) * secondsPerPoint)
             }
-            .fixedSize()
-            .frame(minWidth: 40)
-            .accessibilityHidden(true)
-            nudgeButton(part, 1, title)
+            .onChanged { value in
+                guard let hold, pinch == nil else { return }
+                let seconds = Double(value.translation.width) * secondsPerPoint
+                guard let part = hold.part else {
+                    chosenView = trimScrolledView(view: hold.view, by: -seconds, total: range.total)
+                    return
+                }
+                let next = trimMoved(range: range, clip: hold.clip, part: part, by: seconds)
+                chosenView = trimViewShowing(view: hold.view, moment: next.time(of: part), total: range.total)
+                change(to: next, part)
+            }
+    }
+
+    /// Two fingers. What the first one has moved until then goes back.
+    private var zoom: some Gesture {
+        MagnificationGesture()
+            .updating($pinch) { _, pinch, _ in
+                if pinch == nil { pinch = Pinch(view: hold?.view ?? view, moment: hold?.moment ?? (view.start + view.end) / 2) }
+            }
+            .onChanged { factor in
+                guard let pinch else { return }
+                if let hold, let part = hold.part, hold.clip != clip { onChange(hold.clip, part) }
+                chosenView = trimZoomedView(view: pinch.view, factor: Double(factor), around: pinch.moment, total: range.total)
+            }
+    }
+
+    private func change(to next: TrimClip, _ part: TrimPart) {
+        guard next != clip else { return }
+        taps.moved(feel(next, part))
+        onChange(next, part)
+    }
+
+    private func clipFrame(startX: CGFloat, endX: CGFloat) -> some View {
+        ZStack(alignment: .topLeading) {
+            Color.clear
+                .overlay(alignment: .top) { Color.accentColor.frame(height: 3) }
+                .overlay(alignment: .bottom) { Color.accentColor.frame(height: 3) }
+                .frame(width: max(1, endX - startX))
+                .offset(x: startX)
+            handle(.start, leading: true).offset(x: startX - handleWidth)
+            handle(.end, leading: false).offset(x: endX)
         }
     }
 
-    private func nudgeButton(_ part: ClipTrim.Part, _ direction: Double, _ title: String) -> some View {
-        let label = direction < 0 ? "−0.1s" : "+0.1s"
-        return Button {
-            ticks.grab()
-            nudge(part, direction)
-        } label: {
-            Text(label)
-                .font(.caption.monospacedDigit().weight(.semibold))
-                .fixedSize()
-                .frame(minWidth: 48, minHeight: 44)
+    private func handle(_ part: TrimPart, leading: Bool) -> some View {
+        UnevenHandle(leading: leading)
+            .fill(Color.accentColor)
+            .overlay { Capsule().fill(Color.white).frame(width: 3, height: hold?.part == part ? 34 : 22) }
+            .frame(width: handleWidth)
+            .modifier(AdjustableTime(title: name(of: part), value: clip.time(of: part)) { step(part, $0) })
+    }
+
+    private var coverHandle: some View {
+        VStack(spacing: 0) {
+            Rectangle().frame(width: 3, height: trackHeight)
+            Capsule()
+                .frame(width: 30, height: 18)
+                .overlay {
+                    Image(systemName: "photo.fill").font(.system(size: 9, weight: .bold)).foregroundStyle(Color.black.opacity(0.75))
+                }
+                .scaleEffect(hold?.part == .cover ? 1.15 : 1)
+        }
+        .foregroundStyle(Color(uiColor: .systemYellow))
+        .shadow(color: .black.opacity(0.35), radius: 1.5)
+        .frame(width: inset * 2)
+        .modifier(AdjustableTime(title: name(of: .cover), value: clip.cover) { step(.cover, $0) })
+    }
+
+    private func bubble(for part: TrimPart) -> some View {
+        Text(ClipTrim.timeText(clip.time(of: part)))
+            .font(.subheadline.monospacedDigit().weight(.semibold))
+            .foregroundStyle(part == .cover ? Color.black : Color.white)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(part == .cover ? Color(uiColor: .systemYellow) : Color.accentColor, in: Capsule())
+            .shadow(color: .black.opacity(0.25), radius: 4, y: 2)
+            .fixedSize()
+            .accessibilityHidden(true)
+    }
+
+    // MARK: - One frame
+
+    private var stepRow: some View {
+        HStack(spacing: 8) {
+            stepButton(-1)
+            VStack(spacing: 0) {
+                Text(name(of: selected))
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                Text(ClipTrim.shortText(clip.time(of: selected)))
+                    .font(.subheadline.monospacedDigit().weight(.semibold))
+            }
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
+            .frame(maxWidth: .infinity)
+            .accessibilityHidden(true)
+            stepButton(1)
+        }
+    }
+
+    private func stepButton(_ frames: Int) -> some View {
+        Button { step(selected, frames) } label: {
+            Text(L10n.tr(frames < 0 ? "studio.timeline.frameBack" : "studio.timeline.frameOn"))
+                .font(.subheadline.weight(.medium))
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+                .padding(.horizontal, 10)
+                .frame(minWidth: 96, minHeight: 44)
                 .background(Color(uiColor: .tertiarySystemGroupedBackground))
                 .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
         .buttonStyle(.plain)
         .foregroundStyle(Color.accentColor)
-        .accessibilityLabel("\(title) \(label)")
-        .accessibilityValue(ClipTrim.timeText(part == .end ? span.end : span.start))
+        .accessibilityLabel("\(name(of: selected)), \(L10n.tr(frames < 0 ? "studio.timeline.framePrev" : "studio.timeline.frameNext"))")
+        .accessibilityValue(ClipTrim.timeText(clip.time(of: selected)))
     }
 
-    private func nudge(_ part: ClipTrim.Part, _ direction: Double) {
-        onChange(trim.moved(span, part, by: direction * ClipTrim.nudgeStep), part)
-    }
-
-    private func change(to next: ClipTrim.Span, _ part: ClipTrim.Part) {
-        guard next != span else { return }
-        ticks.frameChanged()
+    private func step(_ part: TrimPart, _ frames: Int) {
+        selected = part
+        taps.step()
+        let next = trimStepped(range: range, clip: clip, part: part, frames: Int32(frames))
+        guard next != clip else { return }
+        movedHere = true
+        chosenView = trimViewShowing(view: view, moment: next.time(of: part), total: range.total)
         onChange(next, part)
+    }
+
+    private func name(of part: TrimPart) -> String {
+        switch part {
+        case .start: return L10n.tr("studio.timeline.start")
+        case .end: return L10n.tr("studio.timeline.end")
+        case .window: return L10n.tr("studio.timeline.clipA11y")
+        case .cover: return L10n.tr("studio.timeline.cover")
+        }
     }
 }
 
-/// Pictures of the whole video side by side. Its size never depends on them, so nothing moves when they arrive.
-private struct FilmstripBar: View {
+/// Pictures and sound of the part of the video that is shown. A picture keeps its place in the video, so the track scrolls
+/// and zooms like one long strip.
+private struct TrackPictures: View {
     let pictures: [UIImage]
+    let waveform: [Float]
+    let total: Double
+    let view: TrimView
+    let inset: CGFloat
 
     var body: some View {
-        HStack(spacing: 0) {
-            ForEach(pictures.indices, id: \.self) { index in
-                Color.clear
-                    .overlay { Image(uiImage: pictures[index]).resizable().aspectRatio(contentMode: .fill) }
-                    .clipped()
-            }
+        Canvas { context, size in
+            let perSecond = (size.width - inset * 2) / CGFloat(max(0.001, view.end - view.start))
+            let x = { (sec: Double) in inset + CGFloat(sec - view.start) * perSecond }
+            context.fill(
+                Path(CGRect(x: x(0), y: 0, width: CGFloat(total) * perSecond, height: size.height)), with: .color(.primary.opacity(0.12))
+            )
+            if !pictures.isEmpty { drawPictures(context, size, x: x, perSecond: perSecond) }
+            if !waveform.isEmpty { drawSound(context, size, x: x, perSecond: perSecond) }
         }
-        .opacity(0.8)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color.primary.opacity(0.12))
-        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+        .accessibilityHidden(true)
+    }
+
+    private func drawPictures(_ context: GraphicsContext, _ size: CGSize, x: (Double) -> CGFloat, perSecond: CGFloat) {
+        // Halved or doubled only, so pictures do not slide past each other while two fingers zoom.
+        var slot = total / Double(pictures.count)
+        while CGFloat(slot) * perSecond > 72 { slot /= 2 }
+        while CGFloat(slot) * perSecond < 34, slot < total { slot *= 2 }
+        let images = pictures.map { context.resolve(Image(uiImage: $0)) }
+        let count = Int((total / slot).rounded(.up))
+        for index in 0..<count {
+            let start = Double(index) * slot
+            let rect = CGRect(x: x(start), y: 0, width: CGFloat(min(slot, total - start)) * perSecond, height: size.height)
+            guard rect.maxX > 0, rect.minX < size.width else { continue }
+            let image = images[min(images.count - 1, Int((start + slot / 2) / total * Double(images.count)))]
+            let scale = max(rect.width / image.size.width, rect.height / image.size.height)
+            let drawn = CGSize(width: image.size.width * scale, height: image.size.height * scale)
+            var part = context
+            part.clip(to: Path(rect))
+            part.draw(image, in: CGRect(
+                x: rect.midX - drawn.width / 2, y: rect.midY - drawn.height / 2, width: drawn.width, height: drawn.height
+            ))
+        }
+    }
+
+    private func drawSound(_ context: GraphicsContext, _ size: CGSize, x: (Double) -> CGFloat, perSecond: CGFloat) {
+        let step = total / Double(waveform.count)
+        let width = max(1.5, CGFloat(step) * perSecond * 0.6)
+        var bars = Path()
+        for (index, peak) in waveform.enumerated() {
+            let middle = x((Double(index) + 0.5) * step)
+            guard middle > 0, middle < size.width else { continue }
+            let height = max(1.5, CGFloat(peak) * 16)
+            bars.addRect(CGRect(x: middle - width / 2, y: size.height - 6 - height, width: width, height: height))
+        }
+        context.fill(bars, with: .color(.white.opacity(0.65)))
+    }
+}
+
+/// VoiceOver moves a handle by one frame.
+private struct AdjustableTime: ViewModifier {
+    let title: String
+    let value: Double
+    let step: (Int) -> Void
+
+    func body(content: Content) -> some View {
+        content
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(title)
+            .accessibilityValue(ClipTrim.timeText(value))
+            .accessibilityAdjustableAction { step($0 == .increment ? 1 : -1) }
     }
 }
 
@@ -318,25 +390,33 @@ private struct UnevenHandle: Shape {
     }
 }
 
-/// Light taps. Frames can pass faster than a tap can be felt, so they are spaced out.
+/// One tap for a grab, a wall or a line that was crossed. Nothing in between: a tap for every frame was a constant buzz.
 @MainActor
-private final class FrameTicks {
-    private let impact = UIImpactFeedbackGenerator(style: .light)
+private final class TrimTaps {
+    private let soft = UIImpactFeedbackGenerator(style: .soft)
+    private let wall = UIImpactFeedbackGenerator(style: .rigid)
+    private let line = UIImpactFeedbackGenerator(style: .light)
     private let selection = UISelectionFeedbackGenerator()
-    private var last = Date.distantPast
+    private var last: TrimFeel?
 
     nonisolated init() {}
 
-    func grab() {
-        impact.impactOccurred()
-        selection.prepare()
-        last = Date()
+    func grab(_ feel: TrimFeel) {
+        soft.impactOccurred()
+        wall.prepare()
+        line.prepare()
+        last = feel
     }
 
-    func frameChanged() {
-        guard Date().timeIntervalSince(last) > 0.06 else { return }
-        last = Date()
-        selection.selectionChanged()
-        selection.prepare()
+    func moved(_ feel: TrimFeel) {
+        defer { last = feel }
+        guard let last, last != feel else { return }
+        if feel.atLimit && !last.atLimit {
+            wall.impactOccurred()
+        } else if feel.idealLength != last.idealLength || feel.enoughLeadIn != last.enoughLeadIn {
+            line.impactOccurred()
+        }
     }
+
+    func step() { selection.selectionChanged() }
 }

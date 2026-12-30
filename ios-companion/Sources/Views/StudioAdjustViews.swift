@@ -10,6 +10,15 @@ struct StudioFramingView: View {
         VStack(alignment: .leading, spacing: 10) {
             slots
             if viewModel.edit.isCollage {
+                // Beside the videos, because they change the selected one.
+                buttons {
+                    actionButton("collage.resetPanel") { viewModel.resetPanel() }
+                        .disabled(!viewModel.canResetPanel)
+                    if viewModel.activePanel > 0 {
+                        actionButton("collage.remove") { viewModel.removeCollageVideo(viewModel.activePanel) }
+                    }
+                    turnButtons
+                }
                 Picker(L10n.tr("collage.layout"), selection: Binding(get: { viewModel.edit.columns }, set: viewModel.setColumns)) {
                     Text(L10n.tr("collage.rows")).tag(false)
                     Text(L10n.tr("collage.columns")).tag(true)
@@ -19,15 +28,6 @@ struct StudioFramingView: View {
             sizeSlider
             if viewModel.edit.isCollage {
                 coverFrameSlider
-                buttons {
-                    actionButton("collage.resetPanel") { viewModel.resetPanel() }
-                        .disabled(!viewModel.canResetPanel)
-                    if viewModel.activePanel > 0 {
-                        actionButton("collage.remove") { viewModel.removeCollageVideo(viewModel.activePanel) }
-                    } else {
-                        turnButtons
-                    }
-                }
             } else {
                 buttons {
                     actionButton("adjust.fill") { viewModel.setFraming(Framing()) }
@@ -175,7 +175,7 @@ struct StudioFramingView: View {
         HStack(spacing: 8) { content() }
     }
 
-    /// They turn the main video.
+    /// They turn the selected video.
     @ViewBuilder
     private var turnButtons: some View {
         iconButton("adjust.turn", "rotate.right", viewModel.turnRight)
@@ -235,7 +235,7 @@ struct StudioMotionView: View {
                 Text(L10n.tr("adjust.settle")).font(.subheadline)
                 Slider(
                     value: Binding(get: { viewModel.edit.settle }, set: viewModel.setSettle),
-                    in: 0...ClipEdit.maxSettle,
+                    in: 0...ClipEdit.limits.maxStrength,
                     step: 0.05,
                     onEditingChanged: { held in
                         onHold(held)
@@ -283,21 +283,26 @@ struct StudioMotionView: View {
                     Text(L10n.tr("fitWake.target")).font(.subheadline).lineLimit(1)
                     Slider(
                         value: Binding(get: { viewModel.edit.wakeTargetSec }, set: viewModel.setWakeTarget),
-                        in: ClipEdit.wakeDurationSec...ClipEdit.wakeMaxTargetSec,
+                        in: ClipEdit.limits.wakeMinTargetSec...ClipEdit.limits.wakeMaxTargetSec,
                         step: 0.1,
                         onEditingChanged: { held in
                             onHold(held)
                             if !held { viewModel.replayMotion() }
                         }
                     )
-                    Text(String(format: "%.1fs", viewModel.edit.clampedWakeTarget))
+                    Text(String(format: "%.1fs", viewModel.edit.wakeTargetSec))
                         .font(.subheadline.monospacedDigit())
                         .foregroundStyle(.secondary)
                         .frame(minWidth: 42, alignment: .trailing)
                 }
                 .frame(minHeight: 44)
+                Text(L10n.tr("fitWake.note"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
+        .padding(.bottom, 12)
     }
 
     private var directionLabel: some View {
@@ -319,17 +324,20 @@ struct StudioMotionView: View {
         .opacity(viewModel.edit.isCollage ? 0.45 : 1)
     }
 
+    private func axis(_ key: String, _ color: Color = .secondary) -> some View {
+        Text(L10n.tr(key)).font(.caption2.weight(.medium)).foregroundStyle(color).accessibilityHidden(true)
+    }
+
     /// Interactive 2D motion curve: drag X to move the main frame, Y to bend curve strength.
     private var graph: some View {
-        let curve = viewModel.settleCurve
-        let dur = max(0.1, curve.duration)
-        let offset = max(0.0, min(curve.cover, dur))
+        let timing = viewModel.curveTiming
+        let dur = max(0.1, timing.duration)
+        let offset = max(0.0, min(timing.cover, dur))
         let xRatio = offset / dur
-        let settle = max(0.0, min(viewModel.edit.settle, ClipEdit.maxSettle))
-        let yRatio = settle / ClipEdit.maxSettle
-        let fps = max(1.0, viewModel.metadata?.fps ?? 30.0)
-        let safeRatio = max(0.12, min(0.85, 14.0 / (fps * dur)))
-        let inSafe = offset * fps >= 13.5
+        let settle = max(0.0, min(viewModel.edit.settle, ClipEdit.limits.maxStrength))
+        let yRatio = settle / ClipEdit.limits.maxStrength
+        let safeRatio = viewModel.neededLeadIn
+        let inSafe = viewModel.feel(of: viewModel.trimClip, moving: .cover).enoughLeadIn
 
         return GeometryReader { geo in
             let inset: CGFloat = 12
@@ -351,7 +359,7 @@ struct StudioMotionView: View {
                         context.stroke(Path { $0.move(to: CGPoint(x: area.minX, y: gy)); $0.addLine(to: CGPoint(x: area.maxX, y: gy)) },
                                        with: .color(.primary.opacity(0.07)), lineWidth: 1)
                     }
-                    // Green safe lead-in area (>= 14 frames before main frame)
+                    // Green: enough frames before the main frame
                     let safeRect = CGRect(x: safeX, y: area.minY, width: max(0, area.maxX - safeX), height: area.height)
                     context.fill(Path(safeRect), with: .color(Color.green.opacity(0.14)))
                     context.stroke(Path { $0.move(to: CGPoint(x: safeX, y: area.minY)); $0.addLine(to: CGPoint(x: safeX, y: area.maxY)) },
@@ -362,23 +370,30 @@ struct StudioMotionView: View {
                     context.stroke(Path { $0.move(to: CGPoint(x: area.minX, y: handleY)); $0.addLine(to: CGPoint(x: area.maxX, y: handleY)) },
                                    with: .color(.accentColor.opacity(0.35)), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
 
-                    func point(_ time: Double) -> CGPoint {
-                        CGPoint(
-                            x: area.minX + area.width * time / dur,
-                            y: area.maxY - area.height * curve.sourceTime(time) / dur
-                        )
+                    func points(_ times: [Double]) -> [CGPoint] {
+                        zip(times, sourceMoments(timing: timing, times: times)).map { time, source in
+                            CGPoint(x: area.minX + area.width * time / dur, y: area.maxY - area.height * source / dur)
+                        }
                     }
                     context.stroke(Path { path in
-                        path.move(to: point(0))
-                        for step in 1...60 { path.addLine(to: point(dur * Double(step) / 60)) }
+                        path.addLines(points((0...60).map { dur * Double($0) / 60 }))
                     }, with: .color(.accentColor), style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
 
-                    if let time = player.clipTime {
-                        let dot = point(min(time, dur))
+                    if let time = player.clipTime, let dot = points([min(time, dur)]).first {
                         context.fill(Path(ellipseIn: CGRect(x: dot.x - 5, y: dot.y - 5, width: 10, height: 10)), with: .color(.accentColor))
                         context.stroke(Path(ellipseIn: CGRect(x: dot.x - 5, y: dot.y - 5, width: 10, height: 10)), with: .color(.white), lineWidth: 1.5)
                     }
                 }
+
+                Group {
+                    axis("curve.axisStrength").frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    axis("curve.axisCover").frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                    // Beside the other label, away from the end of the curve.
+                    axis("curve.safeArea", .green).offset(x: max(safeX - inset, 72))
+                }
+                .padding(.horizontal, inset + 5)
+                .padding(.vertical, inset + 3)
+                .allowsHitTesting(false)
 
                 // Draggable handle puck (X = main frame, Y = curve strength)
                 Circle()
@@ -395,8 +410,8 @@ struct StudioMotionView: View {
                     .onChanged { value in
                         let nx = max(0.0, min(1.0, Double((value.location.x - inset) / innerW)))
                         let ny = max(0.0, min(1.0, 1.0 - Double((value.location.y - inset) / innerH)))
-                        let rawSettle = (ny * ClipEdit.maxSettle * 20).rounded() / 20
-                        let nextSettle = rawSettle < 0.04 ? 0.0 : min(ClipEdit.maxSettle, max(0.0, rawSettle))
+                        let rawSettle = (ny * ClipEdit.limits.maxStrength * 20).rounded() / 20
+                        let nextSettle = rawSettle < 0.04 ? 0.0 : min(ClipEdit.limits.maxStrength, max(0.0, rawSettle))
                         viewModel.setSettle(nextSettle)
                         viewModel.updateKeyframe(viewModel.startSec + nx * dur)
                     }

@@ -49,18 +49,10 @@
     <string name="timeline_end">End</string>
     <string name="timeline_clip">Clip range</string>
     <string name="timeline_main">Main Frame</string>
-    <string name="timeline_help">Drag a blue handle to change the start or end, or the bar between them to move the whole clip. On the green pad, drag the dot: right for a later main frame, up for a longer clip. The green area is best for the iPhone Lock Screen (1.5–3.0s). The motion stops at the main frame.</string>
-    <string name="pad_zone">Best for iPhone</string>
-    <string name="pad_axis_x">Main frame →</string>
-    <string name="pad_axis_y">↑ Length</string>
-    <string name="pad_a11y">Pad for the main frame and the length of the clip</string>
-    <string name="pad_later">Later main frame</string>
-    <string name="pad_earlier">Earlier main frame</string>
-    <string name="pad_longer">Longer clip</string>
-    <string name="pad_shorter">Shorter clip</string>
-    <string name="pad_short">Short 1.8s</string>
-    <string name="pad_medium">Medium 2.5s</string>
-    <string name="pad_long">Long 3.0s</string>
+    <string name="timeline_help">Drag the yellow grip to choose the main frame, a side handle to change the start or end, or the space between them to move the whole clip. Yellow is what the Lock Screen plays. Drag beside the clip to scroll and use two fingers to zoom. The frame buttons move the part you touched last. A clip of 1.5–3.0s suits the Lock Screen best.</string>
+    <string name="timeline_frame_back">−1 frame</string>
+    <string name="timeline_frame_on">+1 frame</string>
+    <string name="details_title">Checks and Options</string>
 
     <!-- Studio: framing and motion -->
     <string name="tool_keeps_original">Turn off “Keep original video” to change this</string>
@@ -89,6 +81,10 @@
     <string name="fit_wake_clip">All</string>
     <string name="fit_wake_wake">Wake</string>
     <string name="fit_wake_target">Target</string>
+    <string name="fit_wake_note">Plays fast when held in Photos; Lock Screen stretches it into smooth motion.</string>
+    <string name="curve_axis_strength">↑ Strength</string>
+    <string name="curve_axis_cover">Main frame →</string>
+    <string name="curve_safe_area">Safe area</string>
     <string name="check_condense">Condense speed</string>
     <string name="check_condense_pass">Smooth enough for iPhone Lock Screen</string>
     <string name="check_condense_warn">Fast — best on steady scenes; shaky clips may fail</string>
@@ -143,6 +139,7 @@
     <string name="check_motion_warn">%1$d still frames, %2$d cuts. It may stutter</string>
     <string name="check_motion_fail">%1$d still frames, %2$d cuts. Choose another part</string>
     <string name="fix_button">Fix for iPhone</string>
+    <string name="fix_short">Fix</string>
     <string name="fix_video">Video</string>
 
     <!-- Studio: create and result -->
@@ -173,6 +170,7 @@
     <string name="result_video">Video inside</string>
     <string name="studio_error_probe">Could not open the video: %1$s</string>
     <string name="studio_error_create">Could not create the Motion Photo: %1$s</string>
+    <string name="studio_error_interrupted">The app closed before your last Motion Photo was finished. Please create it again. (%1$d%%, %2$d MB)</string>
     <string name="studio_error_preview">The preview could not be played.</string>
 
     <!-- Studio: best moment -->

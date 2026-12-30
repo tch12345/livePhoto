@@ -1,5 +1,7 @@
 package com.livephotostudio.bridge.domain
 
+import com.livephotostudio.core.PanelFraming
+import com.livephotostudio.core.neededAdaptation
 import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -79,20 +81,20 @@ class TurnTest {
             assertEquals(!example.turn.isNone, edit.isEdited)
             assertEquals(!example.turn.isNone, needsEncoding(video(), edit, keepOriginal = false, hasRepeats = false, startMs = 0L))
             assertFalse(needsEncoding(video(), edit, keepOriginal = true, hasRepeats = false, startMs = 0L))
-            val written = writtenVideo(video(90), edit, keepOriginal = false)
+            val written = writtenVideo(video(90), 2500L, edit, keepOriginal = false)
             assertEquals(example.size, listOf(written.displayWidth.toDouble(), written.displayHeight.toDouble()))
             assertEquals(Turn(), written.turn)
-            assertEquals(1920, writtenVideo(video(90), edit, keepOriginal = true).displayWidth)
+            assertEquals(1920, writtenVideo(video(90), 2500L, edit, keepOriginal = true).displayWidth)
         }
     }
 
     @Test
     fun theLimitsAreThoseOfTheTurnedShape() {
         val wide = video(width = 2208, height = 1242)
-        assertEquals(2208, writtenVideo(wide, ClipEdit(), false).displayWidth)
+        assertEquals(2208, writtenVideo(wide, 2500L, ClipEdit(), false).displayWidth)
         // A tall picture may only be 1920 high.
-        val tall = writtenVideo(wide, ClipEdit(turn = Turn(1)), false)
-        assertEquals(LockScreen.smallerSize(1242, 2208), PixelSize(tall.displayWidth, tall.displayHeight))
+        val tall = writtenVideo(wide, 2500L, ClipEdit(turn = Turn(1)), false)
+        assertEquals(neededAdaptation(video(width = 1242, height = 2208).facts()).size?.let(::PixelSize), PixelSize(tall.displayWidth, tall.displayHeight))
         assertEquals(1920, tall.displayHeight)
     }
 
@@ -145,6 +147,31 @@ class TurnTest {
         assertEquals(ClipEdit(), ClipEdit().flipped().flipped())
         val collage = ClipEdit(collageVideos = listOf(video()), panels = List(3) { PanelFraming(1.2, 0.1) }).flipped()
         assertEquals(listOf(-0.1, 0.1, 0.1), collage.panels.map { it.offsetX })
+    }
+
+    @Test
+    fun eachVideoOfACollageTurnsByItself() {
+        val rest = PanelFraming(1.5, 0.2, -0.1, coverSec = 0.7)
+        val edit = ClipEdit(collageVideos = List(2) { video() }, panels = List(3) { rest })
+        for (panel in 0..2) {
+            val rotated = edit.rotated(video(), panel)
+            assertEquals(List(3) { if (it == panel) Turn(1) else Turn() }, (0..2).map(rotated::turnOf))
+            // The size and the rest frame stay, the position starts again.
+            val framing = rotated.framingOf(panel)
+            assertEquals(listOf(1.5, 0.0, 0.0, 0.7), listOf(framing.zoom, framing.offsetX, framing.offsetY, framing.coverSec))
+            val shown = rotated.shownVideos(video())
+            for (index in 0..2) {
+                assertEquals(index == panel, shown[index].displayWidth == video().displayHeight)
+                if (index != panel) assertEquals(rest, rotated.framingOf(index))
+            }
+            // Turning four times or flipping twice gives the picture back, also when it is mirrored.
+            val flipped = edit.flipped(panel)
+            assertEquals(Turn(0, true), flipped.turnOf(panel))
+            assertEquals(-0.2, flipped.framingOf(panel).offsetX, 1e-9)
+            assertEquals(edit, flipped.flipped(panel))
+            assertEquals(Turn(3, true), flipped.rotated(video(), panel).turnOf(panel))
+            assertEquals(Turn(), (1..4).fold(edit) { one, _ -> one.rotated(video(), panel) }.turnOf(panel))
+        }
     }
 
     @Test

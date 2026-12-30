@@ -1,98 +1,48 @@
 package com.livephotostudio.bridge.domain
 
+import com.livephotostudio.core.FixedClip
+import com.livephotostudio.core.FrameMotion
+import com.livephotostudio.core.RuleCheck
+import com.livephotostudio.core.RuleReport
+import com.livephotostudio.core.Verdict
+import com.livephotostudio.core.evaluateClip
+import com.livephotostudio.core.evaluateFinished
+import com.livephotostudio.core.fixForLockScreen
+import com.livephotostudio.core.timedClip
 import java.util.Locale
+import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
 /**
- * Pure Kotlin domain models and trim/duration math for the standalone on-device Motion Photo Studio.
- * Contains zero Android framework imports so all logic is verified by fast JVM unit tests.
+ * Domain models and trim arithmetic of the on-device Motion Photo Studio. No Android framework imports, so everything is
+ * verified by fast JVM unit tests. Whether the iPhone Lock Screen moves a clip is decided by the Rust core.
  */
 object StudioTrimDefaults {
     const val MIN_CLIP_MS: Long = 500L
-    const val GOLDEN_MIN_MS: Long = 1500L
+    val GOLDEN_MIN_MS: Long = (LockScreen.LIMITS.idealMinSec * 1000).roundToLong()
     const val RECOMMENDED_CLIP_MS: Long = 2500L
-    const val MAX_CLIP_MS: Long = 3000L
+    val GOLDEN_MAX_MS: Long = (LockScreen.LIMITS.idealMaxSec * 1000).roundToLong()
+    /** The longest clip without Lock Fit, the same as on the iPhone. */
+    val MAX_CLIP_MS: Long = (ClipEdit.LIMITS.maxClipSec * 1000).roundToLong()
     const val RECOMMENDED_KEYFRAME_RATIO: Double = 0.75
 }
 
-enum class MotionDurationGrade {
-    GOLDEN,
-    SHORT,
-    TOO_SHORT,
-}
-
-enum class MotionPassVerdict {
-    PASS,
-    CAUTION,
-    FAIL,
-}
-
-enum class StudioCheckStatus {
-    PASS,
-    WARN,
-    FAIL,
-}
-
-enum class StudioCheckId {
-    DURATION,
-    FRAME_RATE,
-    MAIN_FRAME,
-    COVER_LEADIN,
-    IPHONE_RESOLUTION,
-    DATA_RATE,
-    CONDENSE,
-    MOTION,
-}
-
-data class StudioReadinessCheck(
-    val id: StudioCheckId,
-    val status: StudioCheckStatus,
-)
-
-data class StudioReadinessReport(
-    val verdict: MotionPassVerdict,
-    val score: Int,
-    val androidGalleryPass: Boolean,
-    val iphoneLockScreenPass: Boolean,
-    val checks: List<StudioReadinessCheck>,
+/**
+ * The answer of the Rust core for a clip, with the numbers its texts mention: the video as it is written, and the length and
+ * main frame of the finished clip.
+ */
+data class StudioReadiness(
+    private val report: RuleReport,
+    val written: StudioVideoInfo,
+    val lengthSec: Double,
+    val coverSec: Double,
 ) {
-    /** The report with the measured smoothness. [repaired] clips are written without their repeated frames. */
-    fun adding(motion: FrameMotion, repaired: Boolean): StudioReadinessReport {
-        val status = motion.smoothed?.status.takeIf { repaired } ?: motion.status
-        return copy(
-            score = maxOf(0, score - FrameMotion.penalty(status)),
-            verdict = when {
-                status == StudioCheckStatus.FAIL -> MotionPassVerdict.FAIL
-                status == StudioCheckStatus.WARN && verdict == MotionPassVerdict.PASS -> MotionPassVerdict.CAUTION
-                else -> verdict
-            },
-            iphoneLockScreenPass = iphoneLockScreenPass && status == StudioCheckStatus.PASS,
-            checks = checks + StudioReadinessCheck(StudioCheckId.MOTION, status),
-        )
-    }
+    val verdict: Verdict get() = report.verdict
+    val score: Int get() = report.score
+    val checks: List<RuleCheck> get() = report.checks
 
-    fun addingCondense(speed: Double): StudioReadinessReport {
-        val status = when {
-            speed > 8.0 -> StudioCheckStatus.FAIL
-            speed > 4.0 -> StudioCheckStatus.WARN
-            else -> StudioCheckStatus.PASS
-        }
-        val penalty = when (status) {
-            StudioCheckStatus.FAIL -> 40
-            StudioCheckStatus.WARN -> 15
-            StudioCheckStatus.PASS -> 0
-        }
-        return copy(
-            score = maxOf(0, score - penalty),
-            verdict = when {
-                status == StudioCheckStatus.FAIL -> MotionPassVerdict.FAIL
-                status == StudioCheckStatus.WARN && verdict == MotionPassVerdict.PASS -> MotionPassVerdict.CAUTION
-                else -> verdict
-            },
-            iphoneLockScreenPass = iphoneLockScreenPass && status != StudioCheckStatus.FAIL,
-            checks = checks + StudioReadinessCheck(StudioCheckId.CONDENSE, status),
-        )
-    }
+    /** Pictures before the main frame, counted at 30 a second when the frame rate is not known. */
+    val leadInFrames: Int get() = (coverSec * if (written.fps > 0) written.fps else 30.0).roundToInt()
 }
 
 data class StudioVideoInfo(
@@ -138,7 +88,6 @@ data class StudioTrimPlan(
     val startMs: Long,
     val clipDurationMs: Long,
     val keyframeMs: Long,
-    val durationGrade: MotionDurationGrade,
 ) {
     val endMs: Long get() = startMs + clipDurationMs
 
@@ -146,7 +95,7 @@ data class StudioTrimPlan(
 
     val keyframeOffsetSec: Double get() = keyframeOffsetMs / 1000.0
 
-    val isGoldenRange: Boolean get() = durationGrade == MotionDurationGrade.GOLDEN
+    val isGoldenRange: Boolean get() = clipDurationMs in StudioTrimDefaults.GOLDEN_MIN_MS..StudioTrimDefaults.GOLDEN_MAX_MS
 }
 
 data class StudioCreatedResult(
@@ -156,13 +105,13 @@ data class StudioCreatedResult(
     val localCopyPath: String,
     val relativePath: String,
     val fileSizeBytes: Long,
-    val videoPayloadBytes: Int,
+    val videoPayloadBytes: Long,
     val durationMs: Long,
     val width: Int,
     val height: Int,
     val keyframeOffsetMs: Long,
     val readinessScore: Int = 100,
-    val passVerdict: MotionPassVerdict = MotionPassVerdict.PASS,
+    val passVerdict: Verdict = Verdict.PASS,
     /** false when the video was copied as it is. */
     val encoded: Boolean = false,
 )
@@ -185,26 +134,11 @@ data class RecentHistoryItem(
     val source: RecentItemSource,
     val hasSamsungSeft: Boolean = true,
     val readinessScore: Int = 100,
-    val passVerdict: MotionPassVerdict = MotionPassVerdict.PASS,
+    val passVerdict: Verdict = Verdict.PASS,
 )
 
 /**
- * Classifies a clip duration against the golden Motion Photo / Lock Screen range (1500..3000 ms).
- */
-fun classifyMotionDuration(clipDurationMs: Long): MotionDurationGrade = when {
-    clipDurationMs in StudioTrimDefaults.GOLDEN_MIN_MS..StudioTrimDefaults.MAX_CLIP_MS -> {
-        MotionDurationGrade.GOLDEN
-    }
-    clipDurationMs >= StudioTrimDefaults.MIN_CLIP_MS -> {
-        MotionDurationGrade.SHORT
-    }
-    else -> {
-        MotionDurationGrade.TOO_SHORT
-    }
-}
-
-/**
- * Pure math helper clamping start, duration (500..3000 ms when video allows), and cover keyframe
+ * Pure math helper clamping start, duration (from 500 ms to [longestMs], when the video allows), and cover keyframe
  * inside `[startMs, endMs]`.
  */
 fun clampTrimWindow(
@@ -212,6 +146,7 @@ fun clampTrimWindow(
     startMs: Long,
     clipDurationMs: Long,
     keyframeMs: Long,
+    longestMs: Long = StudioTrimDefaults.MAX_CLIP_MS,
 ): StudioTrimPlan {
     val safeDuration = durationMs.coerceAtLeast(0L)
     if (safeDuration == 0L) {
@@ -220,11 +155,10 @@ fun clampTrimWindow(
             startMs = 0L,
             clipDurationMs = 0L,
             keyframeMs = 0L,
-            durationGrade = MotionDurationGrade.TOO_SHORT,
         )
     }
 
-    val maxClip = minOf(safeDuration, StudioTrimDefaults.MAX_CLIP_MS)
+    val maxClip = minOf(safeDuration, longestMs)
     val minClip = minOf(safeDuration, StudioTrimDefaults.MIN_CLIP_MS)
     val clampedClip = clipDurationMs.coerceIn(minClip, maxClip)
 
@@ -238,7 +172,6 @@ fun clampTrimWindow(
         startMs = clampedStart,
         clipDurationMs = clampedClip,
         keyframeMs = clampedKeyframe,
-        durationGrade = classifyMotionDuration(clampedClip),
     )
 }
 
@@ -263,131 +196,51 @@ fun recommendedTrimWindow(durationMs: Long, startMs: Long = 0L): StudioTrimPlan 
     )
 }
 
-/** Pictures before the main frame, counted at 30 a second when the frame rate is not known. */
-fun leadInFrames(video: StudioVideoInfo, plan: StudioTrimPlan): Double =
-    plan.keyframeOffsetSec * if (video.fps > 0) video.fps else 30.0
-
 /** What a finished moving photo holds, and how it would do on the iPhone Lock Screen. */
 data class PhotoCheck(
     val video: StudioVideoInfo,
     val plan: StudioTrimPlan,
     val motion: FrameMotion?,
-    val report: StudioReadinessReport,
+    val report: StudioReadiness,
 )
 
 /** Judges a finished moving photo. The whole video is the clip. A photo that does not say where its main frame is uses the middle. */
 fun checkFinishedPhoto(video: StudioVideoInfo, coverUs: Long, motion: FrameMotion?): PhotoCheck {
     val length = video.durationMs
     val main = if (coverUs < 0) length / 2 else (coverUs / 1000).coerceIn(0L, length)
-    val plan = StudioTrimPlan(length, 0L, length, main, classifyMotionDuration(length))
-    val report = evaluateStudioReadiness(video, plan)
-    return PhotoCheck(video, plan, motion, if (motion == null) report else report.adding(motion, repaired = false))
+    return PhotoCheck(video, StudioTrimPlan(length, 0L, length, main), motion, evaluateFinishedVideo(video, main / 1000.0, motion, isRepaired = false))
 }
 
-/** The clip after "Fix for iPhone": only the values that miss the rules change. */
-fun fixedTrimWindow(video: StudioVideoInfo, plan: StudioTrimPlan): StudioTrimPlan {
-    val length = if (plan.isGoldenRange) plan.clipDurationMs else minOf(StudioTrimDefaults.RECOMMENDED_CLIP_MS, video.durationMs)
-    val start = plan.startMs.coerceAtMost((video.durationMs - length).coerceAtLeast(0L))
-    val moved = clampTrimWindow(video.durationMs, start, length, plan.keyframeMs)
-    if (leadInFrames(video, moved) >= 13.5) return moved
-    val main = start + (length * StudioTrimDefaults.RECOMMENDED_KEYFRAME_RATIO).roundToLong()
-    return clampTrimWindow(video.durationMs, start, length, main)
-}
+/** Judges a video that was written. [isRepaired] when its repeated frames were left out. */
+fun evaluateFinishedVideo(video: StudioVideoInfo, coverSec: Double, motion: FrameMotion?, isRepaired: Boolean) = StudioReadiness(
+    evaluateFinished(video.facts(), coverSec, motion, isRepaired, forAndroid = true), video, video.durationMs / 1000.0, coverSec,
+)
 
-/**
- * Evaluates both Android Gallery (Samsung SEFT + Google XMP) readiness and cross-platform
- * iPhone Lock Screen transfer readiness (1.5–3.0s duration, >=0.45s cover lead-in, size).
- */
+/** Judges a clip as it will be written. [motion] is added once it was measured. */
 fun evaluateStudioReadiness(
     video: StudioVideoInfo,
     plan: StudioTrimPlan,
-): StudioReadinessReport {
-    var score = 100
-    val checks = mutableListOf<StudioReadinessCheck>()
-
-    // 1. Duration check
-    val durationStatus = when (plan.durationGrade) {
-        MotionDurationGrade.GOLDEN -> StudioCheckStatus.PASS
-        MotionDurationGrade.SHORT -> {
-            score = (score - 15).coerceAtLeast(0)
-            StudioCheckStatus.WARN
-        }
-        MotionDurationGrade.TOO_SHORT -> {
-            score = (score - 40).coerceAtLeast(0)
-            StudioCheckStatus.FAIL
-        }
-    }
-    checks.add(StudioReadinessCheck(StudioCheckId.DURATION, durationStatus))
-
-    // 2. Frame rate, when the file says it
-    val rateStatus = when {
-        video.fps <= 0.0 -> null
-        video.fps < LockScreen.MIN_FPS -> {
-            score = (score - 25).coerceAtLeast(0)
-            StudioCheckStatus.WARN
-        }
-        video.fps > LockScreen.MAX_FPS + 0.5 -> {
-            score = (score - 10).coerceAtLeast(0)
-            StudioCheckStatus.WARN
-        }
-        else -> StudioCheckStatus.PASS
-    }
-    rateStatus?.let { checks.add(StudioReadinessCheck(StudioCheckId.FRAME_RATE, it)) }
-
-    // 3. The trim controls keep the main frame inside the clip
-    checks.add(StudioReadinessCheck(StudioCheckId.MAIN_FRAME, StudioCheckStatus.PASS))
-
-    // 4. Frames before the main frame, which the iPhone Lock Screen needs to settle
-    val leadIn = leadInFrames(video, plan)
-    val leadinStatus = when {
-        leadIn >= 13.5 -> StudioCheckStatus.PASS
-        leadIn >= 8.0 -> {
-            score = (score - 15).coerceAtLeast(0)
-            StudioCheckStatus.WARN
-        }
-        else -> {
-            score = (score - 40).coerceAtLeast(0)
-            StudioCheckStatus.FAIL
-        }
-    }
-    checks.add(StudioReadinessCheck(StudioCheckId.COVER_LEADIN, leadinStatus))
-
-    // 5. Cross-platform iPhone Lock Screen resolution cap: 1920 for pictures narrower than 3:4, otherwise 2208
-    val withinIphoneCap = LockScreen.smallerSize(video.displayWidth, video.displayHeight) == null
-    val resStatus = if (withinIphoneCap) {
-        StudioCheckStatus.PASS
-    } else {
-        score = (score - 15).coerceAtLeast(0)
-        StudioCheckStatus.WARN
-    }
-    checks.add(StudioReadinessCheck(StudioCheckId.IPHONE_RESOLUTION, resStatus))
-
-    // 6. Data rate. Like the size it stops only the iPhone, so it warns
-    val isTooHeavy = LockScreen.isTooHeavy(video)
-    if (isTooHeavy) score = (score - 15).coerceAtLeast(0)
-    checks.add(StudioReadinessCheck(StudioCheckId.DATA_RATE, if (isTooHeavy) StudioCheckStatus.WARN else StudioCheckStatus.PASS))
-
-    val androidPass = plan.clipDurationMs >= StudioTrimDefaults.MIN_CLIP_MS
-    val iphonePass = durationStatus == StudioCheckStatus.PASS &&
-        leadinStatus == StudioCheckStatus.PASS &&
-        rateStatus != StudioCheckStatus.WARN &&
-        withinIphoneCap &&
-        !isTooHeavy
-
-    val hasFail = checks.any { it.status == StudioCheckStatus.FAIL }
-    val verdict = when {
-        !androidPass || hasFail -> MotionPassVerdict.FAIL
-        !iphonePass || score < 85 -> MotionPassVerdict.CAUTION
-        else -> MotionPassVerdict.PASS
-    }
-
-    return StudioReadinessReport(
-        verdict = verdict,
-        score = score,
-        androidGalleryPass = androidPass,
-        iphoneLockScreenPass = iphonePass,
-        checks = checks,
+    edit: ClipEdit = ClipEdit(),
+    keepOriginal: Boolean = false,
+    motion: FrameMotion? = null,
+): StudioReadiness {
+    val clip = timedClip(edit.timing(plan.clipDurationMs / 1000.0, plan.keyframeOffsetSec))
+    val report = evaluateClip(
+        edit.turned(video).facts(), plan.startMs / 1000.0, plan.clipDurationMs / 1000.0, plan.keyframeMs / 1000.0,
+        edit.choices(keepOriginal), motion,
     )
+    return StudioReadiness(report, writtenVideo(video, plan.clipDurationMs, edit, keepOriginal), clip.duration, clip.cover)
+}
+
+/** What "Fix for iPhone" changes: only the values that miss the rules. */
+fun lockScreenFix(video: StudioVideoInfo, plan: StudioTrimPlan, edit: ClipEdit, keepOriginal: Boolean): FixedClip = fixForLockScreen(
+    edit.turned(video).facts(), plan.startMs / 1000.0, plan.clipDurationMs / 1000.0, plan.keyframeMs / 1000.0, edit.choices(keepOriginal),
+)
+
+/** The clip after a [lockScreenFix]. */
+fun fixedTrimWindow(video: StudioVideoInfo, fix: FixedClip, edit: ClipEdit): StudioTrimPlan {
+    fun ms(seconds: Double) = (seconds * 1000).roundToLong()
+    return clampTrimWindow(video.durationMs, ms(fix.startSec), ms(fix.durationSec), ms(fix.keyframeSec), edit.longestClipMs)
 }
 
 /**

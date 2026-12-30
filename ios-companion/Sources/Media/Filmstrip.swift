@@ -1,9 +1,9 @@
 @preconcurrency import AVFoundation
 import UIKit
 
-/// Small pictures of a whole video, spread evenly, for the bar below the trimmer.
+/// Small pictures of a whole video, spread evenly, for the track of the trimmer.
 enum Filmstrip {
-    static let count = 10
+    static let count = 20
 
     /// Hands out one picture at a time. Ends early when the task is cancelled; a picture that cannot be read is skipped.
     static func read(_ url: URL, durationSec: Double, onPicture: @MainActor (Int, UIImage) -> Void) async {

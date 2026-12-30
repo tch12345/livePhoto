@@ -51,10 +51,13 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       # Without a real clip the end-to-end test skips itself and still reports a pass.
       - name: Make a test video
-        run: swift .github/scripts/make-test-clip.swift "$RUNNER_TEMP/clip.mov"
+        run: |
+          swift .github/scripts/make-test-clip.swift "$RUNNER_TEMP/clip.mov"
+          swift .github/scripts/make-test-clip.swift "$RUNNER_TEMP/hdr.mov" hdr
       - name: Run all tests
         run: |
           export LP_BLACKBOX_VIDEO="$RUNNER_TEMP/clip.mov" LP_BLACKBOX_OUT="$RUNNER_TEMP/out"
+          export LP_BLACKBOX_HDR_VIDEO="$RUNNER_TEMP/hdr.mov"
           cargo test --locked --workspace
           test -s "$RUNNER_TEMP/out/clip.heic"
           test -s "$RUNNER_TEMP/out/clip.mov"
@@ -67,13 +70,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: bash ios-companion/Tests/run.sh
       - run: bash packaging/build-ios-ipa.sh
 
   android:
-    name: Android unit tests
+    name: Android unit tests and build
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -85,7 +89,8 @@ jobs:
       - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
         with:
           gradle-version: 8.13
-      - run: gradle --no-daemon testDebugUnitTest
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: gradle --no-daemon testDebugUnitTest assembleDebug
         working-directory: android-companion
 
   windows:

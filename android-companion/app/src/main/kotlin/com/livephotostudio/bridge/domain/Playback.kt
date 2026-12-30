@@ -1,40 +1,14 @@
 package com.livephotostudio.bridge.domain
 
+import com.livephotostudio.core.Playback
 import kotlin.math.max
 import kotlin.math.min
 
-/**
- * In which direction a clip plays. The clip keeps its length and the time of its main frame, without its sound.
- * The same rules as `Playback` in crates/livephoto-core, tested with `spec/adjustments.json`.
- */
-enum class Playback(val id: String) {
-    FORWARD("forward"),
-    REVERSE("reverse"),
-
-    /** Forward through the first half of the clip, then the same way back. */
-    BOUNCE("boomerang");
-
-    /**
-     * Which frame is shown when: pairs of (place in [times], time in the new clip). [times] are the moments at which the
-     * frames of a clip of [length] seconds are shown, in order.
-     */
-    fun plan(times: List<Double>, length: Double): List<Pair<Int, Double>> = when (this) {
-        FORWARD -> times.mapIndexed { index, time -> index to time }
-        // A frame starts, counted from the end, when it used to make way for the next one.
-        REVERSE -> times.indices.reversed().map { it to max(0.0, length - (times.getOrNull(it + 1) ?: length)) }
-        // Turns on a real frame, which is shown only once, so the turn does not stutter.
-        BOUNCE -> {
-            val turn = times.indexOfLast { it <= length / 2 + 0.001 }
-            (0..turn).map { it to times[it] } + (0 until turn).reversed().map { it to 2 * times[turn] - times[it] }
-        }
-    }
-
-    /** About which moment of the source is shown at a moment of the clip, while a finger moves or for a drawing. */
-    fun sourceMoment(time: Double, length: Double): Double = when (this) {
-        FORWARD -> time
-        REVERSE -> max(0.0, length - time)
-        BOUNCE -> min(time, max(0.0, length - time))
-    }
+/** About which moment of the source is shown at a moment of the clip, while a finger moves or for a drawing. */
+fun Playback.sourceMoment(time: Double, length: Double): Double = when (this) {
+    Playback.FORWARD -> time
+    Playback.REVERSE -> max(0.0, length - time)
+    Playback.BOOMERANG -> min(time, max(0.0, length - time))
 }
 
 /** The places a small preview draws: no two closer than [shortestStep]. The last one is the main frame and always there. */

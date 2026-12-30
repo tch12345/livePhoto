@@ -33,7 +33,7 @@ Built natively for both **iPhone** (`TabView`) and **iPad** (`NavigationSplitVie
 
 ---
 
-**Rotate and flip** (under Framing) turn the main video; it is encoded once and keeps its sound.
+**Rotate and flip** (under Framing) turn the video, in a collage the selected one; it is encoded once and keeps its sound.
 
 **Undo and Redo** cover trimming, the main frame, framing, collage, motion and "Keep original video" (⌘Z and ⇧⌘Z on a keyboard).
 
@@ -63,7 +63,7 @@ Atomically persists recent Studio creations and Android/PC imports in `Applicati
 
 ## Architecture & Source Layout
 
-Zero third-party packages — pure Apple iOS/iPadOS 16+ frameworks (`SwiftUI`, `UIKit`, `AVFoundation`, `CoreGraphics`, `CoreImage`, `CoreMedia`, `CoreVideo`, `ImageIO`, `UniformTypeIdentifiers`, `Network`, `Photos`, `PhotosUI`, `Darwin`):
+No third-party Swift packages. The Lock Screen rules, the framing and timing maths, the audit, the Android Motion Photo files, uneven motion, the best moment and the read size come from Rust (`crates/livephoto-ffi`, built by `packaging/build-ios-ipa.sh`); everything else is pure Apple iOS/iPadOS 16+ frameworks (`SwiftUI`, `UIKit`, `AVFoundation`, `CoreGraphics`, `CoreImage`, `CoreMedia`, `CoreVideo`, `ImageIO`, `UniformTypeIdentifiers`, `Network`, `Photos`, `PhotosUI`, `Darwin`):
 
 ```text
 ios-companion/
@@ -75,18 +75,18 @@ ios-companion/
     ├── Models/
     │   ├── BridgeModels.swift             # Transfer models, manifest, active session & CompanionError
     │   ├── Playback.swift                 # Direction of the clip and the order of its frames
-    │   ├── BestMoment.swift               # Which part of a long video is worth a Live Photo
+    │   ├── FrameSchedule.swift            # New times for the frames when repeated ones are left out
+    │   ├── PreviewPace.swift              # Which moment is on screen when, while the preview plays
     │   ├── SourceInfo.swift               # Date, place and camera of the video: what counts as known
-    │   ├── ClipEdit.swift                 # Framing, collage and motion curve maths, shared with the desktop app
-    │   └── WallpaperReadiness.swift       # Pure-Foundation Lock Screen readiness rules & AutoAdjustPlan
+    │   ├── ClipEdit.swift                 # What the user changed; the maths is in the Rust core
+    │   └── WallpaperReadiness.swift       # Words for the answers of the Rust core & AutoAdjustPlan
     ├── Storage/
+    │   ├── ExportJournal.swift            # Tells the user after iOS closed the app during an export
     │   └── RecentStore.swift              # Atomic recent.json persistence & cached Live Photo pairs
-    ├── Codec/
-    │   └── MotionPhotoCodec.swift         # Pure-Swift XMP v2+v1 & Samsung SEFT MotionPhoto_Data codec
     ├── Media/
     │   ├── ImageEncoder.swift             # Clean single-stream JPEG, thumbnails & MakerApple["17"]
     │   ├── SourceInfoFiles.swift          # Reads them and writes EXIF, GPS and QuickTime items
-    │   ├── MomentScanner.swift            # Reads the first minute in small gray pictures for BestMoment
+    │   ├── MomentScanner.swift            # Reads the first minute in small gray pictures for the best moment (Rust)
     │   ├── LivePhotoTools.swift           # GIF, single pictures, files to share, another cover
     │   ├── PhotosSaver.swift              # Adds a finished pair to Photos with its date and place
     │   ├── Filmstrip.swift                # Small pictures of the whole video for the trimmer

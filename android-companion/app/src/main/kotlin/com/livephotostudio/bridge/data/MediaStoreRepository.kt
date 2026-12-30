@@ -8,13 +8,15 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.provider.OpenableColumns
-import com.livephotostudio.bridge.codec.JpegDates
-import com.livephotostudio.bridge.codec.MotionPhotoCodec
-import com.livephotostudio.bridge.codec.MotionPhotoInfo
+import com.livephotostudio.bridge.codec.photoDates
 import com.livephotostudio.bridge.domain.MediaRepository
 import com.livephotostudio.bridge.domain.PickedMedia
 import com.livephotostudio.bridge.domain.SavedMedia
 import com.livephotostudio.bridge.domain.TransferProtocol
+import com.livephotostudio.core.MotionPhotoInfo
+import com.livephotostudio.core.PhotoFileException
+import com.livephotostudio.core.inspectMotionPhoto
+import com.livephotostudio.core.setPhotoDates
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -33,7 +35,13 @@ class MediaStoreRepository(
     companion object {
         const val GALLERY_SUBFOLDER = "LivePhotoStudio"
         private const val COPY_BUFFER_BYTES = 64 * 1024
-        private const val MAX_INSPECT_BYTES = 120L * 1024L * 1024L
+    }
+
+    /** null for a photo that does not move. Reads only small pieces of the file, however long its video is. */
+    private fun motionInfo(file: File): MotionPhotoInfo? = try {
+        inspectMotionPhoto(file.path)
+    } catch (_: PhotoFileException) {
+        null
     }
 
     override suspend fun inspectMedia(uriString: String): PickedMedia =
@@ -46,8 +54,8 @@ class MediaStoreRepository(
                 val mimeType = guessMimeType(displayName)
                 val isVideo = mimeType.startsWith("video/", ignoreCase = true)
                 val isJpeg = mimeType.equals("image/jpeg", ignoreCase = true)
-                val motionInfo = if (isJpeg && localFile.isFile && sizeBytes in 1L..MAX_INSPECT_BYTES) {
-                    MotionPhotoCodec.inspectOrNull(localFile.readBytes())
+                val motionInfo = if (isJpeg && sizeBytes > 0L) {
+                    motionInfo(localFile)
                 } else {
                     null
                 }
@@ -91,11 +99,13 @@ class MediaStoreRepository(
                 displayName.endsWith(".jpeg", ignoreCase = true)
 
             var motionInfo: MotionPhotoInfo? = null
-            if (isJpeg && (sizeBytes <= 0L || sizeBytes <= MAX_INSPECT_BYTES)) {
-                val bytes = resolver.openInputStream(uri)?.use { it.readBytes() }
-                if (bytes != null) {
-                    if (sizeBytes <= 0L) sizeBytes = bytes.size.toLong()
-                    motionInfo = MotionPhotoCodec.inspectOrNull(bytes)
+            if (isJpeg) {
+                val copy = copyToTempFile(uriString, "inspect_")
+                try {
+                    sizeBytes = copy.length()
+                    motionInfo = motionInfo(copy)
+                } finally {
+                    copy.delete()
                 }
             } else if (sizeBytes < 0L) {
                 sizeBytes = resolver.openAssetFileDescriptor(uri, "r")?.use { it.length } ?: 0L
@@ -149,13 +159,9 @@ class MediaStoreRepository(
             throw IOException("Downloaded file is empty")
         }
         // The app's own temporary copy, never a file of the user.
-        JpegDates.setToNow(sourceFile)
+        setPhotoDates(sourceFile.path, photoDates())
 
-        val motionInfo = if (sourceFile.length() <= MAX_INSPECT_BYTES) {
-            MotionPhotoCodec.inspectOrNull(sourceFile.readBytes())
-        } else {
-            null
-        }
+        val motionInfo = motionInfo(sourceFile)
 
         val finalFilename = TransferProtocol.ensureMotionPhotoFilename(
             rawName = suggestedFilename,

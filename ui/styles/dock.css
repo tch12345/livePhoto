@@ -136,6 +136,12 @@
   flex-shrink: 0;
 }
 
+.turn-buttons {
+  display: inline-flex;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
 .turn-btn {
   display: inline-flex;
   align-items: center;
@@ -154,8 +160,8 @@
 }
 
 /* The size and position of a single video do nothing in a collage. */
-.dock-framing-top[inert] {
-  opacity: 0.4;
+.dock-framing-top[hidden] {
+  display: none;
 }
 
 .screen-fit-cards {
@@ -340,6 +346,17 @@
   object-fit: fill;
 }
 
+/* All panels in one picture, exactly as exported. */
+.collage-movie {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  pointer-events: none;
+}
+
+.collage-movie[hidden],
 .collage-panel video[hidden] {
   display: none;
 }

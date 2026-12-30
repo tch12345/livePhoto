@@ -2,6 +2,10 @@ package com.livephotostudio.bridge.codec
 
 import com.livephotostudio.bridge.domain.Place
 import com.livephotostudio.bridge.domain.SourceInfo
+import com.livephotostudio.core.PhotoDates
+import com.livephotostudio.core.setPhotoDates
+import com.livephotostudio.core.writeMotionPhoto
+import kotlin.io.path.createTempDirectory
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertSame
@@ -12,6 +16,20 @@ import java.nio.ByteBuffer
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+
+/** What the app makes of a cover and a video. */
+internal fun movingPhoto(cover: ByteArray, video: ByteArray, mainFrameSec: Double): ByteArray {
+    val folder = createTempDirectory("photo").toFile()
+    try {
+        val (photo, movie, made) = listOf("photo.jpg", "video.mp4", "made.jpg").map { File(folder, it) }
+        photo.writeBytes(cover)
+        movie.writeBytes(video)
+        writeMotionPhoto(photo.path, movie.path, mainFrameSec, null, made.path)
+        return made.readBytes()
+    } finally {
+        folder.deleteRecursively()
+    }
+}
 
 class PhotoExifTest {
     private val jfif = byteArrayOf(-1, 0xE0.toByte(), 0, 16) + "JFIF\u0000".toByteArray() + ByteArray(9)
@@ -74,8 +92,14 @@ class PhotoExifTest {
         // The rest of the picture stays as it was.
         assertArrayEquals(jpeg.copyOfRange(2, jpeg.size), photo.copyOfRange(photo.size - jpeg.size + 2, photo.size))
         // Saving the photo finds these dates and can set them.
-        assertTrue(JpegDates.set(photo, "2027:01:02 03:04:05", "+08:00"))
-        assertEquals("2027:01:02 03:04:05", read(photo)[0x9003])
+        val file = File.createTempFile("dates", ".jpg")
+        try {
+            file.writeBytes(photo)
+            setPhotoDates(file.path, PhotoDates("2027:01:02 03:04:05", "+08:00"))
+            assertEquals("2027:01:02 03:04:05", read(file.readBytes())[0x9003])
+        } finally {
+            file.delete()
+        }
     }
 
     @Test
@@ -99,16 +123,13 @@ class PhotoExifTest {
     fun theMovingPhotoStaysRight() {
         val video = byteArrayOf(0, 0, 0, 16) + "ftypmp42".toByteArray() + ByteArray(200) { it.toByte() }
         val cover = PhotoExif.adding(sydney, jpeg, now)
-        val photo = MotionPhotoCodec.build(cover, video, 1.5)
-        val parts = MotionPhotoCodec.extract(photo)
-        assertArrayEquals(video, parts.videoBytes)
-        assertEquals(1_500_000L, parts.presentationTimestampUs)
+        val photo = movingPhoto(cover, video, 1.5)
         assertEquals(sydney.make, read(photo)[0x010F])
         val text = String(photo, Charsets.ISO_8859_1)
         assertTrue(text.indexOf("Exif") < text.indexOf("http://ns.adobe.com/xap"))
         assertTrue("Item:Length=\"${video.size + 75}\"" in text && "Item:Padding=\"24\"" in text)
         // The trailer after the picture does not depend on the EXIF data.
-        val plain = MotionPhotoCodec.build(jpeg, video, 1.5)
+        val plain = movingPhoto(jpeg, video, 1.5)
         val trailer = video.size + 24 + 75
         assertArrayEquals(plain.copyOfRange(plain.size - trailer, plain.size), photo.copyOfRange(photo.size - trailer, photo.size))
     }
@@ -118,6 +139,6 @@ class PhotoExifTest {
     fun writesAFileForOtherPrograms() {
         val file = File(System.getenv("LP_KEEP_EXIF") ?: return)
         val video = byteArrayOf(0, 0, 0, 16) + "ftypmp42".toByteArray() + ByteArray(200)
-        file.writeBytes(MotionPhotoCodec.build(PhotoExif.adding(sydney, file.readBytes(), now), video, 1.5))
+        file.writeBytes(movingPhoto(PhotoExif.adding(sydney, file.readBytes(), now), video, 1.5))
     }
 }

@@ -39,22 +39,31 @@ Each of these cost time once. Do not undo the fixes.
 | **Cover between two frames on the Mac** | Until v0.7.1 the Mac wrote `still-image-time` at the chosen moment, which lay beside a frame in 12 of 16 exports. The cover now is the frame on screen at that moment, and its time is rounded **down** to 1/600 s. Do not round to nearest |
 | **An iPhone's own photo breaks our rules** | A real iPhone 17 Pro Max Live Photo averages 22.6 fps and has its still 36.7 ms from the nearest frame. Below 24 fps, a cover between frames and a missing date only warn. Only a cover up to 1 ms late (the rounding bug above) fails |
 | **Audit names** | Found in macOS 27.3: `settlingEffectInvalidTimeRange`, `…LivePhotoKeyFrameTimeOutOfBoundFailure`, `…FRCGatingFailure`, `…MetadataIntegrityFailure`, `…VideoQualityGatingFailure`. Size, duration, frame rate and date have no Apple name, so they are `app…` checks. The names are Apple's, the thresholds are ours. Never invent a `settlingEffect…` name |
-| **QuickTime video inside an Android photo** | `prepare_mp4_bytes` must return an error rather than fall back to the `.mov` (brand `qt  `): the photo would not move |
+| **QuickTime video inside an Android photo** | `mp4_copy` (`transfer/android.rs`) must return an error rather than fall back to the `.mov` (brand `qt  `): the photo would not move |
 | **Apple's analyzer on the Mac is not complete** | In macOS 27.3 `+[VCPSettlingEffectAnalyzer getSettlingEffectTimeRange:]` always returns an invalid range, so it answers `settlingEffectInvalidTimeRange` even for an iPhone's own photo. The real algorithm is only in iOS. Never call the audit "the same as Apple" |
 | **Moving the picture or moving the crop** | A positive offset moves the picture right and down. FFmpeg's `crop` moves the window instead, so the sign is the opposite: `(iw-ow)/2 - offset`. With `+` the export moves the other way than the preview |
 | **Dragging inside a SwiftUI `ScrollView`** | The page scrolls away under the finger. Use `highPriorityGesture`, switch scrolling off while the finger is down, and keep that state in `@GestureState`: `onEnded` is not called when iOS cancels a touch, so scrolling would stay off. See `ClipTrimmer.swift` |
-| **The page jumped while dragging the 2D pad (iPhone)** | The whole-video bar in `ClipTrimmer` was shown or hidden by the clip length, which the pad changes, so everything below it moved under the finger. Never add or remove a view because of a value that is being dragged |
+| **The page jumped while dragging (iPhone)** | A bar was shown or hidden by the clip length, which the finger was changing, so everything below it moved. Never add or remove a view because of a value that is being dragged. The verdict line keeps one height in every state |
+| **The track jumped when a handle was released** | The view was centred on the clip again after every drag. It may move only to keep the handle in view, or when something else moved the clip (`trim_view_showing`, `trim_view_showing_clip`) |
+| **The phone buzzed all the time while trimming** | `selectionChanged()` ran for every frame. Tap only when a value of `TrimFeel` changes |
+| **A small preview squeezed the clock (iPhone)** | The Lock Screen drawing had fixed heights and pushed the phone out of shape. Draw it at one size and scale it |
 | **Rendering on Android** | Never call `eglTerminate`: the UI shares the display. Set `KEY_ROTATION` to 0 and rotate in the shader. Set `KEY_ALLOW_FRAME_DROP` to 0 and wait for every SurfaceTexture frame, or frames go missing |
 | **Cover in other colours than the movie** | The iPhone app took the cover from a BT.2020 source as it was, but encoded the movie in Rec. 709. The iPhone refused all of them ("Interpolation is gated (brightness)"). The cover of an encoded movie must come from the same decoded frame, in the same colours |
-| **Received Android photos were copied as they were** | A phone's own photo looks different from its video (brightness, crop), so iOS refused it ("gated (brightness)"), and shaky or long videos failed too. Every received photo was still marked "wallpaper ready". `LivePhotoAssembler` now uses `makePair` of the Studio with a frame of the video as the photo; the switch "Fit for Lock Screen" turns that off. Judged on an iPhone, 28 December 2026: old code 3 of 5 refused, new code 5 of 5 passed. Never write a second converter for a new way in |
+| **Received Android photos were copied as they were** | A phone's own photo looks different from its video (brightness, crop), so iOS refused it ("gated (brightness)"), and shaky or long videos failed too. Every received photo was still marked "wallpaper ready". `LivePhotoAssembler` now uses the Studio's own engine (`VideoStudioEngine`) with a frame of the video as the photo; the switch "Fit for Lock Screen" turns that off. Judged on an iPhone, 28 December 2026: old code 3 of 5 refused, new code 5 of 5 passed. Never write a second converter for a new way in |
 | **Metadata on a finer clock than the frames** | The iPhone app wrote `live-photo-info` at 60000 units a second and the frames at 600. A difference of 1/60000 s gave `settlingEffectMetadataIntegrityFailure`. Round both to the 600 clock first |
-| **A sent photo lands between old ones on Android** | Galleries sort by the EXIF date, and the copy kept the old date of the source. Every way to Android sets the dates to now, in the copy only: `set_jpeg_dates_to_now` (Mac, Windows), `encodeFullResJPEG` (iPhone), `JpegDates.kt` (when Android saves). A new way needs it too |
+| **A sent photo lands between old ones on Android** | Galleries sort by the EXIF date, and the copy kept the old date of the source. Every way to Android sets the dates to now, in the copy only: `PhotoDates` given to `write_motion_photo_file` (Mac, Windows, iPhone), `setPhotoDates` (when Android saves). A new way needs it too |
+| **A video that does not say its frame rate (Android)** | It counts as 0 fps, and the core would give such a video 30. Android must not encode a video again only for that: use `StudioVideoInfo.adaptation()`, not `neededAdaptation` |
+| **A name in Rust that Swift already has** | UniFFI makes global Swift functions in the app itself, so a method with the same name hides them. Give a new function in `crates/livephoto-ffi` a name that no Swift type uses |
 | **Score 100 beside a warning** | Uneven motion was added to the checks but not to the score. `score_penalty` in `spec/clip-repair.json` is the same for all apps |
 | **HDR encoded without a conversion** | The Windows app looked washed out. The usual tone mapping (hable, mobius) is much brighter than macOS. `to_sdr` in `crates/windows-bridge` and the shader in `GlFrames.kt` copy the curves measured from macOS: HLG light to the power of 0.402, PQ as a share of 205 nits to the power of 0.51 with softer highlights |
 | **Two exports in one second** | They shared one folder, so the second could replace the first. `move_entry_atomic` and the folder name now add a number |
 | **GIF header from ImageIO** | It writes `GIF87a` although pauses and repeating need `GIF89a`. `Extras.swift` corrects the header |
 | **Rust threads have no memory pool** | Until v0.8 every picture and video stayed in memory until the thread ended: 50 MB a video, conversions stopped for ever after 31 in a row, and covers failed with "Could not write the HEIC file". `consume_c_json` in `crates/macos-bridge` opens a pool around every call. Call Swift only through it |
 | **A Live Photo with another cover** | iOS compares cover and movie, which nothing here can judge. Such a copy is `new_cover` and never "ready" |
+| **`AVAssetReader` keeps 19 pictures of a video** | It decodes ahead: 480 MB for one 4K video, 1.5 GB for a collage, whatever the pixel format. `FrameDecoder.swift` (one file for the Mac and iPhone apps) reads compressed frames, decodes them one by one with VideoToolbox and draws each into its panel at once. Three 4K HDR videos went from 1630 to 450 MB in total and are not slower (30 December 2026, M4). Do not decode video for an export with `AVAssetReader` again, and do not keep a decoded frame: draw it, or ask for a copy (`format(isHDR:isDrawn:)`) |
+| **Decoder memory hides in another process** | On a Mac videos are decoded in `VTDecoderXPCService`, so the memory of our own process misses it: 102 MB here, 1530 MB there. An earlier fix (`FullRange`, "2156 MB became 149 MB") only moved the pictures over there. GitHub's virtual Mac counted 1249 to 1349 MB in the process itself. `blackbox_hdr_memory` adds both; never judge memory by `phys_footprint` of the app alone |
+| **Setting `player.rate` for every picture** | AVPlayer stopped for up to 0.25 s, and a 30 fps video showed 10 to 22 pictures instead of 14 to 29. `StudioPlayer` stretches the movie in a composition instead. Players of several videos also drift apart, so a collage is played as one movie. WebKit copes better, but change its speed only in steps (`setRate`) |
+| **Libraries for processors we do not build** | JNA brings x86 and MIPS versions. On such a phone the app would start without the Rust core and close. Keep `abiFilters` the same as the list in `build-mobile-core.sh` |
 | **FFmpeg `select='not(eq(n,...)+...)'` fails with `Cannot allocate memory` at ~100+ terms** | `libavutil/eval.c` parses a flat chain of ~100+ `+` operators recursively and aborts with `EINVAL`/`ENOMEM` (`Error while parsing expression ... Cannot allocate memory`), breaking 60 fps anime/2:1 clips with 100+ duplicate frames. Collapse consecutive dropped frames into `between(n,a,b)` and join terms with a balanced binary tree (`balanced_sum`) so AST depth stays `O(log N)` |
 
 ## Lock Screen metadata
@@ -75,7 +84,7 @@ The complete analyzer is only in iOS, but a small development app on a connected
 - With the limits above, 12 of 12 clips passed: 1080×1920, 1920×1080, 2208×1242, and 884×1920 framed with settling.
 - Shaky movement fails `settlingEffectFRCGatingFailure` ("deformation"). A shaky 360×480 clip passed at 0 of 10 cover positions as it was, 2 of 10
   enlarged to 720×960, 2 of 12 slowed only, and 20 of 20 enlarged and slowed (settling 0.4 and 0.8). The iPhone app does both for videos
-  below 960 pixels (`SmoothMotion.swift`). In its own final output one of 7 positions still failed. Small size alone is not the cause: a calm clip passed at 360×480.
+  below 960 pixels. In its own final output one of 7 positions still failed. Small size alone is not the cause: a calm clip passed at 360×480.
 - Curves, 28 December 2026, made by the iPhone app from two real videos: all 16 clips with a curve at 50% passed (Fast Start, Fast End, Smooth S,
   whole video on a blurred background, collage). Without a curve, the small shaky video failed, alone and in a collage.
 - It also judges the motion itself. One of seven 884×1920 clips failed for that, and our audit cannot see it.
@@ -97,14 +106,20 @@ the clip (`frc-tmp-….MOV`, always 2.27 s, 68 frames) and loads it into memory.
 
 ## Not proven yet
 Update this list when the user confirms something.
+- That the three-video 4K collage no longer closes the iPhone app. Memory was the likely cause (`docs/rust-memory-core-plan.md`), but iOS kept no log of it. The new
+  `FrameDecoder` was measured with the iPhone code on a Mac only; how iOS counts the decoder's pictures is not known.
+- The new preview on a real iPhone. How even it is was measured with the same player code on a Mac.
+- HDR videos in the Android app: the emulator cannot decode them. A 1080p collage with three videos, its preview and the note after a closed export worked there (Android 14).
 - Clips changed with Fit and Motion as a wallpaper on a real iPhone. With a curve they failed until 29 December 2026 (10 MB limit); not tried since.
 - Large clips made smaller by the app (1440×2560 to 1080×1920), and 3:4 or landscape clips longer than 1920, set as a wallpaper on a real iPhone.
-- Reverse, Bounce, turned videos and copies with another cover as a wallpaper on a real iPhone.
+- Reverse, Bounce, turned videos (also inside a collage) and copies with another cover as a wallpaper on a real iPhone.
 - The marks for Xiaomi, OPPO and vivo: written from public notes, never tried on such a phone. OPPO's own box in the MP4 is not written.
 - "Create Live Photo" in the Finder menu.
 - The newer Android and iPhone screens (batch, undo, tools, direction) with real fingers, pickers and share sheets.
 - Framing, collage and motion on a real Android device: only the drawing and timing were checked, on a Mac with fake codecs.
-- Dragging and pinching the picture in the iPhone app.
+- Dragging and pinching the picture in the iPhone app, the new trimmer and its taps on real phones.
+- Android with one bar at the lower edge, and Back closing the video: compiled only, never seen on a device.
+- How the Material 3 Android screens look: they compile and their logic is tested, but nobody has seen them on a device yet.
 - AirDrop to an iPhone, and import into Photos.
 - HDR: on the Mac and in the iPhone code a generated HLG clip keeps its brightness, and cover and movie match (28 December 2026). Not checked:
   a real HDR recording as a wallpaper, HDR on Android devices, and the Windows filters until the Windows job in CI has passed.

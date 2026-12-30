@@ -448,6 +448,7 @@ I18n.register('zh-CN', '简体中文', {
   'fitWake.target': '目标时长',
   'fitWake.badge': '{from}s → {to}s · {speed}×',
   'fitWake.hint': '「整段」把所选片段（最长 15 秒）浓缩到目标时长（1.5–3.0 秒，24 fps 拿到苹果最大 0.58 秒锁屏窗）；「仅黄区」把起点到封面连同曲线压进黄色锁屏窗。加速后会移除声音。',
+  'fitWake.note': '相册长按偏快属正常，设成锁屏壁纸后会自动放慢插帧，动作更顺滑。',
   'tools.files': '存储照片和视频',
   'tools.gif': '存储 GIF',
   'tools.frames': '存储所有画面',

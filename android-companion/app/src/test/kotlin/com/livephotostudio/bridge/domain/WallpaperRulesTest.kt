@@ -1,5 +1,6 @@
 package com.livephotostudio.bridge.domain
 
+import com.livephotostudio.core.CheckStatus
 import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -22,10 +23,10 @@ class WallpaperRulesTest {
     @Test
     fun iphoneAnswer_followsTheSharedRules() {
         assertEquals(number(spec, "ideal_min_sec") * 1000, StudioTrimDefaults.GOLDEN_MIN_MS.toDouble(), 0.0)
-        assertEquals(number(spec, "ideal_max_sec") * 1000, StudioTrimDefaults.MAX_CLIP_MS.toDouble(), 0.0)
+        assertEquals(number(spec, "ideal_max_sec") * 1000, StudioTrimDefaults.GOLDEN_MAX_MS.toDouble(), 0.0)
 
-        assertEquals(number(spec, "max_mbps") * 1e6, LockScreen.MAX_BIT_RATE, 0.0)
-        assertEquals(number(spec, "encoded_mbps") * 1e6, LockScreen.ENCODED_BIT_RATE.toDouble(), 0.0)
+        assertEquals(number(spec, "max_mbps") * 1e6, LockScreen.LIMITS.maxBitRate, 0.0)
+        assertEquals(number(spec, "encoded_mbps") * 1e6, LockScreen.LIMITS.encodedBitRate, 0.0)
 
         // Every example clip is on a line of its own.
         val cases = spec.lines().filter { "\"name\"" in it }
@@ -47,17 +48,16 @@ class WallpaperRulesTest {
                 fileSizeBytes = if ("\"mbps\"" in case) (number(case, "mbps") * 1e6 / 8 * 10).toLong() else 1L,
                 fps = number(case, "fps"),
             )
-            val report = evaluateStudioReadiness(video, clampTrimWindow(10_000L, 0L, clipMs, keyframeMs))
-            assertEquals(case, "\"not_passed\": {}" in case, report.iphoneLockScreenPass)
+            val report = evaluateStudioReadiness(video, clampTrimWindow(10_000L, 0L, clipMs, keyframeMs), keepOriginal = true)
+            assertEquals(case, "\"not_passed\": {}" in case, report.checks.all { it.status == CheckStatus.PASS || it.id == "aspect" })
             compared += 1
 
             // What an encoded clip becomes.
-            val written = writtenVideo(video, ClipEdit(), keepOriginal = false)
+            val written = writtenVideo(video, clipMs, ClipEdit(), keepOriginal = false)
             val size = Regex("\"resized\": \\[([0-9]+), ([0-9]+)]").find(case)?.groupValues?.drop(1)?.map { it.toInt() }
             assertEquals(case, size ?: listOf(video.width, video.height), listOf(written.width, written.height))
             val rate = if ("\"adjusted_fps\": null" in case) video.fps else number(case, "adjusted_fps")
             assertEquals(case, rate, written.fps, 0.0)
-            assertTrue(case, !LockScreen.isTooHeavy(written))
         }
         assertTrue("only $compared clips compared", compared >= 14)
     }

@@ -4,18 +4,17 @@ import android.text.format.DateFormat
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
@@ -33,9 +32,13 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconToggleButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -45,7 +48,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -54,7 +56,6 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
@@ -64,7 +65,7 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -78,13 +79,11 @@ import com.livephotostudio.bridge.domain.StudioTrimPlan
 import com.livephotostudio.bridge.domain.StudioVideoInfo
 import com.livephotostudio.bridge.ui.BridgeUiEvent
 import com.livephotostudio.bridge.ui.BridgeUiState
-import com.livephotostudio.bridge.ui.components.AppCard
 import com.livephotostudio.bridge.ui.components.Segmented
 import com.livephotostudio.bridge.ui.components.SymbolButton
 import com.livephotostudio.bridge.ui.components.shrinkToFit
 import com.livephotostudio.bridge.ui.theme.App
 import com.livephotostudio.bridge.ui.theme.LivePhotoBridgeTheme
-import com.livephotostudio.bridge.ui.theme.Type
 import com.livephotostudio.bridge.ui.theme.digits
 import com.livephotostudio.bridge.ui.theme.weight
 import java.text.SimpleDateFormat
@@ -92,112 +91,60 @@ import java.util.Date
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 
-/** The preview with its buttons and the facts of the video. */
+/** The preview with its buttons. The picture takes what they leave. */
 @Composable
-internal fun StageCard(
+internal fun Stage(
     state: BridgeUiState,
     video: StudioVideoInfo,
     plan: StudioTrimPlan,
     moment: PlayedMoment?,
-    maxStageHeight: Dp,
     onFullscreen: () -> Unit,
     onEvent: (BridgeUiEvent) -> Unit,
     onHold: (Boolean) -> Unit,
-) {
-    val colors = App.colors
+    modifier: Modifier,
+) = Column(modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
     var showSafeArea by rememberSaveable { mutableStateOf(false) }
-    var comparingOriginal by remember { mutableStateOf(false) }
-    val isVisuallyEdited = !state.studioKeepOriginal && (state.activeEdit.framed || !state.activeEdit.turn.isNone)
-    AppCard(spacing = 12.dp) {
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-            PreviewModes(state, onEvent, Modifier.weight(1f))
-            if (state.studioPreviewMode == StudioPreviewMode.LOCK_SCREEN) {
-                SymbolButton(
-                    Icons.Rounded.CropFree,
-                    stringResource(R.string.preview_safe_area),
-                    onClick = { showSafeArea = !showSafeArea },
-                    color = if (showSafeArea) colors.accent else colors.secondary,
-                    size = 18.dp,
-                )
-            }
-            SymbolButton(
-                Icons.Rounded.OpenInFull, stringResource(R.string.fullscreen_open), onFullscreen,
-                Modifier.rotate(90f), size = 18.dp,
-            )
-        }
+    val comparing = remember { MutableInteractionSource() }
+    val isComparing by comparing.collectIsPressedAsState()
+    val isPhone = state.studioPreviewMode == StudioPreviewMode.LOCK_SCREEN
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        PreviewModes(state, onEvent, Modifier.weight(1f))
+        SymbolButton(
+            Icons.Rounded.CropFree, stringResource(R.string.preview_safe_area), { showSafeArea = !showSafeArea },
+            Modifier.semantics { selected = showSafeArea },
+            color = if (showSafeArea) App.colors.accent else App.colors.secondary,
+            enabled = isPhone,
+        )
+        SymbolButton(Icons.Rounded.OpenInFull, stringResource(R.string.fullscreen_open), onFullscreen)
+    }
 
-        Box(
-            Modifier.fillMaxWidth().background(colors.well, RoundedCornerShape(18.dp)).padding(horizontal = 12.dp, vertical = 10.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            Screen(
-                state, video, plan, moment,
-                touchable = state.studioTool == StudioTool.FRAMING && !state.studioKeepOriginal && !state.isCreating,
-                showSafeArea = showSafeArea,
-                showingOriginal = comparingOriginal,
-                corners = 30.dp to 14.dp,
-                edge = colors.label.copy(alpha = 0.22f),
-                onEvent = onEvent,
-                onHold = onHold,
-                modifier = Modifier.heightIn(max = maxStageHeight),
-            )
-            if (isVisuallyEdited) {
-                Row(
-                    Modifier.align(Alignment.BottomStart).clip(CircleShape)
-                        .background(if (comparingOriginal) colors.accent else colors.card.copy(alpha = 0.88f))
-                        .border(0.5.dp, colors.separator, CircleShape)
-                        .pointerInput(Unit) {
-                            awaitEachGesture {
-                                awaitFirstDown(requireUnconsumed = false)
-                                comparingOriginal = true
-                                try {
-                                    waitForUpOrCancellation()
-                                } finally {
-                                    comparingOriginal = false
-                                }
-                            }
-                        }
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    val ink = if (comparingOriginal) Color.White else colors.label
-                    Icon(Icons.Rounded.Compare, null, tint = ink, modifier = Modifier.size(14.dp))
-                    Text(
-                        stringResource(R.string.preview_compare_original),
-                        style = Type.caption.weight(FontWeight.SemiBold),
-                        color = ink,
-                    )
-                }
+    Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+        Screen(
+            state, video, plan, moment,
+            touchable = state.studioTool == StudioTool.FRAMING && !state.studioKeepOriginal && !state.isCreating,
+            showSafeArea = showSafeArea,
+            showingOriginal = isComparing,
+            edge = App.colors.label.copy(alpha = 0.22f),
+            onEvent = onEvent,
+            onHold = onHold,
+        )
+        if (!state.studioKeepOriginal && (state.activeEdit.framed || !state.activeEdit.turn.isNone)) {
+            // The unchanged video for as long as the finger stays.
+            FilledTonalIconButton({}, Modifier.align(Alignment.BottomStart), interactionSource = comparing) {
+                Icon(Icons.Rounded.Compare, stringResource(R.string.preview_compare_original))
             }
         }
-
-        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.align(Alignment.BottomEnd)) {
             val isPlaying = state.studioPlayback != null || state.isLoadingPlayback
-            Row {
-                SymbolButton(
+            FilledTonalIconButton({ onEvent(BridgeUiEvent.StudioPlayClicked) }, enabled = !state.isCreating) {
+                Icon(
                     if (isPlaying) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
                     stringResource(if (isPlaying) R.string.preview_stop else R.string.preview_play),
-                    onClick = { onEvent(BridgeUiEvent.StudioPlayClicked) },
-                    size = 26.dp,
-                    enabled = !state.isCreating,
-                )
-                SymbolButton(
-                    Icons.Rounded.Repeat,
-                    stringResource(R.string.preview_loop),
-                    onClick = { onEvent(BridgeUiEvent.StudioLoopClicked) },
-                    modifier = Modifier.semantics { selected = state.studioLoop },
-                    color = if (state.studioLoop) colors.accent else colors.secondary,
-                    enabled = !state.isCreating,
                 )
             }
-            Text(
-                videoFacts(video),
-                style = Type.caption.digits(),
-                color = colors.secondary,
-                textAlign = TextAlign.End,
-                modifier = Modifier.weight(1f),
-            )
+            IconToggleButton(state.studioLoop, { onEvent(BridgeUiEvent.StudioLoopClicked) }, enabled = !state.isCreating) {
+                Icon(Icons.Rounded.Repeat, stringResource(R.string.preview_loop))
+            }
         }
     }
 }
@@ -215,7 +162,7 @@ private fun PreviewModes(state: BridgeUiState, onEvent: (BridgeUiEvent) -> Unit,
 
 /** Only what the file says: an unknown frame rate or codec is left out. */
 @Composable
-private fun videoFacts(video: StudioVideoInfo): String = listOfNotNull(
+internal fun videoFacts(video: StudioVideoInfo): String = listOfNotNull(
     "${video.displayWidth}×${video.displayHeight}",
     if (video.fps > 0) stringResource(R.string.video_fps, video.fps.roundToInt()) else null,
     video.codec.ifEmpty { null },
@@ -224,7 +171,7 @@ private fun videoFacts(video: StudioVideoInfo): String = listOfNotNull(
     if (video.hasAudio) stringResource(R.string.video_sound) else null,
 ).joinToString(" · ")
 
-/** The phone with its Lock Screen, or the video in its own shape. [corners] are for the phone and for the video. */
+/** The phone with its Lock Screen, or the video in its own shape. */
 @Composable
 private fun Screen(
     state: BridgeUiState,
@@ -234,14 +181,13 @@ private fun Screen(
     touchable: Boolean,
     showSafeArea: Boolean = false,
     showingOriginal: Boolean = false,
-    corners: Pair<Dp, Dp>,
     edge: Color,
     onEvent: (BridgeUiEvent) -> Unit,
     onHold: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val isPhone = state.studioPreviewMode == StudioPreviewMode.LOCK_SCREEN
-    val shape = RoundedCornerShape(if (isPhone) corners.first else corners.second)
+    val shape = if (isPhone) RoundedCornerShape(percent = 14) else RoundedCornerShape(12.dp)
     val ratio = if (isPhone) StudioCanvas.WIDTH.toFloat() / StudioCanvas.HEIGHT else video.aspectRatio.coerceIn(0.56f, 1.85f)
     val label = stringResource(R.string.preview_a11y, ClipTrim.timeText(plan.keyframeMs / 1000.0))
     Box(
@@ -255,12 +201,18 @@ private fun Screen(
         } else {
             Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 CircularProgressIndicator(Modifier.size(24.dp), color = Color.White, strokeWidth = 2.5.dp)
-                Text(stringResource(R.string.preview_loading), style = Type.caption, color = Color.White.copy(alpha = 0.8f))
+                Text(stringResource(R.string.preview_loading), style = MaterialTheme.typography.bodySmall, color = Color.White.copy(alpha = 0.8f))
             }
         }
         if (isPhone) {
-            LockScreenOverlay()
-            if (showSafeArea) LockScreenSafeAreaOverlay()
+            BoxWithConstraints(Modifier.fillMaxSize()) {
+                // Drawn for one width and scaled, so it looks the same on a small picture.
+                val scaled = Density(LocalDensity.current.density * (maxWidth / 185.dp))
+                CompositionLocalProvider(LocalDensity provides scaled) {
+                    LockScreenOverlay()
+                    if (showSafeArea) LockScreenSafeAreaOverlay()
+                }
+            }
         }
         if (state.studioCoverPreview != null && (state.isLoadingPreview || state.isLoadingPlayback)) {
             Box(
@@ -411,21 +363,21 @@ internal fun FullscreenContent(
                 Icon(verdictIcon(report.verdict), null, tint = verdictColor(report.verdict), modifier = Modifier.size(20.dp))
                 Text(
                     "${stringResource(verdictText(report.verdict))} · ${report.score}",
-                    style = Type.subheadline.digits(),
+                    style = MaterialTheme.typography.bodyMedium.digits(),
                     color = verdictColor(report.verdict),
                     modifier = Modifier.weight(1f),
                 )
             }
             SymbolButton(
                 Icons.Rounded.Close, stringResource(R.string.fullscreen_close), onClose,
-                color = Color.White.copy(alpha = 0.85f), size = 24.dp,
+                color = Color.White.copy(alpha = 0.85f),
             )
         }
         PreviewModes(state, onEvent, Modifier.padding(horizontal = 18.dp).widthIn(max = 320.dp))
         Box(Modifier.weight(1f).padding(horizontal = 20.dp), contentAlignment = Alignment.Center) {
             Screen(
                 state, video, plan, moment,
-                touchable = false, corners = 36.dp to 16.dp, edge = Color.White.copy(alpha = 0.28f),
+                touchable = false, edge = Color.White.copy(alpha = 0.28f),
                 onEvent = onEvent, onHold = {},
             )
         }
@@ -436,7 +388,7 @@ internal fun FullscreenContent(
                 ClipTrim.timeText(plan.clipDurationMs / 1000.0),
                 ClipTrim.timeText(plan.keyframeMs / 1000.0),
             ).joinToString(" · "),
-            style = Type.caption.digits(),
+            style = MaterialTheme.typography.bodySmall.digits(),
             color = Color.White.copy(alpha = 0.75f),
         )
     }

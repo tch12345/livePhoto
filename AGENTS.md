@@ -14,7 +14,7 @@ When your change makes one of them wrong, update it in the same change.
 
 ## Honesty
 1. Never claim what was not measured. `frame_count`, `dropped_frames` and "wallpaper ready" come from reopening the output file.
-2. A skipped test is not a pass. The `blackbox_*` tests skip themselves unless `LP_BLACKBOX_VIDEO` is set, so say whether they really ran.
+2. A skipped test is not a pass. The `blackbox_*` tests skip themselves unless `LP_BLACKBOX_VIDEO` (and `LP_BLACKBOX_HDR_VIDEO` for memory) is set, so say whether they really ran.
 3. Only a real iPhone can prove a wallpaper works. Until someone has tested one, say "not tested on iPhone".
 
 ## Conversion
@@ -51,7 +51,8 @@ When your change makes one of them wrong, update it in the same change.
 - These all pass:
   ```bash
   swift .github/scripts/make-test-clip.swift /tmp/clip.mov
-  LP_BLACKBOX_VIDEO=/tmp/clip.mov cargo test --workspace
+  swift .github/scripts/make-test-clip.swift /tmp/hdr.mov hdr
+  LP_BLACKBOX_VIDEO=/tmp/clip.mov LP_BLACKBOX_HDR_VIDEO=/tmp/hdr.mov cargo test --workspace
   cargo clippy --workspace --all-targets -- -D warnings
   node --test tests/*.test.mjs
   bash ios-companion/Tests/run.sh

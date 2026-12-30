@@ -1,6 +1,6 @@
 package com.livephotostudio.bridge.network
 
-import com.livephotostudio.bridge.codec.MotionPhotoCodec
+import com.livephotostudio.bridge.codec.movingPhoto
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -38,7 +38,7 @@ class LocalHttpServerTest {
             0x00, 0x00, 0x02, 0x00,
             'i'.code.toByte(), 's'.code.toByte(), 'o'.code.toByte(), 'm'.code.toByte(),
         )
-        return MotionPhotoCodec.build(jpeg, mp4, keyframeOffsetSec = 1.0)
+        return movingPhoto(jpeg, mp4, 1.0)
     }
 
     @Test

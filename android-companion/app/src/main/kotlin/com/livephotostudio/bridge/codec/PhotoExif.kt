@@ -2,6 +2,8 @@ package com.livephotostudio.bridge.codec
 
 import com.livephotostudio.bridge.domain.Place
 import com.livephotostudio.bridge.domain.SourceInfo
+import com.livephotostudio.core.PhotoDates
+import com.livephotostudio.core.PhotoFileException
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.text.SimpleDateFormat
@@ -10,6 +12,12 @@ import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
+
+/** A moment the way EXIF writes it. */
+fun photoDates(now: Date = Date()) = PhotoDates(
+    SimpleDateFormat("yyyy:MM:dd HH:mm:ss", Locale.US).format(now),
+    SimpleDateFormat("XXX", Locale.US).format(now).replace("Z", "+00:00"),
+)
 
 /**
  * Writes the place and camera of the video into the EXIF data of a photo, the same as `exif_apple.rs` on Windows.
@@ -26,7 +34,7 @@ object PhotoExif {
     /** Returns [jpeg] with new EXIF data right after its start, or unchanged when nothing is known. */
     fun adding(info: SourceInfo, jpeg: ByteArray, now: Date = Date()): ByteArray {
         if (info.isEmpty) return jpeg
-        if (jpeg.size < 4 || jpeg[0] != 0xFF.toByte() || jpeg[1] != 0xD8.toByte()) throw MotionPhotoException.NotAJpeg()
+        if (jpeg.size < 4 || jpeg[0] != 0xFF.toByte() || jpeg[1] != 0xD8.toByte()) throw PhotoFileException.NotAJpeg()
         val segment = segment(info, now)
         val out = ByteArrayOutputStream(jpeg.size + segment.size)
         out.write(jpeg, 0, 2)
@@ -45,8 +53,7 @@ object PhotoExif {
     }
 
     private fun segment(info: SourceInfo, now: Date): ByteArray {
-        val date = SimpleDateFormat("yyyy:MM:dd HH:mm:ss", Locale.US).format(now)
-        val offset = SimpleDateFormat("XXX", Locale.US).format(now).replace("Z", "+00:00")
+        val (date, offset) = photoDates(now)
         val exif = listOf(
             Entry(0x9000, 7, 4, "0232".toByteArray()),
             text(0x9003, date),

@@ -9,8 +9,9 @@ use std::time::Duration;
 use uuid::Uuid;
 
 use super::pages::{render_android_mobile_page, render_mobile_page};
-use super::server::{attachment_header, lan_host, write_response, Server, MAX_HEADER_BYTES, SESSION_TTL_SECS};
-use super::{build_android_motion_photo_bytes, file_name_or, PhoneTransferInfo, PhoneTransferStatus};
+use super::server::{attachment_header, lan_host, write_file_response, write_response, Server, MAX_HEADER_BYTES, SESSION_TTL_SECS};
+use super::android::TempFile;
+use super::{file_name_or, write_android_motion_photo, PhoneTransferInfo, PhoneTransferStatus};
 use crate::error::CommandError;
 
 /// One export and how the phone sees it.
@@ -231,17 +232,15 @@ fn handle_connection(
             if !head_only && !is_preview {
                 downloads.fetch_add(1, Ordering::Relaxed);
             }
-            let bytes = fs::read(&payload.photo_path)?;
             let disposition = (!is_preview).then(|| attachment_header(&payload.photo_filename));
-            write_response(&mut stream, "200 OK", payload.photo_mime, disposition.as_deref(), &bytes, head_only)
+            write_file_response(&mut stream, payload.photo_mime, disposition.as_deref(), &payload.photo_path, head_only)
         }
         "/video" => {
             if !head_only {
                 downloads.fetch_add(1, Ordering::Relaxed);
             }
-            let bytes = fs::read(&payload.video_path)?;
             let disposition = attachment_header(&payload.video_filename);
-            write_response(&mut stream, "200 OK", "video/quicktime", Some(&disposition), &bytes, head_only)
+            write_file_response(&mut stream, "video/quicktime", Some(&disposition), &payload.video_path, head_only)
         }
         "/livephoto.zip" => {
             if !head_only {
@@ -257,24 +256,24 @@ fn handle_connection(
                 downloads.fetch_add(1, Ordering::Relaxed);
             }
             if let Some(ref prebuilt) = payload.android_only_path {
-                let bytes = fs::read(prebuilt)?;
                 let name = if payload.photo_filename.starts_with("MVIMG_") {
                     payload.photo_filename.clone()
                 } else {
                     format!("MVIMG_{}.jpg", payload.stem)
                 };
                 let disposition = attachment_header(&name);
-                return write_response(&mut stream, "200 OK", "image/jpeg", Some(&disposition), &bytes, head_only);
+                return write_file_response(&mut stream, "image/jpeg", Some(&disposition), prebuilt, head_only);
             }
-            match build_android_motion_photo_bytes(
+            let made = TempFile::new("jpg");
+            match write_android_motion_photo(
                 &payload.photo_path,
                 &payload.video_path,
                 payload.keyframe_offset_sec,
+                made.path(),
             ) {
-                Ok(bytes) => {
-                    let name = format!("MVIMG_{}.jpg", payload.stem);
-                    let disposition = attachment_header(&name);
-                    write_response(&mut stream, "200 OK", "image/jpeg", Some(&disposition), &bytes, head_only)
+                Ok(()) => {
+                    let disposition = attachment_header(&format!("MVIMG_{}.jpg", payload.stem));
+                    write_file_response(&mut stream, "image/jpeg", Some(&disposition), made.path(), head_only)
                 }
                 Err(_) => write_response(&mut stream, "500 Internal Server Error", "text/plain", None, b"Could not build Android Motion Photo", head_only),
             }

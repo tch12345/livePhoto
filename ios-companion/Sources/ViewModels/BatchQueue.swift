@@ -143,8 +143,7 @@ final class BatchQueue: ObservableObject {
             defer { try? FileManager.default.removeItem(at: copy) }
             let meta = try await engine.probeVideo(url: copy)
             let clip = StartingClip(total: meta.durationSec)
-            var edit = ClipEdit()
-            edit.settle = SmoothMotion.startingStrength(width: meta.width, height: meta.height)
+            let needed = neededAdaptation(video: meta.facts())
             let info = meta.source.kept(keepsInfo)
             let result = try await engine.createLivePhoto(
                 from: copy,
@@ -153,10 +152,10 @@ final class BatchQueue: ObservableObject {
                 durationSec: clip.length,
                 keyframeSec: clip.cover,
                 losslessPassthrough: false,
-                edit: edit,
+                edit: .starting(width: meta.width, height: meta.height),
                 collageVideos: [],
-                autoAdjustSize: WallpaperReadiness.lockScreenSize(width: meta.width, height: meta.height),
-                targetFPS: WallpaperReadiness.lockScreenFPS(meta.fps),
+                autoAdjustSize: needed.size.map(PixelSize.init),
+                targetFPS: needed.fps,
                 muted: removesSound,
                 info: info,
                 savesToPhotos: false,

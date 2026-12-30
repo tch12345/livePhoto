@@ -7,7 +7,7 @@
   const { t } = I18n;
 
   const LP = window.LP;
-  const { PHONE_SHAPE, MAX_ZOOM, WAKE_WINDOW_SEC, NO_EDIT, invokeCommand, state, dom, clamp, round2 } = LP;
+  const { PHONE_SHAPE, MAX_ZOOM, WAKE_WINDOW_SEC, LOCK_SCREEN_LEAD_FRAMES, NO_EDIT, invokeCommand, state, dom, clamp, round2 } = LP;
   // =========================================================================
   // Fit and Motion
   // =========================================================================
@@ -27,9 +27,8 @@
   }
 
   /** Turns a still picture like `Turn` in WallpaperEdit.swift: clockwise first, then mirrored. */
-  async function turnPicture(url) {
-    if (!isTurned()) return url;
-    const { quarterTurns, mirrored } = state.edit;
+  async function turnPicture(url, { quarterTurns, mirrored } = state.edit) {
+    if (quarterTurns === 0 && !mirrored) return url;
     const image = new Image();
     image.src = url;
     await image.decode();
@@ -45,15 +44,20 @@
   }
 
   /** Turns what is on screen, so a mirrored video has to turn the other way underneath. */
+  function nextTurn({ quarterTurns, mirrored }, { quarters = 0, mirror = false }) {
+    return { quarterTurns: (quarterTurns + (mirrored ? 4 - quarters : quarters)) % 4, mirrored: mirror ? !mirrored : mirrored };
+  }
+
+  /** Turns the video, or the selected one of a collage. */
   async function turnVideo({ quarters = 0, mirror = false }) {
     if (!state.metadata || state.isConverting) return;
-    const { quarterTurns, mirrored, offsetX, zoom } = state.edit;
+    if (LP.activeCollagePaths().length > 0) {
+      await LP.turnPanel(state.activeCollageSlot, (turn) => nextTurn(turn, { quarters, mirror }), quarters !== 0);
+      return;
+    }
+    const { offsetX, zoom } = state.edit;
     const wholeVideo = Math.abs(zoom - fitZoom()) < 0.01;
-    state.edit = {
-      ...state.edit,
-      quarterTurns: (quarterTurns + (mirrored ? 4 - quarters : quarters)) % 4,
-      mirrored: mirror ? !mirrored : mirrored,
-    };
+    state.edit = { ...state.edit, ...nextTurn(state.edit, { quarters, mirror }) };
     // Another shape leaves another amount of room, and "Whole Video" stays the whole video.
     setEdit(quarters === 0 ? { offsetX: -offsetX } : { offsetX: 0, offsetY: 0, zoom: wholeVideo && zoom !== 1 ? fitZoom() : zoom });
     await showTurned();
@@ -93,32 +97,47 @@
     });
   }
 
-  /** A page plays a file as it is, so turned, reversed, or condensed clips play from a small cached 960px movie. */
-  async function clipToPlay({ skipWakeBake = false } = {}) {
+  /** The chosen changes, as `ClipEdit` in crates/livephoto-core. */
+  function clipEdit() {
+    const { edit } = state;
+    return {
+      zoom: edit.zoom,
+      offset_x: edit.offsetX,
+      offset_y: edit.offsetY,
+      blurred_background: edit.blurredBackground,
+      settle: edit.settle,
+      wake_fit: LP.wakeFitMode(),
+      wake_target_sec: LP.wakeTargetSec(),
+      motion_curve: edit.motionCurve,
+      playback: playback(),
+      quarter_turns: edit.quarterTurns,
+      mirrored: edit.mirrored,
+      collage_videos: LP.activeCollagePaths(),
+      collage_layout: state.collageLayout,
+      collage_panels: LP.filledCollageSlots().map((slot) => {
+        const { zoom, offsetX, offsetY, coverSec, quarterTurns, mirrored } = state.collagePanels[slot];
+        return { zoom, offset_x: offsetX, offset_y: offsetY, cover_sec: coverSec ?? null, quarter_turns: quarterTurns, mirrored };
+      }),
+    };
+  }
+
+  /**
+   * The file the preview plays. A page plays a file as it is, so a clip that is turned, condensed or does not play
+   * forward, and every collage, is played from a small cached movie. In a `baked` one the speed is in the movie too.
+   */
+  async function clipToPlay() {
     const { startSec, durationSec, keyframeSec, metadata: { path } } = state;
-    const wakeFit = skipWakeBake ? 'off' : LP.wakeFitMode();
-    if (playback() === 'forward' && !isTurned() && wakeFit === 'off') return { path, start: startSec, baked: false };
-    const { quarterTurns, mirrored, settle, motionCurve } = state.edit;
-    const baked = wakeFit !== 'off';
-    const target = LP.wakeTargetSec();
-    const key = [path, startSec, durationSec, baked ? keyframeSec : 0, playback(), quarterTurns, mirrored, wakeFit, baked ? target : 0, baked ? settle : 0, baked ? motionCurve : ''].join('|');
+    const baked = LP.wakeFitMode() !== 'off';
+    const collage = LP.activeCollagePaths().length > 0;
+    if (!collage && !baked && playback() === 'forward' && !isTurned()) return { path, start: startSec, baked };
+    // The page itself places a single video on the screen, and adds the speed when it is not in the movie.
+    const edit = { ...clipEdit(), zoom: 1, offset_x: 0, offset_y: 0, ...(baked ? {} : { settle: 0 }) };
+    const request = { path, startSec, durationSec, keyframeSec: collage || baked ? keyframeSec : startSec, edit };
+    const key = JSON.stringify(request);
     if (state.playbackMovie?.key !== key) {
       dom.previewLoading.hidden = false;
       try {
-        const movie = await invokeCommand('preview_playback', {
-          path,
-          startSec,
-          durationSec,
-          keyframeSec: baked ? keyframeSec : null,
-          playback: playback(),
-          quarterTurns,
-          mirrored,
-          wakeFit: baked ? wakeFit : null,
-          wakeTargetSec: baked ? target : null,
-          settle: baked ? settle : null,
-          motionCurve: baked ? motionCurve : null,
-        });
-        state.playbackMovie = { key, path: movie };
+        state.playbackMovie = { key, path: await invokeCommand('preview_playback', request) };
       } finally {
         dom.previewLoading.hidden = true;
       }
@@ -172,7 +191,8 @@
 
     LP.stopPreviewPlayback();
     LP.discardLastResult();
-    if (state.lockscreenMode) renderAdjust();
+    const framingChanged = change.zoom !== undefined || change.offsetX !== undefined || change.offsetY !== undefined || change.blurredBackground !== undefined;
+    if (state.lockscreenMode || !framingChanged) renderAdjust();
     else LP.setLockscreenMode(true);
     LP.debouncedEvaluateWallpaper();
   }
@@ -282,6 +302,7 @@
       button.setAttribute('aria-pressed', String(active));
     });
     if (dom.wakeTargetRow) dom.wakeTargetRow.hidden = mode === 'off';
+    if (dom.wakeNote) dom.wakeNote.hidden = mode === 'off';
     if (dom.rangeWakeTarget) dom.rangeWakeTarget.value = String(target.toFixed(1));
     if (dom.valWakeTarget) dom.valWakeTarget.textContent = `${target.toFixed(1)}s`;
     const scale = LP.wakeTimeScale();
@@ -309,9 +330,11 @@
     const xRatio = clamp(offset / dur, 0, 1);
     const settle = clamp(state.edit.settle, 0, 0.8);
     const yRatio = settle / 0.8;
-    const fps = Math.max(1, LP.outputFps() || 30);
-    const safeRatio = clamp(14 / (fps * dur), 0.12, 0.85);
-    const inSafe = offset * fps >= 13.5;
+    // The same as `lead_in_share` in trim.rs. "Wake" packs everything before the main frame, so all of it is safe.
+    const safeRatio = LP.wakeFitMode() === 'wake'
+      ? 0
+      : Math.min(1, LOCK_SCREEN_LEAD_FRAMES / (Math.max(1, LP.writtenFps() || 30) * LP.wakeOutputDuration()));
+    const inSafe = offset / dur >= safeRatio - 0.001;
 
     const leftPct = xRatio * 100;
     const topPct = (1 - yRatio) * 100;
@@ -519,7 +542,7 @@
 
   Object.assign(LP, {
     isEdited, isTurned, shownVideo, turnPicture, turnVideo, showTurned, playback, shownMoment,
-    renderPlayback, clipToPlay, isFramed, fillSize, fitZoom, minZoom, zoomToSlider,
+    renderPlayback, clipEdit, clipToPlay, isFramed, fillSize, fitZoom, minZoom, zoomToSlider,
     sliderToZoom, setEdit, AFTER_COVER, curveProgress, curveSpeed, settleSourceTime,
     settleRate, showCurveDot, renderAdjust, renderFitWakeBadge, renderMotionXYPad,
     setupMotionXYPad, setupAdjustInteractions,

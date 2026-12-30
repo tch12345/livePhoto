@@ -41,7 +41,7 @@
   let mockCommand = null;
 
   const FILMSTRIP_FRAMES = 12;
-  const FULL_PANEL = Object.freeze({ zoom: 1, offsetX: 0, offsetY: 0, coverSec: null });
+  const FULL_PANEL = Object.freeze({ zoom: 1, offsetX: 0, offsetY: 0, coverSec: null, quarterTurns: 0, mirrored: false });
   const newPanels = () => [FULL_PANEL, FULL_PANEL, FULL_PANEL];
 
   // =========================================================================
@@ -86,6 +86,8 @@
     waveformId: 0,
     waveform: [],
     timelineZoom: 1,
+    /** Where the zoomed track starts, null to begin around the clip. */
+    timelineStart: null,
     safeAreaGuides: false,
     comparingOriginal: false,
     rawPreviewUrl: null,
@@ -97,6 +99,7 @@
     isConverting: false,
     isFindingMoment: false,
     playbackMovie: null,
+    playing: null, // the video on the stage, and where the clip begins in it
     lastResult: null,
     lastResultReady: false,
     lastResultScore: null,
@@ -277,6 +280,8 @@
     btnCollageRemove2: $('btn-collage-remove-2'),
     btnCollageClear: $('btn-collage-clear'),
     dockFramingTop: $('dock-framing-top'),
+    fitButtons: $('fit-buttons'),
+    turnButtons: $('turn-buttons'),
     collageLayout: $('collage-layout'),
     btnCollageRows: $('btn-collage-rows'),
     btnCollageColumns: $('btn-collage-columns'),
@@ -310,6 +315,7 @@
     valSettle: $('val-settle'),
     wakeFitButtons: document.querySelectorAll('[data-wake-fit]'),
     wakeTargetRow: $('wake-target-row'),
+    wakeNote: $('wake-note'),
     rangeWakeTarget: $('range-wake-target'),
     valWakeTarget: $('val-wake-target'),
     valFitWake: $('val-fit-wake'),
@@ -530,18 +536,11 @@
   }
 
   /** Start offset so a looping collage video lands on `coverSec` at `clipCover` while playing continuously. */
-  function panelStartOffset(coverSec, clipCover, duration) {
-    const dur = Math.max(0.05, Number(duration) || 0.05);
-    const target = clamp(coverSec, 0, Math.max(0, dur - 0.05));
-    const clip = Math.max(0, Number(clipCover) || 0);
-    return (((target - clip) % dur) + dur) % dur;
-  }
-
   Object.assign(LP, {
     VIEWS, DEVICE_POLL_MS, PHONE_SHAPE, MAX_ZOOM, LOCK_SCREEN_LEAD_FRAMES, WAKE_FPS,
     WAKE_DEFAULT_TARGET_SEC, WAKE_WINDOW_SEC, WAKE_MAX_SOURCE_SEC, NO_EDIT, VIDEO_EXTENSIONS,
     isTauri, invokeCommand, FILMSTRIP_FRAMES, FULL_PANEL, newPanels, state, dom, escapeHtml,
     formatBytes, formatTimecode, clamp, round2, round3, debounce, describeError, showToast,
-    updateLockScreenClock, panelStartOffset,
+    updateLockScreenClock,
   });
 })();

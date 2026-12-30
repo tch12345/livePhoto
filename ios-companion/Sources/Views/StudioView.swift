@@ -4,8 +4,9 @@ import UIKit
 /// Standalone on-device Video -> Lock Screen Live Photo Studio workspace.
 ///
 /// Adapts natively to size classes:
-/// - `.regular` (iPad): Two-column Studio layout (left: Preview Stage + Timeline Trimmer; right: Lock Screen Readiness Inspector + CTA)
-/// - `.compact` (iPhone & iPad Slide Over): Streamlined vertical Studio flow
+/// - `.regular` (iPad): two columns (left: preview stage and tools; right: Lock Screen checks, options and Create)
+/// - `.compact` (iPhone & iPad Slide Over): the page itself never scrolls. The stage stays on top, the tools lie below it
+///   and the verdict with Create at the lower edge. Checks and options open as a sheet.
 struct StudioView: View {
     @ObservedObject var viewModel: StudioViewModel
     @ObservedObject var recentStore: RecentStore
@@ -15,6 +16,7 @@ struct StudioView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isShowingFullscreen = false
     @State private var showSafeAreaGuides = false
+    @State private var isShowingDetails = false
     @GestureState private var isComparingOriginal = false
     /// The page must not scroll away under a finger that is trimming.
     @State private var isHoldingTimeline = false
@@ -29,7 +31,7 @@ struct StudioView: View {
         }
         .background(Color(uiColor: .systemGroupedBackground))
         .navigationTitle("LivePhoto Studio")
-        .navigationBarTitleDisplayMode(horizontalSizeClass == .regular ? .inline : .large)
+        .navigationBarTitleDisplayMode(horizontalSizeClass == .regular || viewModel.metadata != nil ? .inline : .large)
         .toolbar {
             if viewModel.metadata != nil {
                 ToolbarItemGroup(placement: .navigationBarLeading) {
@@ -45,6 +47,7 @@ struct StudioView: View {
                         Label(L10n.tr("studio.menu.close"), systemImage: "xmark.circle")
                     }
                     .accessibilityLabel(L10n.tr("studio.menu.close"))
+                    .disabled(viewModel.isCreating)
 
                     Menu {
                         Button {
@@ -70,6 +73,8 @@ struct StudioView: View {
                 }
             }
         }
+        // One bar at the lower edge while a video is edited, as in Photos. Closing the video brings the tabs back.
+        .toolbar(horizontalSizeClass == .compact && viewModel.metadata != nil ? .hidden : .automatic, for: .tabBar)
         .sheet(isPresented: $viewModel.isPickingFromPhotos) {
             StudioVideoPicker(
                 onPicked: { result in
@@ -249,55 +254,76 @@ struct StudioView: View {
             // Follow real available detail-pane width (HIG layout.md), not device idiom or size class,
             // so iPad Portrait + open sidebar or Split View never squishes the preview stage.
             let useTwoColumns = geo.size.width >= 760
-            let inspectorWidth = min(372, max(312, geo.size.width * 0.37))
-            let previewMaxHeight = useTwoColumns
-                ? min(400, max(260, geo.size.height * 0.46))
-                : min(350, max(230, geo.size.height * 0.40))
-
             if useTwoColumns {
                 HStack(alignment: .top, spacing: 16) {
-                    ScrollView {
-                        VStack(spacing: 12) {
-                            stageViewportCard(meta: meta, maxStageHeight: previewMaxHeight)
-                            toolsCard(meta: meta)
-                        }
+                    stageAndTools(height: geo.size.height - 32, onDetails: nil)
                         .padding(.vertical, 16)
                         .padding(.leading, 20)
-                    }
-                    .scrollDisabled(isHoldingTimeline)
-                    .frame(maxWidth: .infinity)
 
                     scrollsToResult {
                         inspector
                             .padding(.vertical, 16)
                             .padding(.trailing, 20)
                     }
-                    .safeAreaInset(edge: .bottom, spacing: 0) { createBar }
-                    .frame(width: inspectorWidth)
+                    .safeAreaInset(edge: .bottom, spacing: 0) { createBar(onDetails: nil) }
+                    .frame(width: min(372, max(312, geo.size.width * 0.37)))
                 }
             } else {
-                scrollsToResult {
-                    VStack(spacing: 12) {
-                        stageViewportCard(meta: meta, maxStageHeight: previewMaxHeight)
-                        toolsCard(meta: meta)
-                        inspector
+                VStack(spacing: 0) {
+                    GeometryReader { room in
+                        stageAndTools(height: room.size.height - 16) { isShowingDetails = true }
+                            .frame(maxWidth: 680)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .frame(maxWidth: .infinity)
                     }
-                    .frame(maxWidth: 680)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 12)
-                    .frame(maxWidth: .infinity)
+                    createBar(onDetails: { isShowingDetails = true })
                 }
-                .safeAreaInset(edge: .bottom, spacing: 0) { createBar }
+                .sheet(isPresented: $isShowingDetails) { detailsSheet }
+                // A result or an error has to be seen.
+                .onChange(of: viewModel.lastResult?.photoURL) { if $0 != nil { isShowingDetails = true } }
+                .onChange(of: viewModel.errorMessage) { if $0 != nil { isShowingDetails = true } }
             }
         }
     }
 
-    private var inspector: some View {
-        StudioInspectorView(viewModel: viewModel, onSendToAndroid: onSendToAndroid)
+    /// The stage keeps its place and its size, whatever the tools below it show. Only the tools scroll when they need more
+    /// room than there is.
+    private func stageAndTools(height: CGFloat, onDetails: (() -> Void)?) -> some View {
+        // The whole timeline is in view, except on the smallest phones.
+        let timelineHeight: CGFloat = 256
+        return VStack(spacing: 10) {
+            stage.frame(height: max(150, min(height * 0.58, height - timelineHeight - 10)))
+            toolsCard(onDetails: onDetails)
+        }
     }
 
-    private var createBar: some View {
-        StudioCreateBar(viewModel: viewModel, recentStore: recentStore)
+    private var inspector: some View {
+        StudioInspectorView(viewModel: viewModel) { photo, video, title in
+            isShowingDetails = false
+            onSendToAndroid(photo, video, title)
+        }
+    }
+
+    private func createBar(onDetails: (() -> Void)?) -> some View {
+        StudioCreateBar(viewModel: viewModel, recentStore: recentStore, onDetails: onDetails)
+    }
+
+    private var detailsSheet: some View {
+        NavigationStack {
+            ScrollView {
+                inspector.padding(16)
+            }
+            .background(Color(uiColor: .systemGroupedBackground))
+            .navigationTitle(L10n.tr("studio.details.title"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(L10n.tr("studio.details.done")) { isShowingDetails = false }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
     }
 
     /// Brings the finished Live Photo, or an error, into view.
@@ -305,7 +331,6 @@ struct StudioView: View {
         let content = content()
         return ScrollViewReader { proxy in
             ScrollView { content }
-                .scrollDisabled(isHoldingTimeline)
                 .onChange(of: viewModel.lastResult?.photoURL) { newValue in
                     guard newValue != nil else { return }
                     withAnimation(reduceMotion ? nil : .default) {
@@ -317,140 +342,120 @@ struct StudioView: View {
 
     // MARK: - Stage Viewport & Authentic Lock Screen Overlay
 
-    private func stageViewportCard(meta: StudioVideoMetadata, maxStageHeight: CGFloat) -> some View {
-        VStack(spacing: 12) {
-            HStack(spacing: 10) {
+    private var isLockScreen: Bool { viewModel.previewMode == .lockScreen }
+
+    private var stage: some View {
+        VStack(spacing: 6) {
+            HStack(spacing: 2) {
                 Picker(L10n.tr("studio.preview.mode"), selection: $viewModel.previewMode) {
                     Text(L10n.tr("studio.preview.original")).tag(StudioPreviewMode.original)
                     Text(L10n.tr("studio.preview.lockScreen")).tag(StudioPreviewMode.lockScreen)
                 }
                 .pickerStyle(.segmented)
 
-                if viewModel.previewMode == .lockScreen {
-                    Button {
-                        showSafeAreaGuides.toggle()
-                    } label: {
-                        Image(systemName: "rectangle.dashed")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(showSafeAreaGuides ? Color.accentColor : Color.secondary)
-                            .frame(width: 44, height: 44)
-                            .contentShape(Rectangle())
-                    }
-                    .accessibilityLabel(L10n.tr("studio.preview.safeArea"))
-                }
-
-                Button {
-                    isShowingFullscreen = true
-                } label: {
-                    Image(systemName: "arrow.up.left.and.arrow.down.right")
-                        .font(.subheadline.weight(.semibold))
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
-                }
-                .accessibilityLabel(L10n.tr("studio.fullscreen.open"))
+                stageButton("rectangle.dashed", "studio.preview.safeArea", isOn: showSafeAreaGuides) { showSafeAreaGuides.toggle() }
+                    .disabled(!isLockScreen)
+                stageButton("arrow.up.left.and.arrow.down.right", "studio.fullscreen.open", isOn: true) { isShowingFullscreen = true }
             }
 
-            ZStack {
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .fill(Color(uiColor: .tertiarySystemGroupedBackground))
-
-                ZStack {
-                    RoundedRectangle(cornerRadius: viewModel.previewMode == .lockScreen ? 30 : 14, style: .continuous)
-                        .fill(Color.black)
-
-                    if viewModel.previewImage != nil {
-                        StudioStage(
-                            viewModel: viewModel,
-                            player: viewModel.player,
-                            isAdjustable: viewModel.tool == .framing && !viewModel.losslessPassthrough,
-                            showingOriginal: isComparingOriginal,
-                            onHold: hold
-                        )
-                    } else {
-                        VStack(spacing: 8) {
-                            ProgressView()
-                                .tint(.white)
-                            Text(L10n.tr("studio.preview.loading"))
-                                .font(.caption)
-                                .foregroundStyle(Color.white.opacity(0.8))
-                        }
-                    }
-
-                    if viewModel.previewMode == .lockScreen {
-                        lockScreenClockOverlay
-                        if showSafeAreaGuides { lockScreenSafeAreaOverlay }
-                    }
-
-                    if viewModel.isUpdatingPreview || viewModel.isPreparingPlayback {
-                        VStack {
-                            HStack {
-                                Spacer()
-                                ProgressView()
-                                    .tint(.white)
-                                    .padding(8)
-                                    .background(Color.black.opacity(0.45))
-                                    .clipShape(Circle())
-                            }
-                            Spacer()
-                        }
-                        .padding(12)
-                    }
+            screen
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .overlay(alignment: .bottomLeading) { compareButton }
+                .overlay(alignment: .bottomTrailing) {
+                    PreviewButtons(viewModel: viewModel, player: viewModel.player)
+                        .background(.regularMaterial, in: Capsule())
                 }
-                .aspectRatio(
-                    viewModel.previewMode == .lockScreen ? (ClipEdit.canvas.width / ClipEdit.canvas.height) : min(max(shownRatio, 0.56), 1.85),
-                    contentMode: .fit
-                )
-                .frame(maxHeight: maxStageHeight)
-                .clipShape(RoundedRectangle(cornerRadius: viewModel.previewMode == .lockScreen ? 30 : 14, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: viewModel.previewMode == .lockScreen ? 30 : 14, style: .continuous)
-                        .stroke(
-                            viewModel.previewMode == .lockScreen
-                                ? Color.primary.opacity(0.22)
-                                : Color.clear,
-                            lineWidth: 1.5
-                        )
-                )
-                .padding(.vertical, 10)
-                .padding(.horizontal, 12)
-            }
-            .overlay(alignment: .bottomLeading) {
-                if viewModel.isVisuallyEdited {
-                    Label(L10n.tr("studio.preview.compareOriginal"), systemImage: "rectangle.lefthalf.inset.filled")
-                        .font(.caption.weight(.semibold))
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(isComparingOriginal ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.ultraThinMaterial))
-                        .foregroundStyle(isComparingOriginal ? Color.white : Color.primary)
-                        .clipShape(Capsule())
-                        .padding(10)
-                        .highPriorityGesture(
-                            DragGesture(minimumDistance: 0)
-                                .updating($isComparingOriginal) { _, active, _ in active = true }
-                        )
-                }
-            }
-            .frame(maxWidth: .infinity)
-            .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: viewModel.previewMode)
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(
-                viewModel.previewMode == .lockScreen
-                    ? L10n.tr("studio.preview.a11yLockScreen", formatTime(viewModel.keyframeSec))
-                    : L10n.tr("studio.preview.a11yOriginal", formatTime(viewModel.keyframeSec))
-            )
-
-            HStack(spacing: 4) {
-                PreviewButtons(viewModel: viewModel, player: viewModel.player)
-                Text(videoLine(meta))
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .trailing)
-            }
         }
-        .quietCard()
     }
 
+    private func stageButton(_ symbol: String, _ key: String, isOn: Bool, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(isOn ? Color.accentColor : Color.secondary)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel(L10n.tr(key))
+    }
+
+    /// The phone, as large as the stage allows.
+    private var screen: some View {
+        let corner = RoundedRectangle(cornerRadius: isLockScreen ? 30 : 14, style: .continuous)
+        return ZStack {
+            Color.black
+
+            if viewModel.previewImage != nil {
+                StudioStage(
+                    viewModel: viewModel,
+                    player: viewModel.player,
+                    isAdjustable: viewModel.tool == .framing && !viewModel.losslessPassthrough,
+                    showingOriginal: isComparingOriginal,
+                    onHold: hold
+                )
+            } else {
+                VStack(spacing: 8) {
+                    ProgressView()
+                        .tint(.white)
+                    Text(L10n.tr("studio.preview.loading"))
+                        .font(.caption)
+                        .foregroundStyle(Color.white.opacity(0.8))
+                }
+            }
+
+            if isLockScreen {
+                lockScreenClockOverlay
+                if showSafeAreaGuides { lockScreenSafeAreaOverlay }
+            }
+        }
+        .overlay(alignment: .topTrailing) {
+            if viewModel.isUpdatingPreview || viewModel.isPreparingPlayback {
+                ProgressView()
+                    .tint(.white)
+                    .padding(8)
+                    .background(Color.black.opacity(0.45), in: Circle())
+                    .padding(12)
+            }
+        }
+        .aspectRatio(isLockScreen ? ClipEdit.canvas.width / ClipEdit.canvas.height : min(max(shownRatio, 0.56), 1.85), contentMode: .fit)
+        .clipShape(corner)
+        .overlay(corner.stroke(isLockScreen ? Color.primary.opacity(0.22) : Color.clear, lineWidth: 1.5))
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: viewModel.previewMode)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(L10n.tr(
+            isLockScreen ? "studio.preview.a11yLockScreen" : "studio.preview.a11yOriginal", formatTime(viewModel.keyframeSec)
+        ))
+    }
+
+    @ViewBuilder
+    private var compareButton: some View {
+        if viewModel.isVisuallyEdited {
+            Label(L10n.tr("studio.preview.compareOriginal"), systemImage: "rectangle.lefthalf.inset.filled")
+                .font(.caption.weight(.semibold))
+                .padding(.horizontal, 10)
+                .frame(minHeight: 44)
+                .background(isComparingOriginal ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.regularMaterial), in: Capsule())
+                .foregroundStyle(isComparingOriginal ? Color.white : Color.primary)
+                .highPriorityGesture(
+                    DragGesture(minimumDistance: 0)
+                        .updating($isComparingOriginal) { _, active, _ in active = true }
+                )
+        }
+    }
+
+    /// Drawn at one size and scaled, so it never asks for more room than the picture has.
     private var lockScreenClockOverlay: some View {
+        GeometryReader { geo in
+            let width: CGFloat = 185
+            clockAndButtons
+                .frame(width: width, height: width * geo.size.height / max(1, geo.size.width))
+                .scaleEffect(geo.size.width / width, anchor: .topLeading)
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    private var clockAndButtons: some View {
         VStack(spacing: 0) {
             Capsule()
                 .fill(Color.black.opacity(0.82))
@@ -460,8 +465,11 @@ struct StudioView: View {
             VStack(spacing: 2) {
                 Text(Self.lockScreenDateString)
                     .font(.system(size: 13, weight: .semibold, design: .rounded))
+                    .minimumScaleFactor(0.5)
+                    .lineLimit(1)
                     .foregroundStyle(Color.white.opacity(0.92))
                     .shadow(color: .black.opacity(0.45), radius: 3, y: 1)
+                    .padding(.horizontal, 12)
 
                 Text(Self.lockScreenTimeString)
                     .font(.system(size: 46, weight: .bold, design: .rounded))
@@ -498,8 +506,6 @@ struct StudioView: View {
                 .frame(width: 82, height: 4)
                 .padding(.bottom, 8)
         }
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
     }
 
     private var lockScreenSafeAreaOverlay: some View {
@@ -621,22 +627,10 @@ struct StudioView: View {
 
     private var shownRatio: CGFloat { CGFloat(viewModel.shownSize.width) / CGFloat(max(1, viewModel.shownSize.height)) }
 
-    private func videoLine(_ meta: StudioVideoMetadata) -> String {
-        var parts = [
-            "\(viewModel.shownSize.width)×\(viewModel.shownSize.height)",
-            L10n.tr("studio.meta.fps", meta.fps),
-            meta.codec.uppercased(),
-            formatTime(meta.durationSec)
-        ]
-        if meta.isHDR { parts.append("HDR") }
-        if meta.hasAudio { parts.append(L10n.tr("studio.meta.audio")) }
-        return parts.joined(separator: " · ")
-    }
-
     // MARK: - Timeline Trimmer Card
 
-    private func toolsCard(meta: StudioVideoMetadata) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+    private func toolsCard(onDetails: (() -> Void)?) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 0) {
                 Picker(L10n.tr("studio.tool.title"), selection: $viewModel.tool) {
                     Text(L10n.tr("studio.timeline.title")).tag(StudioTool.timeline)
@@ -645,24 +639,31 @@ struct StudioView: View {
                 }
                 .pickerStyle(.segmented)
                 switch viewModel.tool {
-                case .timeline: HelpTip("xypad.help")
+                case .timeline: HelpTip("studio.timeline.help", viewModel.canFindMoment ? "studio.moment.help" : nil)
                 case .framing: HelpTip("studio.tool.framingHelp")
                 case .motion: HelpTip("studio.tool.motionHelp")
                 }
             }
 
-            switch viewModel.tool {
-            case .timeline:
-                timelineTools(meta: meta)
-            case .framing:
-                adjustments { StudioFramingView(viewModel: viewModel, onHold: hold) }
-            case .motion:
-                adjustments {
-                    StudioMotionView(viewModel: viewModel, player: viewModel.player, onHold: hold)
+            ScrollView {
+                switch viewModel.tool {
+                case .timeline:
+                    timelineTools
+                case .framing:
+                    adjustments(onDetails) { StudioFramingView(viewModel: viewModel, onHold: hold) }
+                case .motion:
+                    adjustments(onDetails) {
+                        StudioMotionView(viewModel: viewModel, player: viewModel.player, onHold: hold)
+                    }
                 }
             }
+            .scrollDisabled(isHoldingTimeline)
+            .frame(maxHeight: .infinity)
         }
-        .quietCard()
+        .padding(.horizontal, 12)
+        .padding(.top, 4)
+        .background(Color(uiColor: .secondarySystemGroupedBackground))
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 
     private func hold(_ isHeld: Bool) {
@@ -671,12 +672,14 @@ struct StudioView: View {
     }
 
     /// "Keep original video" copies the video as it is, so nothing here applies to it.
-    private func adjustments<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+    private func adjustments<Content: View>(_ onDetails: (() -> Void)?, @ViewBuilder _ content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             if viewModel.losslessPassthrough {
-                Text(L10n.tr("studio.tool.keepsOriginal"))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                // The switch is one of the options.
+                Button(L10n.tr("studio.tool.keepsOriginal")) { onDetails?() }
+                    .font(.footnote)
+                    .frame(minHeight: 44)
+                    .disabled(onDetails == nil)
             }
             content()
                 .disabled(viewModel.losslessPassthrough || viewModel.isCreating)
@@ -684,108 +687,35 @@ struct StudioView: View {
         }
     }
 
-    private func timelineTools(meta: StudioVideoMetadata) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            // 1. Start and end, right below the picture so the live frame stays in sight
-            ClipTrimmer(
-                trim: ClipTrim(
-                    total: viewModel.totalDurationSec,
-                    minLength: viewModel.minClipDurationSec,
-                    maxLength: viewModel.maxClipDurationSec,
-                    fps: meta.fps
-                ),
-                span: ClipTrim.Span(start: viewModel.startSec, end: viewModel.startSec + viewModel.durationSec),
-                coverSec: viewModel.keyframeSec,
-                filmstrip: viewModel.filmstrip,
-                waveform: viewModel.removesSound ? [] : viewModel.waveform,
-                isIdeal: viewModel.isDurationIdeal,
-                onChange: { viewModel.updateRange($0, moving: $1) },
-                onHold: holdTimeline
-            )
-
-            if viewModel.canFindMoment { momentRow }
-
-            // 2. Cover Frame slider with single-frame step buttons
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 6) {
-                    Text(L10n.tr("studio.timeline.cover"))
-                        .font(.subheadline.weight(.medium))
-                    Spacer()
-                    Button { viewModel.stepMainFrame(by: -1) } label: {
-                        Image(systemName: "chevron.left")
-                            .font(.caption.weight(.bold))
-                            .frame(width: 32, height: 28)
-                            .background(Color(uiColor: .tertiarySystemGroupedBackground))
-                            .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(Color.accentColor)
-                    .accessibilityLabel(L10n.tr("studio.timeline.framePrev"))
-                    Text("\(formatTime(viewModel.keyframeSec)) (+\(String(format: "%.2fs", max(0, viewModel.keyframeSec - viewModel.startSec))))")
-                        .font(.system(.subheadline, design: .monospaced).weight(.semibold))
-                        .foregroundStyle(.secondary)
-                    Button { viewModel.stepMainFrame(by: 1) } label: {
-                        Image(systemName: "chevron.right")
-                            .font(.caption.weight(.bold))
-                            .frame(width: 32, height: 28)
-                            .background(Color(uiColor: .tertiarySystemGroupedBackground))
-                            .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(Color.accentColor)
-                    .accessibilityLabel(L10n.tr("studio.timeline.frameNext"))
-                }
-                Slider(
-                    value: Binding(
-                        get: { viewModel.keyframeSec },
-                        set: { viewModel.updateKeyframe($0) }
-                    ),
-                    in: viewModel.startSec...max(viewModel.startSec + 0.05, viewModel.startSec + viewModel.durationSec),
-                    onEditingChanged: holdTimeline
-                )
-                .tint(Color(uiColor: .systemYellow))
-                .accessibilityLabel(L10n.tr("studio.timeline.coverA11y"))
-                .accessibilityValue(formatTime(viewModel.keyframeSec))
-            }
-
-            // 3. 2D X-Y Live Animation Pad (one-finger Duration + Cover Frame control)
-            LiveAnimationXYPad(
-                durationSec: viewModel.durationSec,
-                minDurationSec: viewModel.minClipDurationSec,
-                maxDurationSec: min(3.5, viewModel.maxClipDurationSec),
-                keyframeOffsetSec: max(0, viewModel.keyframeSec - viewModel.startSec),
-                fps: meta.fps,
-                onDragChanged: { nextDur, nextOffset in
-                    viewModel.updateDurationAndKeyframe(duration: nextDur, keyframeOffset: nextOffset)
-                },
-                onApplyPreset: { nextDur, nextOffset in
-                    viewModel.updateDurationAndKeyframe(duration: nextDur, keyframeOffset: nextOffset)
-                },
-                onHold: holdTimeline
-            )
+    private var timelineTools: some View {
+        ClipTrimmer(
+            range: viewModel.trimRange,
+            clip: viewModel.trimClip,
+            wakeWindow: viewModel.wakeWindow,
+            filmstrip: viewModel.filmstrip,
+            waveform: viewModel.removesSound || !viewModel.canKeepSound ? [] : viewModel.waveform,
+            feel: viewModel.feel,
+            onChange: { viewModel.updateClip($0, moving: $1) },
+            onHold: holdTimeline
+        ) {
+            if viewModel.canFindMoment { momentButton }
         }
+        .id(viewModel.metadata?.url) // another video starts with its own view
+        .disabled(viewModel.isCreating)
+        .padding(.bottom, 8)
     }
 
-    /// Always as high as its button, so the note can come and go without moving the page.
-    private var momentRow: some View {
-        HStack(spacing: 0) {
-            Button {
-                viewModel.findBestMoment()
-            } label: {
-                Text(L10n.tr(viewModel.isFindingMoment ? "studio.moment.searching" : "studio.moment.find"))
-                    .font(.subheadline)
-                    .fixedSize()
-                    .frame(minHeight: 44)
-            }
-            .disabled(viewModel.isFindingMoment || viewModel.isCreating)
-            HelpTip("studio.moment.help")
-            Text(viewModel.momentNote ?? "")
-                .font(.caption.monospacedDigit())
-                .foregroundStyle(.secondary)
-                .lineLimit(2)
-                .frame(maxWidth: .infinity, alignment: .trailing)
+    private var momentButton: some View {
+        Button {
+            viewModel.findBestMoment()
+        } label: {
+            Text(viewModel.momentNote ?? L10n.tr(viewModel.isFindingMoment ? "studio.moment.searching" : "studio.moment.find"))
+                .font(.subheadline)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+                .frame(minHeight: 44)
         }
-        .frame(height: 44)
+        .disabled(viewModel.isFindingMoment)
     }
 
     private func holdTimeline(_ isHeld: Bool) {

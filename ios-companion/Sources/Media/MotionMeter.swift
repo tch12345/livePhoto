@@ -8,7 +8,7 @@ enum MotionMeter {
         /// When each frame is shown, in seconds from the start of the clip.
         let times: [Double]
 
-        var repeatedTimes: [Double] { motion.repeated.compactMap { times.indices.contains($0) ? times[$0] : nil } }
+        var repeatedTimes: [Double] { motion.repeated.map { times[Int($0)] } }
     }
 
     /// Runs away from the main thread and stops early when the task is cancelled.
@@ -27,40 +27,33 @@ enum MotionMeter {
     }
 
     private static func read(_ asset: AVURLAsset, _ track: AVAssetTrack, _ range: CMTimeRange) throws -> Reading {
-        let reader = try AVAssetReader(asset: asset)
-        reader.timeRange = range
-        let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
+        let decoder = try FrameDecoder(asset: asset, track: track, range: range, pictureSettings: [
             kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_420YpCbCr8BiPlanarFullRange),
-        ])
-        output.alwaysCopiesSampleData = false
-        guard reader.canAdd(output) else { throw CompanionError.exportFailed("Could not read the video track") }
-        reader.add(output)
-        guard reader.startReading() else { throw reader.error ?? CompanionError.exportFailed("Could not start reading") }
+        ], keep: { $0 })
         var previous: [Float]?
         var changes: [FrameChange] = []
         var times: [Double] = []
-        while let sample = output.copyNextSampleBuffer() {
+        while let (time, picture) = try decoder.next() {
             try Task.checkCancellation()
-            autoreleasepool {
-                guard let buffer = CMSampleBufferGetImageBuffer(sample), let grid = brightnessGrid(buffer) else { return }
-                if let previous {
-                    var sum: Float = 0, peak: Float = 0
-                    for index in grid.indices {
-                        let moved = abs(grid[index] - previous[index])
-                        sum += moved
-                        peak = max(peak, moved)
-                    }
-                    changes.append(FrameChange(mean: Double(sum) / Double(grid.count), peak: Double(peak)))
+            // Measured here, so the next frame is decoded meanwhile.
+            guard let grid = brightnessGrid(picture) else { continue }
+            if let previous {
+                var sum: Float = 0, peak: Float = 0
+                for index in grid.indices {
+                    let moved = abs(grid[index] - previous[index])
+                    sum += moved
+                    peak = max(peak, moved)
                 }
-                times.append(max(0, CMTimeSubtract(CMSampleBufferGetOutputPresentationTimeStamp(sample), range.start).seconds))
-                previous = grid
+                changes.append(FrameChange(mean: Double(sum) / Double(grid.count), peak: Double(peak)))
             }
+            times.append(max(0, CMTimeSubtract(time, range.start).seconds))
+            previous = grid
         }
-        guard reader.status == .completed, let first = times.first, let last = times.last else {
-            throw reader.error ?? CompanionError.exportFailed("The video could not be read completely")
+        guard let first = times.first, let last = times.last else {
+            throw frameReadFailure("The video could not be read completely")
         }
         let fps = Double(changes.count) / max(0.001, last - first)
-        return Reading(motion: FrameMotion(changes: changes, fps: fps), times: times)
+        return Reading(motion: analyzeMotion(changes: changes, fps: fps), times: times)
     }
 
     /// The brightness of a frame averaged into 80x45 blocks (0-255), the grid every app compares.

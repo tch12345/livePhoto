@@ -10,13 +10,12 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.only
@@ -30,11 +29,11 @@ import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -48,7 +47,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.livephotostudio.bridge.R
@@ -57,15 +55,12 @@ import com.livephotostudio.bridge.domain.RecentHistoryItem
 import com.livephotostudio.bridge.domain.SavedMedia
 import com.livephotostudio.bridge.qr.QrScannerScreen
 import com.livephotostudio.bridge.ui.components.MovingPhotoIcon
-import com.livephotostudio.bridge.ui.components.shrinkToFit
 import com.livephotostudio.bridge.ui.recent.PhotoCheckDialog
 import com.livephotostudio.bridge.ui.recent.PhotoToolDialog
 import com.livephotostudio.bridge.ui.recent.RecentPage
 import com.livephotostudio.bridge.ui.studio.StudioPage
 import com.livephotostudio.bridge.ui.studio.VideoSource
 import com.livephotostudio.bridge.ui.theme.App
-import com.livephotostudio.bridge.ui.theme.Type
-import com.livephotostudio.bridge.ui.theme.weight
 import com.livephotostudio.bridge.ui.transfer.SendWay
 import com.livephotostudio.bridge.ui.transfer.TransferPage
 
@@ -179,66 +174,60 @@ internal fun BridgeShell(
     onOpenInGallery: (String) -> Unit,
     onPickCover: (RecentHistoryItem) -> Unit,
     onEvent: (BridgeUiEvent) -> Unit,
-) = BoxWithConstraints(Modifier.fillMaxSize().background(App.colors.page)) {
+) = BoxWithConstraints(Modifier.fillMaxSize()) {
     val isWide = maxWidth >= 700.dp
     val pages = rememberSaveableStateHolder()
     // Back returns to the first tab before it leaves the app.
     BackHandler(state.selectedTab != BridgeTab.STUDIO) { onEvent(BridgeUiEvent.SelectTab(BridgeTab.STUDIO)) }
+    // Then it closes the video. While one is written it only leaves the app, and the work goes on.
+    BackHandler(state.isEditingVideo && !state.isCreating) { onEvent(BridgeUiEvent.StudioClearVideo) }
 
     val page = @Composable {
         pages.SaveableStateProvider(state.selectedTab) {
             when (state.selectedTab) {
-                BridgeTab.STUDIO -> StudioPage(state, isWide, onPickVideo, onPickVideos, onPickCollageVideo, onOpenInGallery, onEvent)
+                BridgeTab.STUDIO -> StudioPage(state, onPickVideo, onPickVideos, onPickCollageVideo, onOpenInGallery, onEvent)
                 BridgeTab.TRANSFER -> TransferPage(state, isWide, onPickFile, onOpenInGallery, onEvent)
                 BridgeTab.RECENT -> RecentPage(
                     state.recentItems, canUseTools = !state.isCreating && !state.isBatchRunning && !state.isBatchSaving,
-                    isWide, loadThumbnail, onOpenInGallery, onPickCover, onEvent,
+                    loadThumbnail, onOpenInGallery, onPickCover, onEvent,
                 )
             }
         }
     }
-    if (isWide) {
-        Row(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
-            SideList(state, onEvent)
+    Scaffold(
+        bottomBar = { if (!isWide && !state.isEditingVideo) TabBar(state, onEvent) },
+        // The bar of each page leaves room for the status bar, and that of an open video for the lower edge.
+        contentWindowInsets = if (!isWide && state.isEditingVideo && !state.isBatchOpen) {
+            WindowInsets(0)
+        } else {
+            WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom)
+        },
+    ) { room ->
+        Row(
+            Modifier.fillMaxSize().padding(room).consumeWindowInsets(room)
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)),
+        ) {
+            if (isWide) SideList(state, onEvent)
             Box(Modifier.weight(1f).fillMaxHeight()) { page() }
-        }
-    } else {
-        Column(Modifier.fillMaxSize()) {
-            Box(
-                Modifier.weight(1f).windowInsetsPadding(
-                    WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
-                ),
-            ) { page() }
-            TabBar(state, onEvent)
         }
     }
 }
 
 @Composable
-private fun TabBar(state: BridgeUiState, onEvent: (BridgeUiEvent) -> Unit) = NavigationBar(
-    containerColor = MaterialTheme.colorScheme.surfaceContainer,
-) {
+private fun TabBar(state: BridgeUiState, onEvent: (BridgeUiEvent) -> Unit) = NavigationBar {
     for (section in SECTIONS) {
         val isSelected = section.tab == state.selectedTab
         NavigationBarItem(
             selected = isSelected,
             onClick = { onEvent(BridgeUiEvent.SelectTab(section.tab)) },
             icon = { SectionIcon(section, state) },
-            label = {
-                Text(
-                    stringResource(section.title),
-                    style = Type.caption2.weight(FontWeight.Medium),
-                    maxLines = 1,
-                    softWrap = false,
-                )
-            },
+            label = { Text(stringResource(section.title), maxLines = 1) },
         )
     }
 }
 
 @Composable
 private fun SideList(state: BridgeUiState, onEvent: (BridgeUiEvent) -> Unit) = NavigationRail(
-    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
     header = {
         Icon(
             MovingPhotoIcon,
@@ -254,14 +243,7 @@ private fun SideList(state: BridgeUiState, onEvent: (BridgeUiEvent) -> Unit) = N
             selected = isSelected,
             onClick = { onEvent(BridgeUiEvent.SelectTab(section.tab)) },
             icon = { SectionIcon(section, state) },
-            label = {
-                Text(
-                    stringResource(section.title),
-                    style = Type.caption2.weight(FontWeight.Medium),
-                    maxLines = 1,
-                    softWrap = false,
-                )
-            },
+            label = { Text(stringResource(section.title), maxLines = 1) },
         )
     }
 }
@@ -281,7 +263,7 @@ private fun SectionIcon(section: Section, state: BridgeUiState) {
             }
         },
     ) {
-        Icon(section.icon, contentDescription = null, modifier = Modifier.size(24.dp))
+        Icon(section.icon, contentDescription = null)
     }
 }
 

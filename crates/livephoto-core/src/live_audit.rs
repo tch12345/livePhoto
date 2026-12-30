@@ -1,8 +1,12 @@
+use std::fs::File;
+use std::io::{self, Read, Seek, SeekFrom};
+use std::path::Path;
+
 use serde::{Deserialize, Serialize};
 
 use crate::models::{CheckStatus, MotionAnalysis, VideoMetadata};
 use crate::wallpaper::{
-    finished_fps_status, is_too_heavy, lock_screen_max_side, lock_screen_size, LOCK_SCREEN_MAX_BIT_RATE,
+    finished_fps_status, is_too_heavy, lock_screen_max_side, lock_screen_size, Verdict, LOCK_SCREEN_MAX_BIT_RATE,
 };
 
 /// Parsed QuickTime / ISO BMFF atoms extracted directly from a `.mov` file.
@@ -61,8 +65,28 @@ pub struct LivePhotoAuditReport {
     pub pre_cover_frames: Option<u32>,
     pub total_frames: u32,
     pub hidden_preroll_frames: u32,
+    /// Whether the movie holds everything the Lock Screen looks for.
+    pub has_lock_screen_data: bool,
     pub flags: Vec<AppleAuditFlag>,
     pub apple_status_dump: String,
+}
+
+impl MovAtomInspection {
+    /// Everything the Lock Screen looks for in the movie. Whether its ID is that of the photo is another question.
+    pub fn has_lock_screen_data(&self) -> bool {
+        self.content_identifier.is_some() && self.has_still_image_time && self.has_still_image_transform && self.has_live_photo_info
+    }
+}
+
+impl LivePhotoAuditReport {
+    pub fn verdict(&self) -> Verdict {
+        match (self.can_enable_settling, self.score) {
+            (false, _) => Verdict::Fail,
+            // Every warning takes something off. Motion that could not be measured does not.
+            (true, 100) => Verdict::Pass,
+            (true, _) => Verdict::Risk,
+        }
+    }
 }
 
 /// Inputs gathered from reopening the real `.mov` and paired still file.
@@ -289,6 +313,59 @@ pub fn inspect_mov_atoms(bytes: &[u8]) -> MovAtomInspection {
         }
     }
     out
+}
+
+/// [`inspect_mov_atoms`] for a file. Only its `moov` box is read, never the pictures and the sound.
+pub fn inspect_mov_file(path: &Path) -> io::Result<MovAtomInspection> {
+    /// Tables of a short clip. A larger box is not a Live Photo.
+    const LARGEST: u64 = 64 << 20;
+    let mut file = File::open(path)?;
+    let length = file.metadata()?.len();
+    let mut at = 0;
+    while at + 8 <= length {
+        let mut head = [0; 16];
+        let size = (length - at).min(16) as usize;
+        file.seek(SeekFrom::Start(at))?;
+        file.read_exact(&mut head[..size])?;
+        let box_size = match read_u32_be(&head, 0) {
+            Some(0) => length - at,
+            Some(1) => read_u64_be(&head, 8).unwrap_or(0),
+            size => u64::from(size.unwrap_or(0)),
+        };
+        if box_size < 8 || box_size > length - at {
+            break;
+        }
+        if &head[4..8] == b"moov" && box_size <= LARGEST {
+            let mut moov = vec![0; box_size as usize];
+            file.seek(SeekFrom::Start(at))?;
+            file.read_exact(&mut moov)?;
+            return Ok(inspect_mov_atoms(&moov));
+        }
+        at += box_size;
+    }
+    Ok(MovAtomInspection::default())
+}
+
+/// Reads both files of a finished Live Photo and judges them. The platform measures what needs a decoder: the clip, the
+/// times of its frames and its motion. A photo that cannot be read counts as one without an ID.
+pub fn audit_live_photo_files(
+    movie: &Path,
+    still: Option<&Path>,
+    metadata: VideoMetadata,
+    shown_frame_times: Vec<f64>,
+    all_packet_count: u32,
+    motion: Option<MotionAnalysis>,
+) -> io::Result<LivePhotoAuditReport> {
+    Ok(evaluate_official_live_audit(LiveAuditInput {
+        mov_path: movie.to_string_lossy().into_owned(),
+        still_path: still.map(|path| path.to_string_lossy().into_owned()),
+        metadata,
+        mov_atoms: inspect_mov_file(movie)?,
+        still_info: still.and_then(|path| std::fs::read(path).ok()).map(|bytes| inspect_still_asset_id(&bytes)),
+        shown_frame_times,
+        all_packet_count,
+        motion,
+    }))
 }
 
 // ---------------------------------------------------------------------------
@@ -602,11 +679,7 @@ pub fn evaluate_official_live_audit(input: LiveAuditInput) -> LivePhotoAuditRepo
         (Some(_), None) if input.still_path.is_none() => true,
         _ => false,
     };
-    let all_3_atoms = atoms.content_identifier.is_some()
-        && atoms.has_still_image_time
-        && atoms.has_still_image_transform
-        && atoms.has_live_photo_info;
-    let meta_fail = !(all_3_atoms && ids_match);
+    let meta_fail = !(atoms.has_lock_screen_data() && ids_match);
     if meta_fail {
         score = score.saturating_sub(35);
     }
@@ -804,6 +877,7 @@ pub fn evaluate_official_live_audit(input: LiveAuditInput) -> LivePhotoAuditRepo
             (meta.duration_sec * meta.fps).round() as u32
         },
         hidden_preroll_frames: hidden_preroll,
+        has_lock_screen_data: atoms.has_lock_screen_data(),
         flags,
         apple_status_dump: dump_lines.join("\n"),
     }
@@ -871,7 +945,7 @@ mod tests {
             }),
         });
         assert!(report.can_enable_settling, "{}", report.apple_status_dump);
-        assert_eq!(report.score, 100);
+        assert_eq!((report.score, report.verdict()), (100, Verdict::Pass));
         assert_eq!(report.timing_delta_ns, Some(0));
         assert_eq!(report.pre_cover_frames, Some(56));
         assert!(report.flags.iter().all(|f| f.value == 0));
@@ -955,6 +1029,7 @@ mod tests {
         let id = Some("11111111-2222-3333-4444-555555555555".to_string());
         let report = audit(22.6, StillInspection { asset_id: id, has_exif_date: false, exif_date: None });
         assert!(report.can_enable_settling, "{}", report.apple_status_dump);
+        assert_eq!(report.verdict(), Verdict::Risk);
         for name in ["fps_gating", "timestamp_integrity"] {
             let flag = report.flags.iter().find(|f| f.id == name).unwrap();
             assert_eq!((flag.value, flag.status), (0, CheckStatus::Warn), "{name}");
@@ -991,5 +1066,27 @@ mod tests {
         });
         assert_eq!((report.flags[0].value, report.flags[0].status), (0, CheckStatus::Warn));
         assert!(report.can_enable_settling, "{}", report.apple_status_dump);
+    }
+    #[test]
+    fn only_the_tables_of_a_movie_are_read() {
+        let boxed = |name: &[u8], body: &[u8]| [&(body.len() as u32 + 8).to_be_bytes(), name, body].concat();
+        let mut header = vec![0; 100];
+        header[4..8].copy_from_slice(&7u32.to_be_bytes());
+        header[12..16].copy_from_slice(&600u32.to_be_bytes());
+        let moov = boxed(b"moov", &boxed(b"mvhd", &header));
+        // Sound and picture with a 64-bit size, in front of the tables.
+        let pictures = [&1u32.to_be_bytes()[..], b"mdat", &1016u64.to_be_bytes(), &[9; 1000]].concat();
+        let path = std::env::temp_dir().join(format!("lp-audit-{}.mov", uuid::Uuid::new_v4()));
+        for movie in [[boxed(b"ftyp", b"qt  "), pictures.clone(), moov.clone()].concat(), [moov.clone(), pictures.clone()].concat()] {
+            std::fs::write(&path, &movie).unwrap();
+            let found = inspect_mov_file(&path).unwrap();
+            assert_eq!((found.mvhd_timescale, found.mvhd_creation_time), (600, 7));
+            // A cut-off or damaged file is not a crash.
+            for length in (0..movie.len()).step_by(7) {
+                std::fs::write(&path, &movie[..length]).unwrap();
+                let _ = inspect_mov_file(&path).unwrap();
+            }
+        }
+        std::fs::remove_file(&path).unwrap();
     }
 }

@@ -1,5 +1,7 @@
 package com.livephotostudio.bridge.domain
 
+import com.livephotostudio.core.Playback
+import com.livephotostudio.core.playbackPlan
 import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -24,12 +26,12 @@ class PlaybackTest {
         for (found in cases) {
             val (id, length, times, plan) = found.destructured
             fun numbers(text: String) = number.findAll(text).map { it.value.toDouble() }.toList()
-            val made = Playback.entries.first { it.id == id }.plan(numbers(times), length.toDouble())
+            val made = playbackPlan(Playback.entries.first { it.name.lowercase() == id }, numbers(times), length.toDouble())
             val wanted = numbers(plan).chunked(2)
             assertEquals(found.value, wanted.size, made.size)
             wanted.zip(made).forEach { (want, got) ->
-                assertEquals(found.value, want[0].toInt(), got.first)
-                assertEquals(found.value, want[1], got.second, 1e-6)
+                assertEquals(found.value, want[0].toInt(), got.index)
+                assertEquals(found.value, want[1], got.time, 1e-6)
             }
         }
     }
@@ -42,7 +44,7 @@ class PlaybackTest {
         assertEquals(56, reverse.coverIndex)
         assertEquals(74 - 56, reverse.order[reverse.coverPlace])
 
-        val bounce = planOutputFrames(source, 2.5, 1.89, false, direction = Playback.BOUNCE)
+        val bounce = planOutputFrames(source, 2.5, 1.89, false, direction = Playback.BOOMERANG)
         assertEquals((0..37).toList() + (36 downTo 0).toList(), bounce.order)
         assertEquals(74 - 56, bounce.order[bounce.coverPlace])
         assertTrue(bounce.times.last() < 2.5)
@@ -83,18 +85,18 @@ class PlaybackTest {
     @Test
     fun aMovingFingerSeesAboutTheRightMoment() {
         assertEquals(0.6, Playback.REVERSE.sourceMoment(1.9, 2.5), 1e-9)
-        assertEquals(0.6, Playback.BOUNCE.sourceMoment(1.9, 2.5), 1e-9)
-        assertEquals(0.5, Playback.BOUNCE.sourceMoment(0.5, 2.5), 1e-9)
+        assertEquals(0.6, Playback.BOOMERANG.sourceMoment(1.9, 2.5), 1e-9)
+        assertEquals(0.5, Playback.BOOMERANG.sourceMoment(0.5, 2.5), 1e-9)
     }
 
     /** A decoder that only knows which frame it wrote into which picture. */
     @Test
     fun groups_giveEveryFrameAndNeverTouchTheOneOnScreen() {
         class Picture(var frame: Int = -1)
-        for (direction in listOf(Playback.REVERSE, Playback.BOUNCE)) {
+        for (direction in listOf(Playback.REVERSE, Playback.BOOMERANG)) {
             for (count in listOf(1, 2, 3, 8, 9, 75)) {
                 for (poolSize in 3..9) {
-                    val order = direction.plan((0 until count).map { it / 30.0 }, count / 30.0).map { it.first }
+                    val order = playbackPlan(direction, (0 until count).map { it / 30.0 }, count / 30.0).map { it.index }
                     val pool = List(poolSize) { Picture() }
                     var loads = 0
                     val groups = FrameGroups(order, pool) { frames, pictures ->

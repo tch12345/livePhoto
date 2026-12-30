@@ -10,6 +10,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -27,7 +28,6 @@ import com.livephotostudio.bridge.ui.studio.verdictColor
 import com.livephotostudio.bridge.ui.studio.verdictIcon
 import com.livephotostudio.bridge.ui.studio.verdictText
 import com.livephotostudio.bridge.ui.theme.App
-import com.livephotostudio.bridge.ui.theme.Type
 
 /** Tells whether a finished moving photo would also move on the iPhone Lock Screen. */
 @Composable
@@ -36,7 +36,7 @@ internal fun PhotoCheckDialog(state: BridgeUiState, onChoose: () -> Unit, onEven
     containerColor = App.colors.page,
     title = {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(stringResource(R.string.photo_check_title), style = Type.headline)
+            Text(stringResource(R.string.photo_check_title), style = MaterialTheme.typography.titleMedium)
             HelpTip(R.string.photo_check_help)
         }
     },
@@ -51,11 +51,11 @@ internal fun PhotoCheckDialog(state: BridgeUiState, onChoose: () -> Unit, onEven
                     val verdict = check.report.verdict
                     NoticeRow(verdictIcon(verdict), verdictColor(verdict), stringResource(verdictText(verdict)))
                     ChecksCard(
-                        check.report, check.video, check.video, check.plan, check.motion,
+                        check.report, check.video, check.plan, check.motion, fix = null,
                         keepsOriginal = true, enabled = false, onFix = null,
                     )
                 }
-                else -> Text(state.photoCheckError ?: stringResource(R.string.photo_check_hint), style = Type.subheadline)
+                else -> Text(state.photoCheckError ?: stringResource(R.string.photo_check_hint), style = MaterialTheme.typography.bodyMedium)
             }
         }
     },

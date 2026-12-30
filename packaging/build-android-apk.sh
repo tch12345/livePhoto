@@ -37,7 +37,7 @@ fi
 mkdir -p "$DIST_DIR"
 cd "$ANDROID_DIR"
 
-echo "==> [1/4] Running pure-Kotlin unit tests (MotionPhotoCodec, TransferProtocol, StudioTrimPlan, LocalHttpServer)..."
+echo "==> [1/4] Running unit tests..."
 "$GRADLE_CMD" testDebugUnitTest --no-daemon
 
 # Android installs an update only when it is signed with the same key as the installed app, so the key is
