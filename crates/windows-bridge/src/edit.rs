@@ -2,7 +2,7 @@ use std::fs;
 use std::path::Path;
 
 use livephoto_core::{
-    ClipEdit, CollageLayout, EditedClip, MotionCurve, PanelFraming, Playback, SourceInfo,
+    panel_spans, read_divider, ClipEdit, CollageLayout, EditedClip, MotionCurve, PanelFraming, Playback, SourceInfo,
     GIF_FPS, GIF_SIDE,
 };
 
@@ -255,6 +255,17 @@ fn panel_filter((pw, ph): (u32, u32), framing: PanelFraming) -> String {
     )
 }
 
+/// Halves an HDR video first when its panel shows no more than that: the conversion needs 12 bytes for each pixel.
+/// `sdr` is [`to_sdr`] and `video` the upright size after turning.
+pub(crate) fn sdr_for_panel(sdr: &str, video: (u32, u32), panel: (u32, u32), zoom: f64) -> String {
+    let size = |(width, height): (u32, u32)| (f64::from(width), f64::from(height));
+    if sdr.is_empty() || read_divider(size(video), size(panel), zoom) == 1 {
+        sdr.to_string()
+    } else {
+        format!("scale=trunc(iw/4)*2:trunc(ih/4)*2,{sdr}")
+    }
+}
+
 /// Builds an FFmpeg `filter_complex` string that puts 2 or 3 videos one above the other or side by side
 /// in an iPhone Lock Screen collage (`cw × ch`, black dividers), each with its own size and position.
 /// The same panels as `collagePanels` in WallpaperEdit.swift.
@@ -273,17 +284,12 @@ pub(crate) fn collage_filter(
     let meets = repairs.iter().any(Option::is_some);
     let n = panel_count.clamp(2, 3) as u32;
     let columns = edit.collage_layout == CollageLayout::Columns;
-    // Even sizes everywhere, because YUV420p needs them.
-    let (side, bar) = if columns { (cw, 0.008) } else { (ch, 0.00625) };
-    let gap = (((f64::from(side) * bar).round() as u32) / 2 * 2).max(4);
-    let usable = side.saturating_sub(gap * (n - 1));
-    let base = (usable / n) & !1;
-    let last = usable.saturating_sub(base * (n - 1)) & !1;
+    let (spans, gap) = panel_spans(if columns { cw } else { ch }, n, edit.collage_layout);
 
     let mut parts = Vec::new();
     let mut stack_inputs = String::new();
     for i in 0..n {
-        let length = if i + 1 == n { last } else { base };
+        let length = spans[i as usize].1;
         let (pw, ph) = if columns { (length, ch) } else { (cw, length) };
         let divider = match (i + 1 < n, columns) {
             (false, _) => String::new(),
@@ -395,8 +401,11 @@ pub fn render_wallpaper_edit(
             repair
         };
         let mut repairs = vec![main_repair];
+        let mut sizes = vec![sanitized.turned_size(source.width, source.height)];
         for (index, extra) in sanitized.collage_videos.iter().enumerate() {
-            let extra_dur = probe_video(extra)?.duration_sec.max(0.1);
+            let meta = probe_video(extra)?;
+            sizes.push((meta.width, meta.height));
+            let extra_dur = meta.duration_sec.max(0.1);
             let extra_offset = panel_cover(index + 1)
                 .map(|target| livephoto_core::panel_start_offset(target, cover, extra_dur));
             panel_offsets.push(extra_offset);
@@ -418,9 +427,15 @@ pub fn render_wallpaper_edit(
             &repairs,
             &panel_offsets,
         );
+        let columns = sanitized.collage_layout == CollageLayout::Columns;
+        let (spans, _) = panel_spans(if columns { width } else { height }, panel_count as u32, sanitized.collage_layout);
         for (index, video) in std::iter::once(video_path).chain(sanitized.collage_videos.iter().map(String::as_str)).enumerate() {
-            filter = filter
-                .replace(&format!("[{index}:v]"), &format!("[{index}:v]{}{}", to_sdr(video), if index == 0 { turn_filter(&sanitized) } else { "" }));
+            let zoom = sanitized.collage_panels.get(index).map_or(1.0, |panel| panel.zoom);
+            let length = spans[index].1;
+            let panel = if columns { (length, height) } else { (width, length) };
+            let sdr = sdr_for_panel(&to_sdr(video), sizes[index], panel, zoom);
+            let turn = if index == 0 { turn_filter(&sanitized) } else { "" };
+            filter = filter.replace(&format!("[{index}:v]"), &format!("[{index}:v]{sdr}{turn}"));
         }
         let mut args: Vec<String> = vec!["-y".into(), "-v".into(), "error".into()];
         if main_offset.is_some() {
@@ -470,8 +485,10 @@ pub fn render_wallpaper_edit(
         let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
         run_command_checked("ffmpeg", &arg_refs, "write_failed")?;
     } else {
+        let turned = sanitized.turned_size(source.width, source.height);
+        let sdr = sdr_for_panel(&to_sdr(video_path), turned, (width, height), sanitized.zoom);
         let filter = edit_filter(
-            sanitized.turned_size(source.width, source.height),
+            turned,
             (width, height),
             source_fps,
             length,
@@ -479,7 +496,7 @@ pub fn render_wallpaper_edit(
             &sanitized,
             repair.as_ref(),
         )
-        .replace("[0:v]", &format!("[0:v]{}{}", to_sdr(video_path), turn_filter(&sanitized)));
+        .replace("[0:v]", &format!("[0:v]{sdr}{}", turn_filter(&sanitized)));
 
         run_command_checked(
             "ffmpeg",

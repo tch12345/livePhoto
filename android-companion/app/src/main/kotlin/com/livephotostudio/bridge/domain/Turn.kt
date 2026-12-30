@@ -1,5 +1,6 @@
 package com.livephotostudio.bridge.domain
 
+import com.livephotostudio.core.PanelFraming
 import kotlin.math.abs
 
 /**

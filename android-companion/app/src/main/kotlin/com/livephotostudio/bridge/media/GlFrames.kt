@@ -11,12 +11,12 @@ import android.opengl.GLES11Ext
 import android.opengl.GLES20
 import android.view.Surface
 import com.livephotostudio.bridge.domain.ClipEdit
-import com.livephotostudio.bridge.domain.PanelFraming
-import com.livephotostudio.bridge.domain.PixelRect
+import com.livephotostudio.core.PanelFraming
+import com.livephotostudio.core.PixelRect
 import com.livephotostudio.bridge.domain.PixelSize
 import com.livephotostudio.bridge.domain.StudioCanvas
 import com.livephotostudio.bridge.domain.StudioVideoInfo
-import com.livephotostudio.bridge.domain.drawnRect
+import com.livephotostudio.core.placePicture
 import java.io.Closeable
 import java.io.IOException
 import java.nio.ByteBuffer
@@ -247,7 +247,7 @@ internal class FrameComposer(
         if (!edit.usesCanvas || edit.isCollage || covers || !edit.blurredBackground) {
             null
         } else {
-            drawnRect(
+            placePicture(
                 video.displayWidth.toDouble(), video.displayHeight.toDouble(),
                 StudioCanvas.WIDTH.toDouble(), StudioCanvas.HEIGHT.toDouble(), PanelFraming(), staysInside = false,
             )

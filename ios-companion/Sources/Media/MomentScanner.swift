@@ -3,8 +3,14 @@ import Foundation
 
 /// Looks at the first minute of a video in small gray pictures. The same measure as `lp_scan_frames` on the Mac.
 enum MomentScanner {
-    static func bestMoment(in meta: StudioVideoMetadata) async throws -> BestMoment? {
-        BestMoment.find(in: try await scan(meta.url), videoSec: meta.durationSec)
+    /// The longest part of a video that is looked at, so that a tap never takes minutes.
+    private static let longestScan = 60.0
+    private static let fps = 30.0
+    /// A video hardly longer than the clip leaves nothing to choose.
+    static let shortestVideo = 3.5
+
+    static func find(in meta: StudioVideoMetadata) async throws -> BestMoment? {
+        bestMoment(frames: try await scan(meta.url), videoSec: meta.durationSec)
     }
 
     /// Runs away from the main thread and stops early when the task is cancelled.
@@ -18,9 +24,9 @@ enum MomentScanner {
     }
 
     private static func read(_ asset: AVURLAsset, _ track: AVAssetTrack) throws -> [ScannedFrame] {
-        let (width, height) = (BestMoment.scanWidth, BestMoment.scanHeight)
+        let (width, height) = (240, 135)
         let reader = try AVAssetReader(asset: asset)
-        reader.timeRange = CMTimeRange(start: .zero, duration: CMTime(seconds: BestMoment.scanSeconds, preferredTimescale: 600))
+        reader.timeRange = CMTimeRange(start: .zero, duration: CMTime(seconds: longestScan, preferredTimescale: 600))
         let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
             kCVPixelBufferPixelFormatTypeKey as String: Int(kCVPixelFormatType_420YpCbCr8BiPlanarFullRange),
             kCVPixelBufferWidthKey as String: width,
@@ -38,7 +44,7 @@ enum MomentScanner {
             try Task.checkCancellation()
             autoreleasepool {
                 let time = CMSampleBufferGetOutputPresentationTimeStamp(sample).seconds
-                if let last = frames.last, time - last.time < 0.9 / BestMoment.scanFPS { return }
+                if let last = frames.last, time - last.time < 0.9 / fps { return }
                 guard let buffer = CMSampleBufferGetImageBuffer(sample),
                       let (blocks, sharp) = look(at: buffer, width, height) else { return }
                 var sum = 0.0, peak = 0.0

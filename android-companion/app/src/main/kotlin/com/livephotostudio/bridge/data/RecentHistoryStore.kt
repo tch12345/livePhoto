@@ -4,9 +4,9 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
-import com.livephotostudio.bridge.domain.MotionPassVerdict
 import com.livephotostudio.bridge.domain.RecentHistoryItem
 import com.livephotostudio.bridge.domain.RecentItemSource
+import com.livephotostudio.core.Verdict
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -165,9 +165,10 @@ class RecentHistoryStore(
                 val sourceRaw = obj.optString("source", RecentItemSource.STUDIO_CREATED.name)
                 val source = runCatching { RecentItemSource.valueOf(sourceRaw) }
                     .getOrDefault(RecentItemSource.STUDIO_CREATED)
-                val verdictRaw = obj.optString("passVerdict", MotionPassVerdict.PASS.name)
-                val passVerdict = runCatching { MotionPassVerdict.valueOf(verdictRaw) }
-                    .getOrDefault(MotionPassVerdict.PASS)
+                val verdictRaw = obj.optString("passVerdict", Verdict.PASS.name)
+                    .let { if (it == "CAUTION") Verdict.RISK.name else it } // its name until v0.8
+                val passVerdict = runCatching { Verdict.valueOf(verdictRaw) }
+                    .getOrDefault(Verdict.PASS)
                 result.add(
                     RecentHistoryItem(
                         id = obj.optString("id"),

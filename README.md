@@ -107,6 +107,7 @@ livePhoto/
 │   └── android-brands.json     # Android Motion Photo brand mark bytes
 ├── crates/
 │   ├── livephoto-core/         # Pure Rust: models, wallpaper rules, Motion Photo codec, audit, storage
+│   ├── livephoto-ffi/          # The same rules for the iPhone and Android apps (UniFFI)
 │   ├── macos-bridge/           # Rust <-> Swift FFI (AVFoundation / ImageIO / PhotoKit / AirDrop)
 │   ├── windows-bridge/         # Windows FFmpeg conversion, Apple MakerNote EXIF & QuickTime atoms
 │   └── device-sync/            # macOS / Windows USB iPhone detection & transfer
@@ -151,7 +152,7 @@ bash packaging/build-ios-ipa.sh
 See [`ios-companion/README.md`](ios-companion/README.md).
 
 ### Android Phone & Tablet (`.apk`)
-Requirements: JDK 17, Android SDK (API 35), Gradle 8.13+.
+Requirements: JDK 17, Android SDK (API 35) with an NDK, Rust toolchain, Gradle 8.13+.
 ```bash
 bash packaging/build-android-apk.sh
 ```

@@ -1,92 +1,223 @@
-//! Pure-Rust Android Motion Photo (XMP v2 + legacy MicroVideo v1) assembler and verifier.
+//! Android Motion Photos: one JPEG with an MP4 behind it. Every app writes and reads them with this file.
 //!
-//! An Android Motion Photo is a single JPEG file with an MP4 video appended directly after
-//! the JPEG EOI (`FF D9`) marker, described by an XMP `APP1` segment (`Container:Directory`
-//! for Android 11+ / Google Photos / Samsung / Xiaomi / OPPO / vivo, plus `GCamera:MicroVideo`
-//! fields for older Android gallery apps).
+//! Google describes the video in an XMP segment (`Container:Directory`, and `MicroVideo` for older galleries), Samsung in
+//! a trailer at the end of the file. A photo or video is never held in memory: only the head of the JPEG is, and the rest
+//! passes through in pieces of 64 KiB.
 
-use std::fmt;
+use std::fs::{self, File};
+use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
+use std::path::Path;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Sizes in bytes, and the moment of the main frame in microseconds: -1 when the photo does not say it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MotionPhotoInfo {
-    pub jpeg_size: usize,
-    pub video_size: usize,
+    pub jpeg_size: u64,
+    pub video_size: u64,
     pub presentation_timestamp_us: i64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ExtractedMotionPhoto {
-    pub jpeg_bytes: Vec<u8>,
-    pub video_bytes: Vec<u8>,
-    pub presentation_timestamp_us: i64,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, thiserror::Error)]
 pub enum MotionPhotoError {
+    #[error("the cover is not a JPEG")]
     NotAJpeg,
-    EmptyVideo,
-    MissingXmp,
-    InvalidOffsets,
-    InvalidVideoPayload,
+    #[error("the paired video is not an MP4")]
+    NotAnMp4,
+    #[error("the video is too large for a moving photo")]
+    VideoTooLarge,
+    #[error("the photo holds no video")]
+    NotAMotionPhoto,
+    #[error("{0}")]
+    Io(#[from] io::Error),
 }
 
-impl fmt::Display for MotionPhotoError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::NotAJpeg => write!(f, "cover image is not a valid JPEG"),
-            Self::EmptyVideo => write!(f, "paired video payload is empty"),
-            Self::MissingXmp => write!(f, "motion photo XMP metadata is missing"),
-            Self::InvalidOffsets => write!(f, "motion photo XMP video length does not match file"),
-            Self::InvalidVideoPayload => write!(f, "appended video does not start with an ISO ftyp box"),
-        }
+/// `date` is `yyyy:MM:dd HH:mm:ss` and `offset` is `+08:00`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PhotoDates {
+    pub date: String,
+    pub offset: String,
+}
+
+impl PhotoDates {
+    pub fn now() -> Self {
+        let now = chrono::Local::now();
+        Self { date: now.format("%Y:%m:%d %H:%M:%S").to_string(), offset: now.format("%:z").to_string() }
     }
 }
 
-impl std::error::Error for MotionPhotoError {}
+const PIECE: usize = 64 * 1024;
+const XMP_HEADER: &[u8] = b"http://ns.adobe.com/xap/1.0/\0";
+const MOTION_DATA_TAG: [u8; 4] = [0, 0, 0x30, 0x0A];
+const MOTION_VERSION_TAG: [u8; 4] = [0, 0, 0x31, 0x0A];
+const MOTION_DATA_NAME: &[u8] = b"MotionPhoto_Data";
+const MOTION_VERSION_NAME: &[u8] = b"MotionPhoto_Version";
+const MOTION_VERSION: &[u8] = b"mpv3";
 
-/// Builds an Android Motion Photo `.jpg` compatible with BOTH Samsung Gallery (One UI SEFT
-/// trailer: `MotionPhoto_Data` + `MotionPhoto_Version="mpv3"` + `SEFH`/`SEFT`) AND Google Photos /
-/// Pixel / Xiaomi / OPPO / vivo (Google XMP v2 `Container:Directory` + legacy `GCamera:MicroVideo`).
-pub fn build_android_motion_photo(
-    jpeg_bytes: &[u8],
-    mp4_bytes: &[u8],
+/// Writes a Motion Photo to `output` and reads it back. On an error nothing is left there. `dates` are set in the new
+/// photo only, because galleries sort by them.
+pub fn write_motion_photo_file(
+    photo: &Path,
+    video: &Path,
     keyframe_offset_sec: f64,
-) -> Result<Vec<u8>, MotionPhotoError> {
-    if jpeg_bytes.len() < 4 || jpeg_bytes[0] != 0xFF || jpeg_bytes[1] != 0xD8 {
-        return Err(MotionPhotoError::NotAJpeg);
-    }
-    if mp4_bytes.len() < 8 {
-        return Err(MotionPhotoError::EmptyVideo);
-    }
+    dates: Option<&PhotoDates>,
+    output: &Path,
+) -> Result<MotionPhotoInfo, MotionPhotoError> {
+    let (photo, video) = (File::open(photo)?, File::open(video)?);
+    let made = File::create(output)?;
+    let write = || {
+        let expected = video.metadata()?.len();
+        let mut out = BufWriter::with_capacity(PIECE, made);
+        write_motion_photo(photo, video, keyframe_offset_sec, dates, &mut out)?;
+        out.flush()?;
+        drop(out);
+        let info = inspect_motion_photo_file(output)?;
+        if info.video_size == expected { Ok(info) } else { Err(MotionPhotoError::NotAMotionPhoto) }
+    };
+    write().inspect_err(|_| {
+        let _ = fs::remove_file(output);
+    })
+}
 
-    let pts_us = if keyframe_offset_sec.is_finite() && keyframe_offset_sec >= 0.0 {
+pub fn inspect_motion_photo_file(photo: &Path) -> Result<MotionPhotoInfo, MotionPhotoError> {
+    inspect_motion_photo(&mut File::open(photo)?)
+}
+
+/// Takes a Motion Photo apart into new files. The photo becomes an ordinary one: its marks of a moving one are switched
+/// off. On an error neither file is left.
+pub fn split_motion_photo_file(
+    motion_photo: &Path,
+    photo_out: Option<&Path>,
+    video_out: Option<&Path>,
+) -> Result<MotionPhotoInfo, MotionPhotoError> {
+    let mut file = File::open(motion_photo)?;
+    let found = locate(&mut file)?;
+    let mut write = || {
+        if let Some(path) = photo_out {
+            let mut out = File::create(path)?;
+            let (mut head, rest) = read_head(&mut file, found.jpeg_end)?;
+            switch_marks_off(&mut head);
+            out.write_all(&head)?;
+            copy_range(&mut file, rest, found.jpeg_end, &mut out)?;
+        }
+        if let Some(path) = video_out {
+            copy_range(&mut file, found.video_start, found.video_end, &mut File::create(path)?)?;
+        }
+        Ok(found.info())
+    };
+    write().inspect_err(|_| {
+        for path in [photo_out, video_out].into_iter().flatten() {
+            let _ = fs::remove_file(path);
+        }
+    })
+}
+
+/// Sets the dates inside a JPEG file. Nothing moves and only its head is written, so the photo stays complete.
+pub fn set_photo_file_dates(photo: &Path, dates: &PhotoDates) -> Result<(), MotionPhotoError> {
+    let mut file = fs::OpenOptions::new().read(true).write(true).open(photo)?;
+    let length = file.metadata()?.len();
+    let (mut head, _) = read_head(&mut file, length)?;
+    let before = head.clone();
+    set_jpeg_dates(&mut head, dates);
+    if head != before {
+        file.seek(SeekFrom::Start(0))?;
+        file.write_all(&head)?;
+    }
+    Ok(())
+}
+
+/// Whether a file begins like an MP4. A QuickTime file, whose brand is `qt  `, is shown as a still by Android galleries.
+pub fn is_plain_mp4(video: &Path) -> bool {
+    let mut start = [0; 16];
+    File::open(video).and_then(|mut file| {
+        let length = file.metadata()?.len();
+        file.read_exact(&mut start).map(|()| is_video_start(&start, length) && &start[8..12] != b"qt  ")
+    }).unwrap_or(false)
+}
+
+/// Writes the photo, its marks, the video and Samsung's trailer:
+///
+/// ```text
+/// [JPEG … FF D9]
+/// [00 00 30 0A | 16 | "MotionPhoto_Data" | video]        24 + V bytes
+/// [00 00 31 0A | 19 | "MotionPhoto_Version" | "mpv3"]    31 bytes
+/// ["SEFH" | 107 | 2 | entry | entry | 36 | "SEFT"]       44 bytes
+/// ```
+///
+/// For Google the padding behind the photo is 24, and the video reaches to the end of the file: V + 75.
+pub fn write_motion_photo(
+    mut photo: impl Read + Seek,
+    mut video: impl Read + Seek,
+    keyframe_offset_sec: f64,
+    dates: Option<&PhotoDates>,
+    out: &mut impl Write,
+) -> Result<(), MotionPhotoError> {
+    const PADDING: u64 = 8 + MOTION_DATA_NAME.len() as u64;
+    const VERSION_LENGTH: u32 = 8 + (MOTION_VERSION_NAME.len() + MOTION_VERSION.len()) as u32;
+    const DIRECTORY_LENGTH: u32 = 36;
+
+    let photo_length = photo.seek(SeekFrom::End(0))?;
+    let (mut head, rest) = read_head(&mut photo, photo_length)?;
+    let video_length = video.seek(SeekFrom::End(0))?;
+    let mut start = Vec::new();
+    video.seek(SeekFrom::Start(0))?;
+    video.by_ref().take(16).read_to_end(&mut start)?;
+    if !is_video_start(&start, video_length) || &start[8..12] == b"qt  " {
+        return Err(MotionPhotoError::NotAnMp4);
+    }
+    // The trailer counts with 32 bits, and Android apps with signed ones.
+    let data_length = u32::try_from(video_length + PADDING)
+        .ok()
+        .filter(|length| *length < i32::MAX as u32 - 1024)
+        .ok_or(MotionPhotoError::VideoTooLarge)?;
+
+    if let Some(dates) = dates {
+        set_jpeg_dates(&mut head, dates);
+    }
+    let time = if keyframe_offset_sec.is_finite() && keyframe_offset_sec >= 0.0 {
         (keyframe_offset_sec * 1_000_000.0).round() as i64
     } else {
         -1
     };
+    let xmp = motion_xmp(time, video_length + u64::from(VERSION_LENGTH + DIRECTORY_LENGTH + 8), PADDING);
+    // An XMP segment that is there already, as from ImageIO, would hide ours. EXIF is kept.
+    let (head, place) = without_xmp(&add_brand_exif(&head));
+    out.write_all(&head[..place])?;
+    out.write_all(&[0xFF, 0xE1])?;
+    out.write_all(&((XMP_HEADER.len() + xmp.len() + 2) as u16).to_be_bytes())?;
+    out.write_all(XMP_HEADER)?;
+    out.write_all(xmp.as_bytes())?;
+    out.write_all(&head[place..])?;
+    copy_range(&mut photo, rest, photo_length, out)?;
 
-    // Samsung SEFT footer layout (verified against Samsung Gallery & Google Motion Photo 1.0):
-    //   [JPEG ... FF D9]
-    //   [Tag 1: 00 00 30 0A | len=16 | "MotionPhoto_Data" | mp4_bytes]   (24 + V bytes)
-    //   [Tag 2: 00 00 31 0A | len=19 | "MotionPhoto_Version" | "mpv3"]   (31 bytes)
-    //   ["SEFH" | ver=107 | count=2 | entry1(12) | entry2(12) | sefh_len=36 | "SEFT"] (44 bytes)
-    // Primary Item:Padding = 24 (header before mp4_bytes[0])
-    // MotionPhoto Item:Length = V + 31 + 44 = V + 75 (distance from mp4_bytes[0] to EOF)
-    const MOTION_DATA_TAG_ID: [u8; 4] = [0x00, 0x00, 0x30, 0x0A];
-    const MOTION_VER_TAG_ID: [u8; 4] = [0x00, 0x00, 0x31, 0x0A];
-    const MOTION_DATA_NAME: &[u8] = b"MotionPhoto_Data";
-    const MOTION_VER_NAME: &[u8] = b"MotionPhoto_Version";
-    const MOTION_VER_VALUE: &[u8] = b"mpv3";
-    const SAMSUNG_SEFH_VERSION: u32 = 107;
+    out.write_all(&MOTION_DATA_TAG)?;
+    out.write_all(&(MOTION_DATA_NAME.len() as u32).to_le_bytes())?;
+    out.write_all(MOTION_DATA_NAME)?;
+    copy_range(&mut video, 0, video_length, out)?;
+    out.write_all(&MOTION_VERSION_TAG)?;
+    out.write_all(&(MOTION_VERSION_NAME.len() as u32).to_le_bytes())?;
+    out.write_all(MOTION_VERSION_NAME)?;
+    out.write_all(MOTION_VERSION)?;
 
-    let image_padding: usize = 4 + 4 + MOTION_DATA_NAME.len(); // 24
-    let tag1_len: usize = image_padding + mp4_bytes.len();
-    let tag2_len: usize = 4 + 4 + MOTION_VER_NAME.len() + MOTION_VER_VALUE.len(); // 31
-    let sefh_body_len: usize = 4 + 4 + 4 + 12 + 12; // 36
-    let sefh_total_len: usize = sefh_body_len + 4 + 4; // 44
-    let xmp_video_len: usize = mp4_bytes.len() + tag2_len + sefh_total_len; // V + 75
+    out.write_all(b"SEFH")?;
+    for number in [107u32, 2] {
+        out.write_all(&number.to_le_bytes())?;
+    }
+    // Each entry says how far before the directory its data begins, and how long it is.
+    for (tag, back, length) in [
+        (MOTION_DATA_TAG, data_length + VERSION_LENGTH, data_length),
+        (MOTION_VERSION_TAG, VERSION_LENGTH, VERSION_LENGTH),
+    ] {
+        out.write_all(&tag)?;
+        out.write_all(&back.to_le_bytes())?;
+        out.write_all(&length.to_le_bytes())?;
+    }
+    out.write_all(&DIRECTORY_LENGTH.to_le_bytes())?;
+    out.write_all(b"SEFT")?;
+    Ok(())
+}
 
-    let xmp_xml = format!(
+fn motion_xmp(time: i64, video_length: u64, padding: u64) -> String {
+    let brands = brand_xmp(time, video_length);
+    format!(
         concat!(
             "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\" x:xmptk=\"LivePhoto Studio\">",
             "<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">",
@@ -97,18 +228,18 @@ pub fn build_android_motion_photo(
             "{brands}",
             "GCamera:MotionPhoto=\"1\" ",
             "GCamera:MotionPhotoVersion=\"1\" ",
-            "GCamera:MotionPhotoPresentationTimestampUs=\"{pts_us}\" ",
+            "GCamera:MotionPhotoPresentationTimestampUs=\"{time}\" ",
             "GCamera:MicroVideo=\"1\" ",
             "GCamera:MicroVideoVersion=\"1\" ",
-            "GCamera:MicroVideoOffset=\"{xmp_video_len}\" ",
-            "GCamera:MicroVideoPresentationTimestampUs=\"{pts_us}\">",
+            "GCamera:MicroVideoOffset=\"{video_length}\" ",
+            "GCamera:MicroVideoPresentationTimestampUs=\"{time}\">",
             "<Container:Directory>",
             "<rdf:Seq>",
             "<rdf:li rdf:parseType=\"Resource\">",
-            "<Container:Item Item:Mime=\"image/jpeg\" Item:Semantic=\"Primary\" Item:Length=\"0\" Item:Padding=\"{image_padding}\"/>",
+            "<Container:Item Item:Mime=\"image/jpeg\" Item:Semantic=\"Primary\" Item:Length=\"0\" Item:Padding=\"{padding}\"/>",
             "</rdf:li>",
             "<rdf:li rdf:parseType=\"Resource\">",
-            "<Container:Item Item:Mime=\"video/mp4\" Item:Semantic=\"MotionPhoto\" Item:Length=\"{xmp_video_len}\" Item:Padding=\"0\"/>",
+            "<Container:Item Item:Mime=\"video/mp4\" Item:Semantic=\"MotionPhoto\" Item:Length=\"{video_length}\" Item:Padding=\"0\"/>",
             "</rdf:li>",
             "</rdf:Seq>",
             "</Container:Directory>",
@@ -116,63 +247,19 @@ pub fn build_android_motion_photo(
             "</rdf:RDF>",
             "</x:xmpmeta>"
         ),
-        brands = brand_xmp(pts_us, xmp_video_len),
-        pts_us = pts_us,
-        image_padding = image_padding,
-        xmp_video_len = xmp_video_len,
-    );
-
-    const XMP_HEADER: &[u8] = b"http://ns.adobe.com/xap/1.0/\0";
-    let payload_len = XMP_HEADER.len() + xmp_xml.len();
-    let segment_len = (payload_len + 2) as u16;
-
-    // Strip any pre-existing XMP APP1 segment (e.g. carried over from HEIC by ImageIO/sips)
-    // so our Motion Photo XMP is always the first and only XMP APP1 segment, while keeping EXIF.
-    let marked = add_brand_exif(jpeg_bytes);
-    let (cleaned_jpeg, insert_pos) = strip_existing_xmp_and_find_insert(&marked, XMP_HEADER);
-    let mut out =
-        Vec::with_capacity(cleaned_jpeg.len() + 4 + payload_len + tag1_len + tag2_len + sefh_total_len);
-    out.extend_from_slice(&cleaned_jpeg[..insert_pos]);
-    out.extend_from_slice(&[0xFF, 0xE1]);
-    out.extend_from_slice(&segment_len.to_be_bytes());
-    out.extend_from_slice(XMP_HEADER);
-    out.extend_from_slice(xmp_xml.as_bytes());
-    out.extend_from_slice(&cleaned_jpeg[insert_pos..]);
-
-    // Tag 1: MotionPhoto_Data
-    out.extend_from_slice(&MOTION_DATA_TAG_ID);
-    out.extend_from_slice(&(MOTION_DATA_NAME.len() as u32).to_le_bytes());
-    out.extend_from_slice(MOTION_DATA_NAME);
-    out.extend_from_slice(mp4_bytes);
-
-    // Tag 2: MotionPhoto_Version = "mpv3"
-    out.extend_from_slice(&MOTION_VER_TAG_ID);
-    out.extend_from_slice(&(MOTION_VER_NAME.len() as u32).to_le_bytes());
-    out.extend_from_slice(MOTION_VER_NAME);
-    out.extend_from_slice(MOTION_VER_VALUE);
-
-    // SEFH directory + SEFT footer
-    out.extend_from_slice(b"SEFH");
-    out.extend_from_slice(&SAMSUNG_SEFH_VERSION.to_le_bytes());
-    out.extend_from_slice(&2u32.to_le_bytes());
-    // Entry 1: MotionPhoto_Data
-    out.extend_from_slice(&MOTION_DATA_TAG_ID);
-    out.extend_from_slice(&((tag1_len + tag2_len) as u32).to_le_bytes());
-    out.extend_from_slice(&(tag1_len as u32).to_le_bytes());
-    // Entry 2: MotionPhoto_Version
-    out.extend_from_slice(&MOTION_VER_TAG_ID);
-    out.extend_from_slice(&(tag2_len as u32).to_le_bytes());
-    out.extend_from_slice(&(tag2_len as u32).to_le_bytes());
-    // SEFH length + SEFT magic
-    out.extend_from_slice(&(sefh_body_len as u32).to_le_bytes());
-    out.extend_from_slice(b"SEFT");
-
-    Ok(out)
+        brands = brands,
+        time = time,
+        padding = padding,
+        video_length = video_length,
+    )
 }
+
+/// Xiaomi's EXIF mark of a moving photo.
+const XIAOMI: usize = 0x8897;
 
 /// What the galleries of OPPO (`OpCamera`) and vivo (`VCamera`) look for besides Google's fields. Tested against
 /// `spec/android-brands.json`, which says where the names come from. No such phone has confirmed them yet.
-fn brand_xmp(pts_us: i64, video_len: usize) -> String {
+fn brand_xmp(pts_us: i64, video_length: u64) -> String {
     format!(
         concat!(
             "xmlns:OpCamera=\"http://ns.oplus.com/photos/1.0/camera/\" ",
@@ -180,13 +267,13 @@ fn brand_xmp(pts_us: i64, video_len: usize) -> String {
             "OpCamera:MotionPhotoPrimaryPresentationTimestampUs=\"{pts_us}\" ",
             "OpCamera:MotionPhotoOwner=\"oplus\" ",
             "OpCamera:OLivePhotoVersion=\"2\" ",
-            "OpCamera:VideoLength=\"{video_len}\" ",
+            "OpCamera:VideoLength=\"{video_length}\" ",
             "VCamera:VMotionPhotoVersion=\"1\" ",
             "VCamera:VMotionPhotoSource=\"1\" ",
             "VCamera:VMediaKitVersion=\"1\" ",
         ),
         pts_us = pts_us,
-        video_len = video_len,
+        video_length = video_length,
     )
 }
 
@@ -215,7 +302,7 @@ fn add_brand_exif(jpeg: &[u8]) -> Vec<u8> {
 /// Everything that is there keeps its place. Changed directories are written again at the end.
 fn with_brand_tags(mut tiff: Vec<u8>) -> Option<Vec<u8>> {
     const EXIF: u16 = 0x8769;
-    const XIAOMI: u16 = 0x8897;
+    const XIAOMI: u16 = self::XIAOMI as u16;
     const COMMENT: u16 = 0x9286;
     const OPPO: &[u8] = b"ASCII\0\0\0oplus_8388608";
     let little = tiff.starts_with(b"II");
@@ -278,10 +365,10 @@ fn with_brand_tags(mut tiff: Vec<u8>) -> Option<Vec<u8>> {
     Some(tiff)
 }
 
-/// Sets the dates inside a JPEG to `date` (`yyyy:MM:dd HH:mm:ss`) and `offset` (`+08:00`). Galleries sort by them, so a
-/// photo that was just sent would otherwise be hidden between old ones. Without such dates a gallery uses the time of
-/// the file, which is right already. Every value keeps its length, so nothing moves inside the file.
-pub fn set_jpeg_dates(jpeg: &mut [u8], date: &str, offset: &str) {
+/// Sets the dates inside a JPEG. Galleries sort by them, so a photo that was just sent would otherwise be hidden between
+/// old ones. Without such dates a gallery uses the time of the file, which is right already. Every value keeps its length,
+/// so nothing moves inside the file.
+fn set_jpeg_dates(jpeg: &mut [u8], PhotoDates { date, offset }: &PhotoDates) {
     let Some(tiff) = exif_start(jpeg) else { return };
     let little = jpeg.get(tiff..tiff + 2) == Some(b"II");
     let read = |jpeg: &[u8], at: usize, size: usize| -> Option<usize> {
@@ -315,12 +402,6 @@ pub fn set_jpeg_dates(jpeg: &mut [u8], date: &str, offset: &str) {
     }
 }
 
-/// [`set_jpeg_dates`] with the time it is now.
-pub fn set_jpeg_dates_to_now(jpeg: &mut [u8]) {
-    let now = chrono::Local::now();
-    set_jpeg_dates(jpeg, &now.format("%Y:%m:%d %H:%M:%S").to_string(), &now.format("%:z").to_string());
-}
-
 /// Where the TIFF data of the EXIF segment begins.
 fn exif_start(jpeg: &[u8]) -> Option<usize> {
     let mut at = 2;
@@ -337,326 +418,310 @@ fn exif_start(jpeg: &[u8]) -> Option<usize> {
     None
 }
 
-fn strip_existing_xmp_and_find_insert(jpeg: &[u8], xmp_header: &[u8]) -> (Vec<u8>, usize) {
-    let mut out = Vec::with_capacity(jpeg.len());
-    out.extend_from_slice(&jpeg[..2]); // SOI (FF D8)
-    let mut pos = 2;
-    let mut insert_pos: Option<usize> = None;
-
-    while pos + 4 <= jpeg.len() && jpeg[pos] == 0xFF {
-        let marker = jpeg[pos + 1];
-        if marker == 0xDA || marker == 0xD9 {
-            break;
-        }
-        let seg_len = u16::from_be_bytes([jpeg[pos + 2], jpeg[pos + 3]]) as usize;
-        let seg_end = pos + 2 + seg_len;
-        if seg_len < 2 || seg_end > jpeg.len() {
-            break;
-        }
-        let body = &jpeg[pos + 4..seg_end];
-        if marker == 0xE1 && body.starts_with(xmp_header) {
-            if insert_pos.is_none() {
-                insert_pos = Some(out.len());
-            }
-            pos = seg_end;
-            continue;
-        }
-        if marker != 0xE0 && marker != 0xE1 && insert_pos.is_none() {
-            insert_pos = Some(out.len());
-        }
-        out.extend_from_slice(&jpeg[pos..seg_end]);
-        pos = seg_end;
-    }
-    let final_insert = insert_pos.unwrap_or(out.len());
-    out.extend_from_slice(&jpeg[pos..]);
-    (out, final_insert)
+/// Where the parts of a Motion Photo lie in its file.
+struct Parts {
+    jpeg_end: u64,
+    video_start: u64,
+    video_end: u64,
+    time: i64,
 }
 
-/// Re-parses a Motion Photo file to confirm its XMP offsets point cleanly to an embedded MP4 box.
-pub fn verify_android_motion_photo(bytes: &[u8]) -> Result<MotionPhotoInfo, MotionPhotoError> {
-    if bytes.len() < 4 || bytes[0] != 0xFF || bytes[1] != 0xD8 {
-        return Err(MotionPhotoError::NotAJpeg);
-    }
-    const XMP_HEADER: &[u8] = b"http://ns.adobe.com/xap/1.0/\0";
-    let mut pos = 2;
-    let mut xmp_text: Option<String> = None;
-
-    while pos + 4 <= bytes.len() && bytes[pos] == 0xFF {
-        let marker = bytes[pos + 1];
-        if marker == 0xDA || marker == 0xD9 {
-            break;
+impl Parts {
+    fn info(&self) -> MotionPhotoInfo {
+        MotionPhotoInfo {
+            jpeg_size: self.jpeg_end,
+            video_size: self.video_end - self.video_start,
+            presentation_timestamp_us: self.time,
         }
-        let seg_len = u16::from_be_bytes([bytes[pos + 2], bytes[pos + 3]]) as usize;
-        if seg_len < 2 || pos + 2 + seg_len > bytes.len() {
-            break;
-        }
-        let body = &bytes[pos + 4..pos + 2 + seg_len];
-        if marker == 0xE1 && body.starts_with(XMP_HEADER) {
-            xmp_text = Some(String::from_utf8_lossy(&body[XMP_HEADER.len()..]).into_owned());
-            break;
-        }
-        pos += 2 + seg_len;
     }
+}
 
-    let xmp = xmp_text.ok_or(MotionPhotoError::MissingXmp)?;
-    let video_size = extract_xml_attr(&xmp, "GCamera:MicroVideoOffset")
-        .and_then(|v| v.parse::<usize>().ok())
-        .ok_or(MotionPhotoError::InvalidOffsets)?;
-    let presentation_timestamp_us = extract_xml_attr(&xmp, "GCamera:MotionPhotoPresentationTimestampUs")
-        .or_else(|| extract_xml_attr(&xmp, "Camera:MotionPhotoPresentationTimestampUs"))
-        .and_then(|v| v.parse::<i64>().ok())
-        .unwrap_or(-1);
+pub fn inspect_motion_photo(photo: &mut (impl Read + Seek)) -> Result<MotionPhotoInfo, MotionPhotoError> {
+    locate(photo).map(|parts| parts.info())
+}
 
-    if video_size < 8 || video_size >= bytes.len() {
-        return Err(MotionPhotoError::InvalidOffsets);
+/// Finds the video of any brand: by the length in the XMP, or else as the first MP4 behind the end of a picture.
+fn locate(file: &mut (impl Read + Seek)) -> Result<Parts, MotionPhotoError> {
+    let length = file.seek(SeekFrom::End(0))?;
+    let (head, _) = read_head(file, length)?;
+    let xmp = xmp_segment(&head);
+    let time = xmp.as_deref().and_then(presentation_time).unwrap_or(-1);
+    let mut video_start = None;
+    let ends: Vec<u64> = xmp.as_deref().map(video_lengths).unwrap_or_default();
+    let starts = || ends.iter().filter_map(|from_end| length.checked_sub(*from_end)).filter(|start| *start >= 4);
+    for start in starts() {
+        video_start = video_start.or(first_video(file, start, start, length)?);
     }
-    let video_start = bytes.len() - video_size;
-    let video_slice = &bytes[video_start..];
-    if &video_slice[4..8] != b"ftyp" {
-        return Err(MotionPhotoError::InvalidVideoPayload);
+    // Some phones put a few bytes between the photo and the video without saying so.
+    for start in starts() {
+        video_start = video_start.or(first_video(file, start.saturating_sub(64).max(4), start + 64, length)?);
     }
-    let jpeg_size = trim_jpeg_end(&bytes[..video_start]);
-    let video_end = trim_samsung_sef_tail(bytes, video_start);
-
-    Ok(MotionPhotoInfo {
-        jpeg_size,
-        video_size: video_end - video_start,
-        presentation_timestamp_us,
+    let video_start = match video_start {
+        Some(start) => start,
+        None => video_behind_photo(file, length)?.ok_or(MotionPhotoError::NotAMotionPhoto)?,
+    };
+    Ok(Parts {
+        jpeg_end: picture_end(file, video_start)?,
+        video_start,
+        video_end: end_before_trailer(file, video_start, length)?,
+        time,
     })
 }
 
-/// Extracts the still JPEG and embedded MP4 payload from an Android Motion Photo `.jpg`.
-///
-/// Supports Google Motion Photo v2 (`Container:Directory` `Item:Length`), legacy MicroVideo v1
-/// (`GCamera:MicroVideoOffset` / `Camera:MicroVideoOffset`), Samsung's `MotionPhoto_Data` + `SEFT`
-/// trailer, and generic JPEG-EOI + ISO BMFF `ftyp` concatenation.
-pub fn extract_android_motion_photo(
-    bytes: &[u8],
-) -> Result<ExtractedMotionPhoto, MotionPhotoError> {
-    if bytes.len() < 4 || bytes[0] != 0xFF || bytes[1] != 0xD8 {
+/// The JPEG up to its picture data, and where the rest of the file begins.
+fn read_head(photo: &mut (impl Read + Seek), length: u64) -> Result<(Vec<u8>, u64), MotionPhotoError> {
+    let mut head = vec![0; 2];
+    photo.seek(SeekFrom::Start(0))?;
+    if length < 4 || photo.read_exact(&mut head).is_err() || head != [0xFF, 0xD8] {
         return Err(MotionPhotoError::NotAJpeg);
     }
-
-    let xmp = read_xmp_segment(bytes);
-    let presentation_timestamp_us = xmp
-        .as_deref()
-        .and_then(|xml| {
-            extract_xml_attr(xml, "GCamera:MotionPhotoPresentationTimestampUs")
-                .or_else(|| extract_xml_attr(xml, "Camera:MotionPhotoPresentationTimestampUs"))
-                .or_else(|| extract_xml_attr(xml, "GCamera:MicroVideoPresentationTimestampUs"))
-                .or_else(|| extract_xml_attr(xml, "Camera:MicroVideoPresentationTimestampUs"))
-                .and_then(|v| v.parse::<i64>().ok())
-        })
-        .unwrap_or(-1);
-
-    // 1. Try explicit XMP offset (v2 Container:Item video/mp4 length, or v1 MicroVideoOffset).
-    let xmp_video_len = xmp.as_deref().and_then(|xml| {
-        extract_xmp_v2_video_length(xml)
-            .or_else(|| {
-                extract_xml_attr(xml, "GCamera:MicroVideoOffset")
-                    .or_else(|| extract_xml_attr(xml, "Camera:MicroVideoOffset"))
-                    .and_then(|v| v.parse::<usize>().ok())
-            })
-    });
-
-    if let Some(video_len) = xmp_video_len {
-        if video_len >= 16 && video_len < bytes.len() {
-            let video_start = bytes.len() - video_len;
-            if is_valid_ftyp_box(&bytes[video_start..]) {
-                let jpeg_end = trim_jpeg_end(&bytes[..video_start]);
-                let video_end = trim_samsung_sef_tail(bytes, video_start);
-                return Ok(ExtractedMotionPhoto {
-                    jpeg_bytes: bytes[..jpeg_end].to_vec(),
-                    video_bytes: bytes[video_start..video_end].to_vec(),
-                    presentation_timestamp_us,
-                });
-            }
+    loop {
+        let at = head.len() as u64;
+        let mut start = [0; 4];
+        if at + 4 > length {
+            break;
         }
-    }
-
-    // 2. Try Samsung's `MotionPhoto_Data` marker immediately preceding the MP4 stream.
-    const SAMSUNG_MARKER: &[u8] = b"MotionPhoto_Data";
-    if let Some(marker_pos) = bytes
-        .windows(SAMSUNG_MARKER.len())
-        .rposition(|w| w == SAMSUNG_MARKER)
-    {
-        let video_start = marker_pos + SAMSUNG_MARKER.len();
-        if video_start + 16 <= bytes.len() && is_valid_ftyp_box(&bytes[video_start..]) {
-            let jpeg_end = trim_jpeg_end(&bytes[..marker_pos]);
-            let video_end = trim_samsung_sef_tail(bytes, video_start);
-            return Ok(ExtractedMotionPhoto {
-                jpeg_bytes: bytes[..jpeg_end].to_vec(),
-                video_bytes: bytes[video_start..video_end].to_vec(),
-                presentation_timestamp_us,
-            });
+        photo.read_exact(&mut start)?;
+        let size = u64::from(u16::from_be_bytes([start[2], start[3]]));
+        if start[0] != 0xFF || matches!(start[1], 0xDA | 0xD9) || size < 2 || at + 2 + size > length {
+            break;
         }
+        head.extend_from_slice(&start);
+        photo.by_ref().take(size - 2).read_to_end(&mut head)?;
     }
-
-    // 3. Fallback: find an ISO BMFF `ftyp` box appended after a JPEG EOI (`FF D9`).
-    if let Some(video_start) = find_appended_mp4_after_eoi(bytes) {
-        let jpeg_end = trim_jpeg_end(&bytes[..video_start]);
-        let video_end = trim_samsung_sef_tail(bytes, video_start);
-        return Ok(ExtractedMotionPhoto {
-            jpeg_bytes: bytes[..jpeg_end].to_vec(),
-            video_bytes: bytes[video_start..video_end].to_vec(),
-            presentation_timestamp_us,
-        });
-    }
-
-    if xmp.is_none() {
-        Err(MotionPhotoError::MissingXmp)
-    } else {
-        Err(MotionPhotoError::InvalidVideoPayload)
-    }
+    let rest = head.len() as u64;
+    Ok((head, rest))
 }
 
-/// If the file ends with Samsung's `SEFH`...`SEFT` directory trailer, returns the exact byte end
-/// of the `MotionPhoto_Data` MP4 payload (stripping trailing SEF tags); otherwise `bytes.len()`.
-fn trim_samsung_sef_tail(bytes: &[u8], video_start: usize) -> usize {
-    if bytes.len() < 16 || &bytes[bytes.len() - 4..] != b"SEFT" {
-        return bytes.len();
+/// Copies a part of a file. A file that ends too early is an error.
+fn copy_range(from: &mut (impl Read + Seek), start: u64, end: u64, to: &mut impl Write) -> io::Result<()> {
+    from.seek(SeekFrom::Start(start))?;
+    let mut piece = [0; PIECE];
+    let mut left = end.saturating_sub(start);
+    while left > 0 {
+        let size = left.min(PIECE as u64) as usize;
+        from.read_exact(&mut piece[..size])?;
+        to.write_all(&piece[..size])?;
+        left -= size as u64;
     }
-    let sefh_len = u32::from_le_bytes([
-        bytes[bytes.len() - 8],
-        bytes[bytes.len() - 7],
-        bytes[bytes.len() - 6],
-        bytes[bytes.len() - 5],
-    ]) as usize;
-    let Some(sefh_start) = bytes.len().checked_sub(8 + sefh_len) else {
-        return bytes.len();
+    Ok(())
+}
+
+/// The segments of a head from [`read_head`]: marker, body, and the whole segment.
+fn segments(head: &[u8]) -> impl Iterator<Item = (u8, &[u8], &[u8])> {
+    let mut at = 2;
+    std::iter::from_fn(move || {
+        let size = usize::from(u16::from_be_bytes([*head.get(at + 2)?, *head.get(at + 3)?]));
+        let whole = head.get(at..at + 2 + size)?;
+        at += whole.len();
+        Some((whole[1], whole.get(4..)?, whole))
+    })
+}
+
+fn xmp_segment(head: &[u8]) -> Option<String> {
+    segments(head)
+        .find(|(marker, body, _)| *marker == 0xE1 && body.starts_with(XMP_HEADER))
+        .map(|(_, body, _)| String::from_utf8_lossy(&body[XMP_HEADER.len()..]).into_owned())
+}
+
+/// The head without its XMP segments, and where a new one belongs.
+fn without_xmp(head: &[u8]) -> (Vec<u8>, usize) {
+    let mut out = head[..2].to_vec();
+    let mut place = None;
+    for (marker, body, whole) in segments(head) {
+        let is_xmp = marker == 0xE1 && body.starts_with(XMP_HEADER);
+        if is_xmp || !matches!(marker, 0xE0 | 0xE1) {
+            place = place.or(Some(out.len()));
+        }
+        if !is_xmp {
+            out.extend_from_slice(whole);
+        }
+    }
+    let place = place.unwrap_or(out.len());
+    (out, place)
+}
+
+fn presentation_time(xmp: &str) -> Option<i64> {
+    ["GCamera:MotionPhoto", "Camera:MotionPhoto", "GCamera:MicroVideo", "Camera:MicroVideo"]
+        .iter()
+        .find_map(|name| xmp_value(xmp, &format!("{name}PresentationTimestampUs"))?.parse().ok())
+}
+
+/// How far before the end of the file the video begins, by every field that says it.
+fn video_lengths(xmp: &str) -> Vec<u64> {
+    let mut found = Vec::new();
+    let mut rest = xmp;
+    // An item is one tag with attributes, or a tag around other tags.
+    while let Some(start) = rest.find("<Container:Item") {
+        let item = &rest[start..];
+        let next = item[1..].find("<Container:Item").map_or(item.len(), |at| at + 1);
+        let item = &item[..next];
+        rest = &rest[start + next..];
+        let is = |name: &str, wanted: &str| xmp_value(item, name).is_some_and(|value| value.eq_ignore_ascii_case(wanted));
+        if is("Item:Semantic", "MotionPhoto") || is("Item:Mime", "video/mp4") || is("Item:Mime", "video/quicktime") {
+            let number = |name: &str| xmp_value(item, name).and_then(|value| value.parse::<u64>().ok()).unwrap_or(0);
+            let length = number("Item:Length");
+            found.extend([length.saturating_add(number("Item:Padding")), length]);
+        }
+    }
+    found.extend(
+        ["GCamera:MicroVideoOffset", "Camera:MicroVideoOffset"].iter().filter_map(|name| xmp_value(xmp, name)?.parse::<u64>().ok()),
+    );
+    found.retain(|length| *length >= 16);
+    found.dedup();
+    found
+}
+
+/// A value written as `name="value"`, `name='value'` or `<name>value</name>`.
+fn xmp_value<'a>(xmp: &'a str, name: &str) -> Option<&'a str> {
+    let between = |open: String, close: &str| {
+        let start = xmp.find(&open)? + open.len();
+        Some(xmp[start..start + xmp[start..].find(close)?].trim())
     };
-    if sefh_start + 12 > bytes.len() - 8 || &bytes[sefh_start..sefh_start + 4] != b"SEFH" {
-        return bytes.len();
+    between(format!("{name}=\""), "\"")
+        .or_else(|| between(format!("{name}='"), "'"))
+        .or_else(|| between(format!("<{name}>"), "<"))
+}
+
+/// Whether the 16 bytes `start` begin an MP4 or QuickTime file of which `length` bytes are left.
+fn is_video_start(start: &[u8], length: u64) -> bool {
+    let Some(start) = start.first_chunk::<16>() else { return false };
+    let size = u64::from(u32::from_be_bytes([start[0], start[1], start[2], start[3]]));
+    &start[4..8] == b"ftyp" && (16..=length).contains(&size) && start[8..12].iter().all(|byte| (b' '..=b'~').contains(byte))
+}
+
+/// The first place from `low` to `high` where a video begins.
+fn first_video(file: &mut (impl Read + Seek), low: u64, high: u64, length: u64) -> io::Result<Option<u64>> {
+    let mut near = Vec::new();
+    file.seek(SeekFrom::Start(low))?;
+    file.by_ref().take(high - low + 16).read_to_end(&mut near)?;
+    Ok(near.windows(16).zip(low..=high).find(|(start, at)| is_video_start(start, length - at)).map(|(_, at)| at))
+}
+
+/// The first video behind the end of a picture or behind Samsung's name for it.
+fn video_behind_photo(file: &mut (impl Read + Seek), length: u64) -> io::Result<Option<u64>> {
+    let (mut at, mut piece, mut is_behind) = (2, Vec::new(), false);
+    file.seek(SeekFrom::Start(at))?;
+    while file.by_ref().take(PIECE as u64).read_to_end(&mut piece)? > 0 {
+        for (place, start) in piece.windows(16).enumerate() {
+            is_behind = is_behind || start.starts_with(&[0xFF, 0xD9]) || start == MOTION_DATA_NAME;
+            if is_behind && is_video_start(start, length - at - place as u64) {
+                return Ok(Some(at + place as u64));
+            }
+        }
+        // A video may begin in this piece and end in the next one.
+        let done = piece.len().saturating_sub(15);
+        piece.drain(..done);
+        at += done as u64;
     }
-    let count = u32::from_le_bytes([
-        bytes[sefh_start + 8],
-        bytes[sefh_start + 9],
-        bytes[sefh_start + 10],
-        bytes[sefh_start + 11],
-    ]) as usize;
-    const MOTION_DATA_TAG_ID: [u8; 4] = [0x00, 0x00, 0x30, 0x0A];
-    for i in 0..count {
-        let entry = sefh_start + 12 + i * 12;
-        if entry + 12 > bytes.len() - 8 {
+    Ok(None)
+}
+
+/// Behind the last end mark (`FF D9`) before the video. What lies between belongs to a trailer.
+fn picture_end(file: &mut (impl Read + Seek), video_start: u64) -> io::Result<u64> {
+    let mut end = video_start;
+    while end >= 2 {
+        let start = end.saturating_sub(PIECE as u64);
+        let mut piece = vec![0; (end - start) as usize];
+        file.seek(SeekFrom::Start(start))?;
+        file.read_exact(&mut piece)?;
+        if let Some(found) = piece.windows(2).rposition(|pair| pair == [0xFF, 0xD9]) {
+            return Ok(start + found as u64 + 2);
+        }
+        if start == 0 {
             break;
         }
-        if bytes[entry..entry + 4] == MOTION_DATA_TAG_ID {
-            let back_offset = u32::from_le_bytes([
-                bytes[entry + 4],
-                bytes[entry + 5],
-                bytes[entry + 6],
-                bytes[entry + 7],
-            ]) as usize;
-            let tag_len = u32::from_le_bytes([
-                bytes[entry + 8],
-                bytes[entry + 9],
-                bytes[entry + 10],
-                bytes[entry + 11],
-            ]) as usize;
-            if let Some(tag_start) = sefh_start.checked_sub(back_offset) {
-                let tag_end = tag_start.saturating_add(tag_len);
-                if video_start >= tag_start && tag_end > video_start && tag_end <= sefh_start {
-                    return tag_end;
+        end = start + 1;
+    }
+    Ok(video_start)
+}
+
+/// Where the video ends: before Samsung's trailer when there is one that names it, otherwise with the file.
+fn end_before_trailer(file: &mut (impl Read + Seek), video_start: u64, length: u64) -> io::Result<u64> {
+    const LARGEST_DIRECTORY: u64 = 64 * 1024;
+    let mut foot = [0; 8];
+    file.seek(SeekFrom::Start(length.saturating_sub(8)))?;
+    file.read_exact(&mut foot)?;
+    let size = u64::from(u32::from_le_bytes([foot[0], foot[1], foot[2], foot[3]]));
+    let Some(start) = length.checked_sub(8 + size) else { return Ok(length) };
+    if &foot[4..] != b"SEFT" || !(12..=LARGEST_DIRECTORY).contains(&size) {
+        return Ok(length);
+    }
+    let mut directory = vec![0; size as usize];
+    file.seek(SeekFrom::Start(start))?;
+    file.read_exact(&mut directory)?;
+    if !directory.starts_with(b"SEFH") {
+        return Ok(length);
+    }
+    let number = |entry: &[u8], at: usize| u64::from(u32::from_le_bytes([entry[at], entry[at + 1], entry[at + 2], entry[at + 3]]));
+    let named = directory[12..].as_chunks::<12>().0.iter().filter(|entry| entry.starts_with(&MOTION_DATA_TAG)).find_map(|entry| {
+        let from = start.checked_sub(number(entry, 4))?;
+        let end = from + number(entry, 8);
+        (from <= video_start && video_start < end && end <= start).then_some(end)
+    });
+    Ok(named.unwrap_or(length))
+}
+
+/// Makes the head of a Motion Photo that of an ordinary photo. Every byte keeps its place, so a brightness map behind the
+/// picture still fits.
+fn switch_marks_off(head: &mut [u8]) {
+    const SWITCHES: [&str; 5] = [
+        "Camera:MotionPhoto", "Camera:MicroVideo", "OpCamera:OLivePhotoVersion", "VCamera:VMotionPhotoVersion",
+        "VCamera:VMotionPhotoSource",
+    ];
+    const OPPO: &[u8] = b"ASCII\0\0\0oplus_";
+    let mut places = Vec::new();
+    let mut at = 2;
+    for (marker, body, whole) in segments(head) {
+        let start = at + 4;
+        at += whole.len();
+        if marker != 0xE1 {
+            continue;
+        }
+        if body.starts_with(XMP_HEADER) {
+            for name in SWITCHES {
+                for quote in *b"\"'" {
+                    let wanted = [name.as_bytes(), &[b'=', quote]].concat();
+                    places.extend(
+                        body.windows(wanted.len() + 2)
+                            .enumerate()
+                            .filter(|(_, text)| text.starts_with(&wanted) && text[wanted.len()].is_ascii_digit() && text.ends_with(&[quote]))
+                            .map(|(found, _)| (start + found + wanted.len(), b'0')),
+                    );
                 }
             }
-        }
-    }
-    bytes.len()
-}
-
-fn read_xmp_segment(bytes: &[u8]) -> Option<String> {
-    const XMP_HEADER: &[u8] = b"http://ns.adobe.com/xap/1.0/\0";
-    let mut pos = 2;
-    while pos + 4 <= bytes.len() && bytes[pos] == 0xFF {
-        let marker = bytes[pos + 1];
-        if marker == 0xDA || marker == 0xD9 {
-            break;
-        }
-        let seg_len = u16::from_be_bytes([bytes[pos + 2], bytes[pos + 3]]) as usize;
-        if seg_len < 2 || pos + 2 + seg_len > bytes.len() {
-            break;
-        }
-        let body = &bytes[pos + 4..pos + 2 + seg_len];
-        if marker == 0xE1 && body.starts_with(XMP_HEADER) {
-            return Some(String::from_utf8_lossy(&body[XMP_HEADER.len()..]).into_owned());
-        }
-        pos += 2 + seg_len;
-    }
-    None
-}
-
-fn extract_xmp_v2_video_length(xml: &str) -> Option<usize> {
-    let mut rest = xml;
-    while let Some(item_start) = rest.find("<Container:Item") {
-        let tail = &rest[item_start..];
-        let end = tail.find('>')?;
-        let tag = &tail[..=end];
-        let is_video = extract_xml_attr(tag, "Item:Mime")
-            .map(|m| m.eq_ignore_ascii_case("video/mp4") || m.eq_ignore_ascii_case("video/quicktime"))
-            .unwrap_or(false)
-            || extract_xml_attr(tag, "Item:Semantic")
-                .map(|s| s.eq_ignore_ascii_case("MotionPhoto"))
-                .unwrap_or(false);
-        if is_video {
-            if let Some(len) = extract_xml_attr(tag, "Item:Length").and_then(|v| v.parse::<usize>().ok()) {
-                let padding = extract_xml_attr(tag, "Item:Padding")
-                    .and_then(|v| v.parse::<usize>().ok())
-                    .unwrap_or(0);
-                if len > 0 {
-                    return Some(len.saturating_add(padding));
-                }
+        } else if body.starts_with(b"Exif\0\0") {
+            if let Some(found) = body.windows(OPPO.len()).position(|text| text == OPPO) {
+                let digits = body[found + OPPO.len()..].iter().take_while(|byte| byte.is_ascii_digit()).count();
+                places.extend((found + 8..found + OPPO.len() + digits).map(|place| (start + place, 0)));
             }
+            places.extend(xiaomi_value(&body[6..]).map(|place| (start + 6 + place, 0)));
         }
-        rest = &tail[end + 1..];
     }
-    None
-}
-
-fn is_valid_ftyp_box(slice: &[u8]) -> bool {
-    if slice.len() < 16 || &slice[4..8] != b"ftyp" {
-        return false;
-    }
-    let box_size = u32::from_be_bytes([slice[0], slice[1], slice[2], slice[3]]) as usize;
-    if box_size < 16 || box_size > slice.len() {
-        return false;
-    }
-    slice[8..12].iter().all(|b| b.is_ascii_graphic() || *b == b' ')
-}
-
-fn find_appended_mp4_after_eoi(bytes: &[u8]) -> Option<usize> {
-    let mut idx = 4;
-    while idx + 12 <= bytes.len() {
-        if &bytes[idx..idx + 4] == b"ftyp" {
-            let box_start = idx - 4;
-            if is_valid_ftyp_box(&bytes[box_start..])
-                && bytes[..box_start].windows(2).any(|w| w == [0xFF, 0xD9])
-            {
-                return Some(box_start);
-            }
-        }
-        idx += 1;
-    }
-    None
-}
-
-fn trim_jpeg_end(prefix: &[u8]) -> usize {
-    if let Some(eoi) = prefix.windows(2).rposition(|w| w == [0xFF, 0xD9]) {
-        eoi + 2
-    } else {
-        prefix.len()
+    for (place, value) in places {
+        head[place] = value;
     }
 }
 
-fn extract_xml_attr<'a>(xml: &'a str, attr: &str) -> Option<&'a str> {
-    let needle = format!("{attr}=\"");
-    let start = xml.find(&needle)? + needle.len();
-    let end = xml[start..].find('"')?;
-    Some(&xml[start..start + end])
+/// Where the value of Xiaomi's mark lies in the TIFF data of an EXIF segment.
+fn xiaomi_value(tiff: &[u8]) -> Option<usize> {
+    let little = tiff.starts_with(b"II");
+    let number = |at: usize, size: usize| -> Option<usize> {
+        let bytes = tiff.get(at..at.checked_add(size)?)?;
+        let add = |sum: usize, byte: &u8| sum << 8 | usize::from(*byte);
+        Some(if little { bytes.iter().rev().fold(0, add) } else { bytes.iter().fold(0, add) })
+    };
+    let find = |directory: usize, tag: usize| {
+        (0..number(directory, 2)?).map(|entry| directory + 2 + entry * 12).find(|at| number(*at, 2) == Some(tag))
+    };
+    let exif = number(find(number(4, 4)?, 0x8769)? + 8, 4)?;
+    Some(find(exif, XIAOMI)? + 8).filter(|place| *place < tiff.len())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Cursor;
 
     /// A JPEG whose EXIF holds a date, an original date and its time zone.
     fn dated_jpeg(little: bool) -> Vec<u8> {
@@ -708,12 +773,46 @@ mod tests {
         assert_eq!(add_brand_exif(&broken), broken);
     }
 
+    const MP4: &[u8] = b"\x00\x00\x00\x14ftypisom\x00\x00\x02\x00isom";
+    const JPEG: &[u8] = &[
+        0xFF, 0xD8, 0xFF, 0xE0, 0, 6, b'J', b'F', b'I', b'F', 0xFF, 0xDA, 0, 2, 0xFF, 0xD9,
+    ];
+
+    fn built(jpeg: &[u8], video: &[u8], keyframe: f64) -> Result<Vec<u8>, MotionPhotoError> {
+        let mut out = Vec::new();
+        write_motion_photo(Cursor::new(jpeg), Cursor::new(video), keyframe, None, &mut out)?;
+        Ok(out)
+    }
+
+    /// The photo, the video and the time in a Motion Photo.
+    fn split(bytes: &[u8]) -> Result<(Vec<u8>, Vec<u8>, i64), MotionPhotoError> {
+        let parts = locate(&mut Cursor::new(bytes))?;
+        let video = bytes[parts.video_start as usize..parts.video_end as usize].to_vec();
+        Ok((bytes[..parts.jpeg_end as usize].to_vec(), video, parts.time))
+    }
+
+    /// A photo of another app: its XMP, some padding, the video and a trailer.
+    fn foreign(xmp: &str, padding: &[u8], trailer: &[u8]) -> Vec<u8> {
+        let size = (XMP_HEADER.len() + xmp.len() + 2) as u16;
+        [&[0xFF, 0xD8, 0xFF, 0xE1][..], &size.to_be_bytes(), XMP_HEADER, xmp.as_bytes(), &JPEG[10..], padding, MP4, trailer].concat()
+    }
+
+    fn folder() -> std::path::PathBuf {
+        let folder = std::env::temp_dir().join(format!("lp-motion-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&folder).unwrap();
+        folder
+    }
+
+    fn dates() -> PhotoDates {
+        PhotoDates { date: "2026:12:28 17:00:00".into(), offset: "+08:00".into() }
+    }
+
     #[test]
     fn a_sent_photo_gets_the_date_it_was_sent() {
         for little in [true, false] {
             let mut jpeg = dated_jpeg(little);
             let length = jpeg.len();
-            set_jpeg_dates(&mut jpeg, "2026:12:28 17:00:00", "+08:00");
+            set_jpeg_dates(&mut jpeg, &dates());
             let text = String::from_utf8_lossy(&jpeg);
             assert_eq!(text.matches("2026:12:28 17:00:00").count(), 2, "{text}");
             assert!(text.contains("+08:00") && !text.contains("2019") && !text.contains("+01:00"), "{text}");
@@ -722,115 +821,184 @@ mod tests {
         // Damaged or missing EXIF changes nothing.
         let whole = dated_jpeg(true);
         for length in 0..whole.len() {
-            set_jpeg_dates(&mut whole[..length].to_vec(), "2026:12:28 17:00:00", "+08:00");
+            set_jpeg_dates(&mut whole[..length].to_vec(), &dates());
         }
     }
 
     #[test]
-    fn builds_and_verifies_android_motion_photo_xmp_v2_and_v1() {
-        // Minimal valid JPEG with APP0 + EOI
-        let jpeg = [
-            0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x06, b'J', b'F', b'I', b'F', 0xFF, 0xDA, 0x00, 0x02,
-            0xFF, 0xD9,
+    fn google_and_samsung_find_the_same_video() {
+        let motion = built(JPEG, MP4, 1.875).unwrap();
+        let info = inspect_motion_photo(&mut Cursor::new(&motion)).unwrap();
+        assert_eq!((info.video_size, info.presentation_timestamp_us), (MP4.len() as u64, 1_875_000));
+        let end = info.jpeg_size as usize;
+        assert_eq!(&motion[end - 2..end], &[0xFF, 0xD9]);
+        assert_eq!(&motion[end..end + 4], &MOTION_DATA_TAG);
+        assert_eq!(&motion[end + 8..end + 24], MOTION_DATA_NAME);
+        assert_eq!(&motion[end + 24..end + 24 + MP4.len()], MP4);
+        let text = String::from_utf8_lossy(&motion);
+        assert!(text.contains(&format!("Item:Length=\"{}\"", MP4.len() + 75)) && text.contains("Item:Padding=\"24\""));
+        // Samsung's directory: each entry says how far before it its data begins.
+        let directory = motion.len() - 44;
+        let number = |at: usize| u32::from_le_bytes(motion[at..at + 4].try_into().unwrap()) as usize;
+        assert_eq!((&motion[directory..directory + 4], number(directory + 4), number(directory + 8)), (&b"SEFH"[..], 107, 2));
+        assert_eq!(directory - number(directory + 16), end);
+        assert_eq!(number(directory + 20), 24 + MP4.len());
+        assert_eq!(&motion[directory - number(directory + 28)..][..4], &MOTION_VERSION_TAG);
+        assert_eq!((number(motion.len() - 8), &motion[motion.len() - 4..]), (36, &b"SEFT"[..]));
+
+        let (jpeg, video, time) = split(&motion).unwrap();
+        assert_eq!((video.as_slice(), time), (MP4, 1_875_000));
+        assert!(jpeg.starts_with(&[0xFF, 0xD8]) && jpeg.ends_with(&[0xFF, 0xD9]));
+        assert_eq!(split(&built(JPEG, MP4, f64::NAN).unwrap()).unwrap().2, -1, "no main frame");
+    }
+
+    #[test]
+    fn photos_of_other_apps_are_read() {
+        let item = |rest: &str| format!("<Container:Directory><Container:Item Item:Semantic=\"Primary\" Item:Mime=\"image/jpeg\"/>{rest}</Container:Directory>");
+        let length = MP4.len();
+        let cases = [
+            ("Pixel, without the old field", item(&format!("<Container:Item Item:Length=\"{length}\" Item:Mime=\"video/mp4\" Item:Semantic=\"MotionPhoto\"/>")), 0),
+            ("padding that counts", item(&format!("<Container:Item Item:Length=\"{}\" Item:Padding=\"8\" Item:Semantic=\"MotionPhoto\"/>", length - 8)), 0),
+            ("padding that does not count", item(&format!("<Container:Item Item:Length=\"{length}\" Item:Padding=\"8\" Item:Semantic=\"MotionPhoto\"/>")), 0),
+            ("single quotes", item(&format!("<Container:Item Item:Length='{length}' Item:Semantic='MotionPhoto'/>")), 0),
+            ("elements", item(&format!("<Container:Item><Item:Semantic>MotionPhoto</Item:Semantic><Item:Length>{length}</Item:Length></Container:Item>")), 0),
+            ("the old field only", format!("<rdf:Description Camera:MicroVideoOffset=\"{length}\">"), 0),
+            ("a wrong length", format!("<rdf:Description GCamera:MicroVideoOffset=\"{}\">", length + 30), 0),
+            ("a gap nobody mentions", "<rdf:Description/>".to_string(), 40),
         ];
-        // Minimal ISO BMFF ftyp header
-        let mp4 = b"\x00\x00\x00\x14ftypisom\x00\x00\x02\x00isom";
-
-        let motion = build_android_motion_photo(&jpeg, mp4, 1.875).unwrap();
-        let info = verify_android_motion_photo(&motion).unwrap();
-        assert_eq!(info.video_size, mp4.len());
-        assert_eq!(info.presentation_timestamp_us, 1_875_000);
-        // Check JPEG EOI immediately precedes Samsung MotionPhoto_Data tag header (24 bytes)
-        assert_eq!(&motion[info.jpeg_size - 2..info.jpeg_size], &[0xFF, 0xD9]);
-        assert_eq!(&motion[info.jpeg_size..info.jpeg_size + 4], &[0x00, 0x00, 0x30, 0x0A]);
-        assert_eq!(&motion[info.jpeg_size + 8..info.jpeg_size + 24], b"MotionPhoto_Data");
-        assert_eq!(&motion[info.jpeg_size + 24..info.jpeg_size + 24 + mp4.len()], mp4.as_slice());
-        // Check Samsung SEFT footer at EOF
-        assert_eq!(&motion[motion.len() - 4..], b"SEFT");
-
-        let extracted = extract_android_motion_photo(&motion).unwrap();
-        assert_eq!(extracted.video_bytes, mp4.as_slice());
-        assert_eq!(extracted.presentation_timestamp_us, 1_875_000);
-        assert!(extracted.jpeg_bytes.starts_with(&[0xFF, 0xD8]));
-        assert!(extracted.jpeg_bytes.ends_with(&[0xFF, 0xD9]));
+        for (name, xmp, gap) in cases {
+            let photo = foreign(&format!("{xmp}<x Camera:MotionPhotoPresentationTimestampUs=\"920000\"/>"), &vec![0; gap], b"");
+            let (jpeg, video, time) = split(&photo).unwrap_or_else(|error| panic!("{name}: {error}"));
+            assert_eq!((video.as_slice(), time), (MP4, 920_000), "{name}");
+            assert!(jpeg.ends_with(&[0xFF, 0xD9]), "{name}");
+        }
+        // Samsung without any XMP. The padding behind the name differs.
+        for padding in [0, 9] {
+            let photo = [&JPEG[..2], &JPEG[10..], MOTION_DATA_NAME, &vec![0; padding], MP4].concat();
+            assert_eq!(split(&photo).unwrap(), ([&JPEG[..2], &JPEG[10..]].concat(), MP4.to_vec(), -1));
+        }
     }
 
     #[test]
-    fn extracts_pixel_xmp_v2_without_legacy_microvideo_offset() {
-        let mp4 = b"\x00\x00\x00\x14ftypmp42\x00\x00\x00\x00mp42";
-        let xmp_xml = format!(
-            "<x:xmpmeta><rdf:RDF><rdf:Description Camera:MotionPhoto=\"1\" Camera:MotionPhotoPresentationTimestampUs=\"920000\">\
-             <Container:Directory><rdf:Seq>\
-             <rdf:li><Container:Item Item:Semantic=\"Primary\" Item:Mime=\"image/jpeg\"/></rdf:li>\
-             <rdf:li><Container:Item Item:Length=\"{}\" Item:Mime=\"video/mp4\" Item:Semantic=\"MotionPhoto\"/></rdf:li>\
-             </rdf:Seq></Container:Directory></rdf:Description></rdf:RDF></x:xmpmeta>",
-            mp4.len()
-        );
-        const XMP_HEADER: &[u8] = b"http://ns.adobe.com/xap/1.0/\0";
-        let seg_len = (XMP_HEADER.len() + xmp_xml.len() + 2) as u16;
-        let mut bytes = vec![0xFF, 0xD8, 0xFF, 0xE1];
-        bytes.extend_from_slice(&seg_len.to_be_bytes());
-        bytes.extend_from_slice(XMP_HEADER);
-        bytes.extend_from_slice(xmp_xml.as_bytes());
-        bytes.extend_from_slice(&[0xFF, 0xDA, 0x00, 0x02, 0xFF, 0xD9]);
-        bytes.extend_from_slice(mp4);
-
-        let extracted = extract_android_motion_photo(&bytes).unwrap();
-        assert_eq!(extracted.video_bytes, mp4.as_slice());
-        assert_eq!(extracted.presentation_timestamp_us, 920_000);
-        assert!(extracted.jpeg_bytes.ends_with(&[0xFF, 0xD9]));
+    fn a_video_is_found_wherever_the_pieces_meet() {
+        let picture = |size: usize| [&JPEG[..14], &vec![7; size], &[0xFF, 0xD9]].concat();
+        for shift in 0..40 {
+            let photo = [picture(PIECE - 30 + shift), MP4.to_vec()].concat();
+            let (jpeg, video, _) = split(&photo).unwrap();
+            assert_eq!((jpeg.len(), video.as_slice()), (photo.len() - MP4.len(), MP4), "{shift}");
+        }
     }
 
     #[test]
-    fn extracts_samsung_motionphoto_data_trailer() {
-        let mp4 = b"\x00\x00\x00\x14ftypisom\x00\x00\x02\x00isom";
-        let mut bytes = vec![0xFF, 0xD8, 0xFF, 0xDA, 0x00, 0x02, 0xFF, 0xD9];
-        bytes.extend_from_slice(b"MotionPhoto_Data");
-        bytes.extend_from_slice(mp4);
-
-        let extracted = extract_android_motion_photo(&bytes).unwrap();
-        assert_eq!(extracted.video_bytes, mp4.as_slice());
-        assert_eq!(extracted.jpeg_bytes, vec![0xFF, 0xD8, 0xFF, 0xDA, 0x00, 0x02, 0xFF, 0xD9]);
+    fn a_photo_without_a_video_is_not_a_motion_photo() {
+        assert!(matches!(split(JPEG), Err(MotionPhotoError::NotAMotionPhoto)));
+        assert!(matches!(split(b"PNG and more"), Err(MotionPhotoError::NotAJpeg)));
+        assert!(matches!(built(b"PNG", MP4, 1.0), Err(MotionPhotoError::NotAJpeg)));
+        for video in [&b"NOT_AN_MP4_BOX__"[..], b"short", b"\x00\x00\x00\x14ftypqt  \x00\x00\x02\x00qt  "] {
+            assert!(matches!(built(JPEG, video, 0.5), Err(MotionPhotoError::NotAnMp4)));
+        }
+        // No cut of a good photo may crash the reader.
+        let motion = built(&dated_jpeg(true), MP4, 1.0).unwrap();
+        for length in 0..motion.len() {
+            let _ = split(&motion[..length]);
+        }
     }
 
     #[test]
-    fn rejects_plain_jpeg_without_motion_video() {
-        let plain = [0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x06, b'J', b'F', b'I', b'F', 0xFF, 0xD9];
-        assert_eq!(
-            extract_android_motion_photo(&plain),
-            Err(MotionPhotoError::MissingXmp)
-        );
+    fn an_old_xmp_segment_is_replaced_and_exif_is_kept() {
+        let old = [XMP_HEADER, b"<x:xmpmeta>old</x:xmpmeta>"].concat();
+        let dated = dated_jpeg(false);
+        let jpeg = [&dated[..dated.len() - 2], &[0xFF, 0xE1], &(old.len() as u16 + 2).to_be_bytes(), &old, &JPEG[10..]].concat();
+        let motion = built(&jpeg, MP4, 1.25).unwrap();
+        let text = String::from_utf8_lossy(&motion);
+        assert!(!text.contains("old</x") && text.contains("2019:05:04") && text.matches("<x:xmpmeta").count() == 1);
+        assert_eq!(split(&motion).unwrap().2, 1_250_000);
     }
 
     #[test]
-    fn replaces_preexisting_xmp_segment_while_keeping_exif() {
-        let old_xmp = b"http://ns.adobe.com/xap/1.0/\0<x:xmpmeta>old</x:xmpmeta>";
-        let old_len = (old_xmp.len() + 2) as u16;
-        let mut jpeg = vec![0xFF, 0xD8, 0xFF, 0xE1, 0x00, 0x06, b'E', b'x', b'i', b'f'];
-        jpeg.extend_from_slice(&[0xFF, 0xE1]);
-        jpeg.extend_from_slice(&old_len.to_be_bytes());
-        jpeg.extend_from_slice(old_xmp);
-        jpeg.extend_from_slice(&[0xFF, 0xDA, 0x00, 0x02, 0xFF, 0xD9]);
+    fn a_split_photo_no_longer_says_that_it_moves() {
+        let folder = folder();
+        let (photo, video, moving) = (folder.join("a.jpg"), folder.join("a.mp4"), folder.join("moving.jpg"));
+        fs::write(&photo, dated_jpeg(true)).unwrap();
+        fs::write(&video, MP4).unwrap();
+        let info = write_motion_photo_file(&photo, &video, 1.5, Some(&dates()), &moving).unwrap();
+        assert_eq!(info, inspect_motion_photo_file(&moving).unwrap());
+        assert!(String::from_utf8_lossy(&fs::read(&photo).unwrap()).contains("2019"), "the photo it was made from keeps its date");
+        assert!(!String::from_utf8_lossy(&fs::read(&moving).unwrap()).contains("2019"));
 
-        let mp4 = b"\x00\x00\x00\x14ftypisom\x00\x00\x02\x00isom";
-        let motion = build_android_motion_photo(&jpeg, mp4, 1.25).unwrap();
-        let info = verify_android_motion_photo(&motion).unwrap();
-        assert_eq!(info.presentation_timestamp_us, 1_250_000);
-        assert!(motion.windows(4).any(|w| w == b"Exif"));
+        let (still, movie) = (folder.join("still.jpg"), folder.join("movie.mp4"));
+        assert_eq!(split_motion_photo_file(&moving, Some(&still), Some(&movie)).unwrap(), info);
+        assert_eq!(fs::read(&movie).unwrap(), MP4);
+        let (still, moving_bytes) = (fs::read(&still).unwrap(), fs::read(&moving).unwrap());
+        assert_eq!(still.len() as u64, info.jpeg_size);
+        let text = String::from_utf8_lossy(&still);
+        for mark in ["GCamera:MotionPhoto=\"0\"", "GCamera:MicroVideo=\"0\"", "OLivePhotoVersion=\"0\"", "VMotionPhotoVersion=\"0\"", "VMotionPhotoSource=\"0\""] {
+            assert!(text.contains(mark), "{mark}");
+        }
+        assert!(!text.contains("oplus_"));
+        let changed = still.iter().zip(&moving_bytes).filter(|(after, before)| after != before).count();
+        assert_eq!(changed, 5 + "oplus_8388608".len() + 1, "only the marks change");
+
+        // A failure leaves no file behind, and a photo that is no moving one is not written.
+        let nothing = folder.join("nothing.jpg");
+        assert!(write_motion_photo_file(&photo, &photo, 1.0, None, &nothing).is_err());
+        assert!(split_motion_photo_file(&photo, Some(&nothing), None).is_err());
+        assert!(!nothing.exists());
+        set_photo_file_dates(&photo, &dates()).unwrap();
+        assert!(String::from_utf8_lossy(&fs::read(&photo).unwrap()).contains("+08:00"));
+        assert!(is_plain_mp4(&video) && !is_plain_mp4(&photo) && !is_plain_mp4(&nothing));
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// Reads and writes like a file, and remembers the largest piece it was asked for.
+    struct Large<'a> {
+        length: u64,
+        at: u64,
+        largest: &'a std::cell::Cell<usize>,
+    }
+
+    impl Read for Large<'_> {
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            let size = buffer.len().min((self.length - self.at) as usize);
+            for (place, byte) in buffer[..size].iter_mut().enumerate() {
+                *byte = MP4.get(self.at as usize + place).copied().unwrap_or(0);
+            }
+            self.at += size as u64;
+            self.largest.set(self.largest.get().max(size));
+            Ok(size)
+        }
+    }
+
+    impl Seek for Large<'_> {
+        fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+            self.at = match to {
+                SeekFrom::Start(at) => at,
+                SeekFrom::End(back) => self.length.saturating_add_signed(back),
+                SeekFrom::Current(on) => self.at.saturating_add_signed(on),
+            };
+            Ok(self.at)
+        }
     }
 
     #[test]
-    fn rejects_non_jpeg_and_corrupted_video_payload() {
-        assert_eq!(
-            build_android_motion_photo(b"PNG", b"\x00\x00\x00\x08ftyp", 1.0),
-            Err(MotionPhotoError::NotAJpeg)
-        );
-        let jpeg = [0xFF, 0xD8, 0xFF, 0xD9];
-        let bad_mp4 = b"NOT_AN_MP4_BOX";
-        let built = build_android_motion_photo(&jpeg, bad_mp4, 0.5).unwrap();
-        assert_eq!(
-            verify_android_motion_photo(&built),
-            Err(MotionPhotoError::InvalidVideoPayload)
-        );
+    fn a_long_video_passes_through_in_small_pieces() {
+        struct Counted(u64, usize);
+        impl Write for Counted {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                self.0 += bytes.len() as u64;
+                self.1 = self.1.max(bytes.len());
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let largest = std::cell::Cell::new(0);
+        let video = |length| Large { length, at: 0, largest: &largest };
+        let mut out = Counted(0, 0);
+        write_motion_photo(Cursor::new(JPEG), video(40 << 20), 1.0, None, &mut out).unwrap();
+        assert!(out.0 > 40 << 20 && out.1 <= PIECE && largest.get() <= PIECE);
+        let too_large = write_motion_photo(Cursor::new(JPEG), video(3 << 30), 1.0, None, &mut out);
+        assert!(matches!(too_large, Err(MotionPhotoError::VideoTooLarge)));
     }
 }

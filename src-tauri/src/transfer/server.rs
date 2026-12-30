@@ -127,23 +127,48 @@ pub(super) fn write_response(
     body: &[u8],
     head_only: bool,
 ) -> std::io::Result<()> {
+    write_head(stream, status, content_type, disposition, body.len() as u64)?;
+    if !head_only {
+        stream.write_all(body)?;
+    }
+    stream.flush()
+}
+
+/// Sends a file piece by piece. A video may be larger than what should be held in memory.
+pub(super) fn write_file_response(
+    stream: &mut TcpStream,
+    content_type: &str,
+    disposition: Option<&str>,
+    path: &std::path::Path,
+    head_only: bool,
+) -> std::io::Result<()> {
+    let mut file = std::fs::File::open(path)?;
+    write_head(stream, "200 OK", content_type, disposition, file.metadata()?.len())?;
+    if !head_only {
+        std::io::copy(&mut file, stream)?;
+    }
+    stream.flush()
+}
+
+fn write_head(
+    stream: &mut TcpStream,
+    status: &str,
+    content_type: &str,
+    disposition: Option<&str>,
+    length: u64,
+) -> std::io::Result<()> {
     let mut header = format!(
         "HTTP/1.1 {status}\r\n\
          Content-Type: {content_type}\r\n\
-         Content-Length: {}\r\n\
+         Content-Length: {length}\r\n\
          Cache-Control: no-store\r\n\
-         Connection: close\r\n",
-        body.len()
+         Connection: close\r\n"
     );
     if let Some(disp) = disposition {
         header.push_str(&format!("Content-Disposition: {disp}\r\n"));
     }
     header.push_str("\r\n");
-    stream.write_all(header.as_bytes())?;
-    if !head_only {
-        stream.write_all(body)?;
-    }
-    stream.flush()
+    stream.write_all(header.as_bytes())
 }
 
 pub(super) fn attachment_header(filename: &str) -> String {

@@ -101,6 +101,12 @@
 "check.resize.pass.detail" = "%@（照片保持 %d×%d）";
 "check.autofix.pass.title" = "调整后帧率";
 "check.autofix.pass.detail" = "%.0f fps";
+"check.edit.pass.title" = "已按 iPhone 调整";
+"check.edit.pass.detail" = "编码一次，%@";
+"check.date.title" = "日期";
+"check.date.pass" = "完整";
+"check.date.warn" = "照片没有日期";
+"check.date.fail" = "视频没有日期";
 
 "autofix.button" = "一键适配锁屏";
 "autofix.duration" = "时长";
@@ -126,6 +132,7 @@
 "studio.create.extractingCover" = "正在保存主画面…";
 "studio.create.remuxing" = "正在复制视频…";
 "studio.create.encoding" = "正在编码视频…";
+"studio.create.interrupted" = "上次的实况照片还没完成，App 就关闭了。请重新创建。（%@ %d MB）";
 "studio.create.verifying" = "正在检查结果…";
 "studio.create.savingPhotos" = "正在存入照片…";
 "studio.create.caching" = "即将完成…";

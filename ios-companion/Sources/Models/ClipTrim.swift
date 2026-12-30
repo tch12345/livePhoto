@@ -1,24 +1,6 @@
 import CoreGraphics
 import Foundation
 
-/// The part of a received video that the Lock Screen can play. The cover stays where the sender chose it when enough
-/// frames lie before it.
-struct LockScreenClip: Equatable {
-    let start: Double
-    let length: Double
-    let cover: Double
-
-    init(total: Double, cover: Double, fps: Double) {
-        let length = min(total, WallpaperReadiness.idealMaxDuration)
-        // Most of the clip plays before the cover, as in the Studio.
-        let start = min(max(0, cover - length * 0.75), total - length)
-        let leadIn = 15 / max(1, min(fps, WallpaperReadiness.lockScreenMaxFPS))
-        self.start = start
-        self.length = length
-        self.cover = cover - start >= leadIn ? cover : start + length * 0.75
-    }
-}
-
 /// The clip a newly opened video starts with.
 struct StartingClip: Equatable {
     let start = 0.0

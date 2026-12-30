@@ -291,13 +291,8 @@ fn handle_upload_connection(
                     return Err(err);
                 }
                 let kind = classify_upload_kind(&final_name).to_string();
-                let is_android_motion_photo = if kind == "image" && total_len <= 128 * 1024 * 1024 {
-                    fs::read(&final_path)
-                        .ok()
-                        .is_some_and(|bytes| livephoto_core::extract_android_motion_photo(&bytes).is_ok())
-                } else {
-                    false
-                };
+                let is_android_motion_photo =
+                    kind == "image" && livephoto_core::inspect_motion_photo_file(&final_path).is_ok();
                 let item = UploadedFileItem {
                     name: final_name,
                     path: final_path.to_string_lossy().into_owned(),

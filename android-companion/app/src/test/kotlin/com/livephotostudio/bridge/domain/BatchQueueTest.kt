@@ -1,5 +1,6 @@
 package com.livephotostudio.bridge.domain
 
+import com.livephotostudio.core.Verdict
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.cancelAndJoin
@@ -25,7 +26,7 @@ class BatchQueueTest {
             if ("broken" in item.uriString) throw IllegalStateException("unreadable")
             "photo of ${item.uriString}"
         },
-        judge = { MotionPassVerdict.CAUTION },
+        judge = { Verdict.RISK },
         describeError = { it.message!! },
         discard = { discarded += it },
         onChange = {},
@@ -44,7 +45,7 @@ class BatchQueueTest {
         queue.run(silent)
         assertEquals(listOf(BatchItemState.DONE, BatchItemState.FAILED, BatchItemState.DONE), states)
         assertEquals("unreadable", queue.items[1].error)
-        assertEquals(MotionPassVerdict.CAUTION, queue.items[0].verdict)
+        assertEquals(Verdict.RISK, queue.items[0].verdict)
         assertTrue(converted.all { it.second == silent })
         queue.retry(queue.items[0].id) // only a failed one can be tried again
         queue.retry(queue.items[1].id)

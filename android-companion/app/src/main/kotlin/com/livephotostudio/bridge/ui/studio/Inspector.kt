@@ -34,21 +34,19 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.livephotostudio.bridge.R
-import com.livephotostudio.bridge.domain.FrameMotion
-import com.livephotostudio.bridge.domain.LockScreen
-import com.livephotostudio.bridge.domain.MotionPassVerdict
+import com.livephotostudio.core.FrameMotion
+import com.livephotostudio.core.Verdict
 import com.livephotostudio.bridge.domain.PixelSize
-import com.livephotostudio.bridge.domain.StudioCheckId
-import com.livephotostudio.bridge.domain.StudioCheckStatus
 import com.livephotostudio.bridge.domain.StudioCreatedResult
-import com.livephotostudio.bridge.domain.StudioReadinessCheck
-import com.livephotostudio.bridge.domain.StudioReadinessReport
+import com.livephotostudio.bridge.domain.StudioReadiness
 import com.livephotostudio.bridge.domain.StudioTrimPlan
 import com.livephotostudio.bridge.domain.StudioVideoInfo
 import com.livephotostudio.bridge.domain.TransferProtocol
-import com.livephotostudio.bridge.domain.fixedTrimWindow
+import com.livephotostudio.bridge.domain.adaptation
 import com.livephotostudio.bridge.domain.formatSecondsMs
-import com.livephotostudio.bridge.domain.leadInFrames
+import com.livephotostudio.core.CheckStatus
+import com.livephotostudio.core.FixedClip
+import com.livephotostudio.core.RuleCheck
 import com.livephotostudio.bridge.ui.BridgeUiEvent
 import com.livephotostudio.bridge.ui.BridgeUiState
 import com.livephotostudio.bridge.ui.batch.batchSummary
@@ -66,70 +64,71 @@ import com.livephotostudio.bridge.ui.theme.Type
 import com.livephotostudio.bridge.ui.theme.digits
 import com.livephotostudio.bridge.ui.theme.weight
 import java.util.Locale
-import kotlin.math.floor
+import kotlin.math.roundToLong
 
-internal fun verdictText(verdict: MotionPassVerdict): Int = when (verdict) {
-    MotionPassVerdict.PASS -> R.string.verdict_pass
-    MotionPassVerdict.CAUTION -> R.string.verdict_risk
-    MotionPassVerdict.FAIL -> R.string.verdict_fail
+internal fun verdictText(verdict: Verdict): Int = when (verdict) {
+    Verdict.PASS -> R.string.verdict_pass
+    Verdict.RISK -> R.string.verdict_risk
+    Verdict.FAIL -> R.string.verdict_fail
 }
 
-internal fun verdictIcon(verdict: MotionPassVerdict): ImageVector = when (verdict) {
-    MotionPassVerdict.PASS -> Icons.Rounded.CheckCircle
-    MotionPassVerdict.CAUTION -> Icons.Rounded.Warning
-    MotionPassVerdict.FAIL -> Icons.Rounded.Dangerous
+internal fun verdictIcon(verdict: Verdict): ImageVector = when (verdict) {
+    Verdict.PASS -> Icons.Rounded.CheckCircle
+    Verdict.RISK -> Icons.Rounded.Warning
+    Verdict.FAIL -> Icons.Rounded.Dangerous
 }
 
 @Composable
-internal fun verdictColor(verdict: MotionPassVerdict): Color = when (verdict) {
-    MotionPassVerdict.PASS -> App.colors.green
-    MotionPassVerdict.CAUTION -> App.colors.orange
-    MotionPassVerdict.FAIL -> App.colors.red
+internal fun verdictColor(verdict: Verdict): Color = when (verdict) {
+    Verdict.PASS -> App.colors.green
+    Verdict.RISK -> App.colors.orange
+    Verdict.FAIL -> App.colors.red
 }
 
 /** Problems first, then what passed, folded away. The verdict itself is shown once, in [CreateBar]. */
 @Composable
 internal fun ChecksCard(
-    report: StudioReadinessReport,
+    report: StudioReadiness,
     source: StudioVideoInfo,
-    /** The video as it will be in the photo. */
-    video: StudioVideoInfo,
     plan: StudioTrimPlan,
     motion: FrameMotion?,
+    /** null for a finished photo, which cannot be changed here. */
+    fix: FixedClip?,
     keepsOriginal: Boolean,
     enabled: Boolean,
-    /** null for a finished photo, which cannot be changed here. */
     onFix: (() -> Unit)?,
 ) {
     val colors = App.colors
-    val (passed, problems) = report.checks.partition { it.status == StudioCheckStatus.PASS }
+    val (passed, problems) = report.checks.filter { it.id in WORDED_CHECKS }.partition { it.status == CheckStatus.PASS }
     var isOpen by rememberSaveable { mutableStateOf(false) }
     AppCard(spacing = 10.dp) {
         for (check in problems) {
-            val (title, detail) = checkText(check, source, video, plan, motion)
-            val isFail = check.status == StudioCheckStatus.FAIL
+            val (title, detail) = checkText(check, report, source, motion)
+            val isFail = check.status == CheckStatus.FAIL
             NoticeRow(
                 if (isFail) Icons.Rounded.Dangerous else Icons.Rounded.Warning,
                 if (isFail) colors.red else colors.orange, title, detail,
             )
         }
 
-        val fixed = fixedTrimWindow(video, plan)
-        val smaller = LockScreen.smallerSize(source.displayWidth, source.displayHeight).takeIf { keepsOriginal }
-        val rate = LockScreen.adjustedFps(source.fps).takeIf { keepsOriginal }
-        val isHeavy = keepsOriginal && LockScreen.isTooHeavy(source)
-        if (onFix != null && problems.isNotEmpty() && (fixed != plan || smaller != null || rate != null || isHeavy)) {
+        // An encoded clip gets its size and frame rate anyway.
+        val needed = fix?.adaptation?.takeIf { keepsOriginal }
+        val (smaller, rate) = needed?.size?.let(::PixelSize) to needed?.fps
+        fun ms(seconds: Double) = (seconds * 1000).roundToLong()
+        val movesClip = fix != null && (ms(fix.durationSec) != plan.clipDurationMs || ms(fix.keyframeSec) != plan.keyframeMs)
+        val isEncodedThen = smaller != null || rate != null || needed?.lighter == true
+        if (onFix != null && fix != null && problems.isNotEmpty() && (movesClip || isEncodedThen)) {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (fixed.clipDurationMs != plan.clipDurationMs) {
+                if (ms(fix.durationSec) != plan.clipDurationMs) {
                     ValueRow(
                         stringResource(R.string.check_length),
-                        "${formatSecondsMs(plan.clipDurationMs)} → ${formatSecondsMs(fixed.clipDurationMs)}",
+                        "${formatSecondsMs(plan.clipDurationMs)} → ${formatSecondsMs(ms(fix.durationSec))}",
                     )
                 }
-                if (fixed.keyframeMs != plan.keyframeMs) {
+                if (ms(fix.keyframeSec) != plan.keyframeMs) {
                     ValueRow(
                         stringResource(R.string.check_main),
-                        "${formatSecondsMs(plan.keyframeMs)} → ${formatSecondsMs(fixed.keyframeMs)}",
+                        "${formatSecondsMs(plan.keyframeMs)} → ${formatSecondsMs(ms(fix.keyframeSec))}",
                     )
                 }
                 if (smaller != null) {
@@ -138,7 +137,7 @@ internal fun ChecksCard(
                 if (rate != null) {
                     ValueRow(stringResource(R.string.check_rate), String.format(Locale.US, "%.1f fps → %.0f fps", source.fps, rate))
                 }
-                if (smaller != null || rate != null || isHeavy) {
+                if (isEncodedThen) {
                     ValueRow(
                         stringResource(R.string.fix_video),
                         "${stringResource(R.string.preview_original)} → ${stringResource(R.string.result_encoded)}",
@@ -154,7 +153,7 @@ internal fun ChecksCard(
         FoldOut(stringResource(R.string.checks_passed, passed.size), isOpen, { isOpen = !isOpen }) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 for (check in passed) {
-                    val (title, detail) = checkText(check, source, video, plan, motion)
+                    val (title, detail) = checkText(check, report, source, motion)
                     ValueRow(title, detail)
                 }
             }
@@ -162,61 +161,59 @@ internal fun ChecksCard(
     }
 }
 
+/** The checks this app has words for. The names are those of `crates/livephoto-core/src/wallpaper.rs`. */
+private val WORDED_CHECKS = setOf("duration", "fps", "keyframe", "leadin", "size", "bitrate", "condense", "motion")
+
 @Composable
-private fun checkText(
-    check: StudioReadinessCheck,
-    source: StudioVideoInfo,
-    video: StudioVideoInfo,
-    plan: StudioTrimPlan,
-    motion: FrameMotion?,
-): Pair<String, String> {
-    val isPass = check.status == StudioCheckStatus.PASS
-    val isWarn = check.status == StudioCheckStatus.WARN
+private fun checkText(check: RuleCheck, report: StudioReadiness, source: StudioVideoInfo, motion: FrameMotion?): Pair<String, String> {
+    val isPass = check.status == CheckStatus.PASS
+    val isWarn = check.status == CheckStatus.WARN
+    val video = report.written
     return when (check.id) {
-        StudioCheckId.DURATION -> stringResource(R.string.check_length) to stringResource(
+        "duration" -> stringResource(R.string.check_length) to stringResource(
             if (isPass) R.string.check_length_value else if (isWarn) R.string.check_length_warn else R.string.check_length_fail,
-            plan.clipDurationMs / 1000.0,
+            report.lengthSec,
         )
-        StudioCheckId.FRAME_RATE -> when {
+        "fps" -> when {
             isPass -> stringResource(
-                if (LockScreen.adjustedFps(source.fps) != null) R.string.check_rate_adjusted else R.string.check_rate,
+                if (source.fps > 0 && video.fps != source.fps) R.string.check_rate_adjusted else R.string.check_rate,
             ) to String.format(Locale.US, "%.0f fps", video.fps)
             video.fps > 60 -> stringResource(R.string.check_rate_high) to stringResource(R.string.check_rate_high_detail, video.fps)
             else -> stringResource(R.string.check_rate_low) to stringResource(R.string.check_rate_low_detail, video.fps)
         }
-        StudioCheckId.MAIN_FRAME ->
-            stringResource(R.string.check_main) to stringResource(R.string.check_main_value, plan.keyframeOffsetSec)
-        StudioCheckId.COVER_LEADIN -> {
-            val frames = floor(leadInFrames(video, plan) + 0.5).toInt()
+        "keyframe" -> stringResource(R.string.check_main) to stringResource(R.string.check_main_value, report.coverSec)
+        "leadin" -> {
+            val frames = report.leadInFrames
             when {
                 isPass -> stringResource(R.string.check_before) to (if (video.fps > 0) "$frames" else "≈ $frames")
                 isWarn -> stringResource(R.string.check_before_warn) to stringResource(R.string.check_before_warn_detail, frames)
                 else -> stringResource(R.string.check_before_fail) to stringResource(R.string.check_before_fail_detail, frames)
             }
         }
-        StudioCheckId.IPHONE_RESOLUTION -> {
+        "size" -> {
             val size = "${video.displayWidth}×${video.displayHeight}"
             when {
                 !isPass -> stringResource(R.string.check_size_warn) to stringResource(R.string.check_size_warn_detail, size)
-                LockScreen.smallerSize(source.displayWidth, source.displayHeight) == PixelSize(video.displayWidth, video.displayHeight) -> stringResource(R.string.check_size) to
-                    stringResource(R.string.check_size_smaller, size, "${source.displayWidth}×${source.displayHeight}")
+                source.adaptation().size?.let(::PixelSize) == PixelSize(video.displayWidth, video.displayHeight) ->
+                    stringResource(R.string.check_size) to
+                        stringResource(R.string.check_size_smaller, size, "${source.displayWidth}×${source.displayHeight}")
                 else -> stringResource(R.string.check_size) to size
             }
         }
-        StudioCheckId.DATA_RATE ->
+        "bitrate" ->
             if (isPass) {
                 stringResource(R.string.check_data) to stringResource(R.string.check_data_value)
             } else {
                 stringResource(R.string.check_data_warn) to stringResource(R.string.check_data_warn_detail)
             }
-        StudioCheckId.CONDENSE -> stringResource(R.string.check_condense) to stringResource(
+        "condense" -> stringResource(R.string.check_condense) to stringResource(
             when {
                 isPass -> R.string.check_condense_pass
                 isWarn -> R.string.check_condense_warn
                 else -> R.string.check_condense_fail
             },
         )
-        StudioCheckId.MOTION -> stringResource(R.string.check_motion) to when {
+        else -> stringResource(R.string.check_motion) to when {
             motion == null -> ""
             isPass -> stringResource(R.string.check_motion_value, motion.totalFrames)
             isWarn -> stringResource(R.string.check_motion_warn, motion.frozenFrames, motion.jumps)
@@ -276,7 +273,7 @@ internal fun ResultCard(
     modifier: Modifier = Modifier,
 ) {
     val colors = App.colors
-    val isReady = result.passVerdict != MotionPassVerdict.FAIL
+    val isReady = result.passVerdict != Verdict.FAIL
     var isOpen by rememberSaveable(result.historyId) { mutableStateOf(false) }
     AppCard(modifier, spacing = 10.dp) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -305,7 +302,7 @@ internal fun ResultCard(
                 ValueRow(stringResource(R.string.result_file), result.filename)
                 ValueRow(stringResource(R.string.result_folder), result.relativePath)
                 ValueRow(stringResource(R.string.result_total), TransferProtocol.formatByteSize(result.fileSizeBytes))
-                ValueRow(stringResource(R.string.result_video), TransferProtocol.formatByteSize(result.videoPayloadBytes.toLong()))
+                ValueRow(stringResource(R.string.result_video), TransferProtocol.formatByteSize(result.videoPayloadBytes))
                 ValueRow(stringResource(R.string.check_main), "+${formatSecondsMs(result.keyframeOffsetMs)}")
             }
         }

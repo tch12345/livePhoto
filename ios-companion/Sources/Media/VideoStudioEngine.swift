@@ -61,7 +61,7 @@ struct PairedLivePhoto: Sendable {
 protocol VideoStudioProcessing: Sendable {
     func probeVideo(url: URL) async throws -> StudioVideoMetadata
     func extractFramePreview(url: URL, timeSec: Double, maxSize: Int) async throws -> UIImage
-    func renderPlayback(of url: URL, startSec: Double, durationSec: Double, edit: ClipEdit) async throws -> URL
+    func renderPlayback(of url: URL, startSec: Double, durationSec: Double, keyframeSec: Double, edit: ClipEdit, collageVideos: [URL]) async throws -> URL
     func createLivePhoto(
         from url: URL,
         title: String,
@@ -89,7 +89,7 @@ protocol VideoStudioProcessing: Sendable {
 /// Guarantees:
 /// - Full-resolution cover photo with Apple `MakerApple["17"]` = `assetId`
 /// - Lossless H.264/HEVC passthrough whenever possible; single-pass Rec. 709 high-bitrate HEVC
-///   encoding when scaling for the Lock Screen (`WallpaperReadiness.lockScreenSize`) or normalizing frame rate
+///   encoding when scaling for the Lock Screen (`neededAdaptation`) or normalizing frame rate
 /// - All three Apple Lock Screen metadata entries (`content.identifier`, `still-image-time` +
 ///   `live-photo-still-image-transform`, per-frame `live-photo-info`)
 /// - Reopens and verifies the finalized `.mov` before saving natively via `PHAssetCreationRequest`
@@ -215,7 +215,16 @@ struct VideoStudioEngine: VideoStudioProcessing {
         let stagingDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("lp-studio-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: stagingDir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: stagingDir) }
+        ExportJournal.shared.begin()
+        defer {
+            ExportJournal.shared.end()
+            try? FileManager.default.removeItem(at: stagingDir)
+        }
+        let showProgress = onProgress
+        let onProgress: @Sendable (Double, String) -> Void = { share, step in
+            ExportJournal.shared.reached(step)
+            showProgress(share, step)
+        }
 
         let made = try await makePair(
             from: url,
@@ -281,9 +290,12 @@ struct VideoStudioEngine: VideoStudioProcessing {
         )
     }
 
-    /// A small movie of a clip in the direction and turned as in `edit`, for the preview: a player shows a file as it is.
-    /// Nothing else of `edit` is used. It starts at 0. The caller deletes the folder it lies in.
-    func renderPlayback(of url: URL, startSec: Double, durationSec: Double, edit: ClipEdit) async throws -> URL {
+    /// A movie of a clip in the direction and turned as in `edit`, for the preview: a player shows a file as it is. A
+    /// collage is drawn like the exported one. The speed of the motion is not in it, because the preview adds that.
+    /// It starts at 0. The caller deletes the folder it lies in.
+    func renderPlayback(
+        of url: URL, startSec: Double, durationSec: Double, keyframeSec: Double, edit: ClipEdit, collageVideos: [URL]
+    ) async throws -> URL {
         let meta = try await probeVideo(url: url)
         let scale = min(1, 960 / Double(max(meta.width, meta.height)))
         func even(_ side: Int) -> Int { max(2, Int((Double(side) * scale / 2).rounded()) * 2) }
@@ -291,11 +303,13 @@ struct VideoStudioEngine: VideoStudioProcessing {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         var small = ClipEdit()
         (small.playback, small.quarterTurns, small.mirrored) = (edit.direction, edit.quarterTurns, edit.mirrored)
+        if edit.isCollage { (small.panels, small.columns) = (edit.panels, edit.columns) }
         do {
             return try await makePair(
-                from: url, startSec: startSec, durationSec: durationSec, keyframeSec: startSec, losslessPassthrough: false, edit: small,
+                from: url, startSec: startSec, durationSec: durationSec, keyframeSec: keyframeSec, losslessPassthrough: false, edit: small,
+                collageVideos: collageVideos,
                 autoAdjustSize: small.turnedSize(width: even(meta.width), height: even(meta.height)),
-                targetFPS: WallpaperReadiness.lockScreenFPS(meta.fps), stagingDir: folder
+                targetFPS: neededAdaptation(video: meta.facts()).fps, stagingDir: folder
             ).videoURL
         } catch {
             try? FileManager.default.removeItem(at: folder)
@@ -315,7 +329,7 @@ struct VideoStudioEngine: VideoStudioProcessing {
         losslessPassthrough: Bool,
         edit: ClipEdit,
         collageVideos: [URL] = [],
-        photo: Data? = nil,
+        photo: URL? = nil,
         autoAdjustSize: PixelSize?,
         targetFPS: Double?,
         muted: Bool = false,
@@ -375,8 +389,9 @@ struct VideoStudioEngine: VideoStudioProcessing {
             && effectiveResize == nil
             && effectiveTargetFPS == nil
             && !needsCleanStartKeyframe
-            && (losslessPassthrough || !WallpaperReadiness.isTooHeavy(meta))
+            && (losslessPassthrough || !neededAdaptation(video: meta.facts()).lighter)
             && !settling
+            && edit.wakeFit == .off
             && edit.direction == .forward
             && !edit.isTurned
             && repeatedTimes.isEmpty
@@ -430,7 +445,7 @@ struct VideoStudioEngine: VideoStudioProcessing {
                         )
                         continuation.resume(returning: ("passthrough", nil))
                     } else {
-                        let enlarged = settling ? SmoothMotion.enlargedSize(width: turned.width, height: turned.height) : nil
+                        let enlarged = edit.isEdited ? enlargedSize(width: Int32(turned.width), height: Int32(turned.height)).map(PixelSize.init) : nil
                         let outSize = effectiveResize ?? enlarged ?? turned
                         let cover = try Self.writeEncodedPairedMovie(
                             asset: asset,
@@ -444,7 +459,7 @@ struct VideoStudioEngine: VideoStudioProcessing {
                             timeRange: timeRange,
                             keyframeOffsetSec: keyframeOffsetSec,
                             outputSize: outSize,
-                            targetFPS: settling ? SmoothMotion.frameRate : effectiveTargetFPS,
+                            targetFPS: settling ? WallpaperReadiness.limits.maxFps : effectiveTargetFPS,
                             edit: edit,
                             collage: collage,
                             repeatedTimes: leftOut,
@@ -465,7 +480,7 @@ struct VideoStudioEngine: VideoStudioProcessing {
         onProgress(0.70, L10n.tr("studio.create.extractingCover"))
         let stagedCoverURL: URL
         if let photo {
-            stagedCoverURL = try ImageEncoder.writeStillWithAssetId(jpegData: photo, assetId: assetId, outputDir: stagingDir)
+            stagedCoverURL = try ImageEncoder.writeStillWithAssetId(photo: photo, assetId: assetId, outputDir: stagingDir)
         } else if let encodedCover {
             stagedCoverURL = try ImageEncoder.writeStill(encodedCover, assetId: assetId, info: info, outputDir: stagingDir)
         } else {
@@ -498,13 +513,10 @@ struct VideoStudioEngine: VideoStudioProcessing {
             rotationDegrees: 0,
             hasAudio: audioTrack != nil
         )
-        var report = WallpaperReadiness.evaluate(
-            meta: measuredMeta,
-            startSec: 0,
-            durationSec: verified.durationSec,
-            keyframeSec: min(keyframeOffsetSec, verified.durationSec)
+        let report = evaluateFinished(
+            movie: measuredMeta.facts(), keyframeSec: min(verified.stillSec, verified.durationSec), motion: reading?.motion,
+            isRepaired: !losslessPassthrough, forAndroid: false
         )
-        if let motion = reading?.motion { report = report.adding(motion, repaired: !losslessPassthrough) }
         return PairedLivePhoto(
             assetId: assetId,
             photoURL: stagedCoverURL,
@@ -518,10 +530,10 @@ struct VideoStudioEngine: VideoStudioProcessing {
             frameCount: verified.frameCount,
             smoothMotion: settling,
             coverOnFrame: verified.coverOnFrame,
-            tooHeavy: WallpaperReadiness.isTooHeavy(measuredMeta),
+            tooHeavy: neededAdaptation(video: measuredMeta.facts()).lighter,
             wallpaperReady: report.ready && verified.coverOnFrame && photo == nil
-                && (settling || SmoothMotion.enlargedSize(width: verified.width, height: verified.height) == nil),
-            wallpaperScore: report.score
+                && (settling || enlargedSize(width: Int32(verified.width), height: Int32(verified.height)) == nil),
+            wallpaperScore: Int(report.score)
         )
     }
 
@@ -859,12 +871,9 @@ struct VideoStudioEngine: VideoStudioProcessing {
         let schedule = order.schedule
 
         let isWakePack = edit.wakeFit == .wake
-        let outLength = edit.outputDuration(for: clipLength)
-        let timeScale = edit.timeScale(for: clipLength)
-        let condensing = isWakePack || timeScale > 1.005
-        let outCover = edit.outputCover(for: clipLength, relCover: coverOffset)
-        let wakeWindow = ClipEdit.wakeWindowSec
-        let wakeLead = outCover - wakeWindow
+        let timing = edit.timing(duration: clipLength, cover: coverOffset)
+        let finished = timedClip(timing: timing)
+        let (outLength, outCover, condensing) = (finished.duration, finished.cover, finished.condenses)
         let settling = edit.changesSpeed
         var targetFPS = targetFPS
         var sourceFPS = nominalFrameRate > 0 ? Double(nominalFrameRate) : 30.0
@@ -875,19 +884,18 @@ struct VideoStudioEngine: VideoStudioProcessing {
         // The videos of a collage have different frame times once repeats are left out, so they meet at 60 fps.
         let meets = !collage.isEmpty && (schedule != nil || collage.contains { $0.schedule != nil })
         if condensing {
-            targetFPS = ClipEdit.wakeFPS
+            targetFPS = ClipEdit.limits.wakeFps
         } else if meets {
             targetFPS = 60
         }
         let encodeFPS = targetFPS ?? sourceFPS
         // Filling up a slow video by repeating frames would stutter, so frames in between are mixed.
         let blending = settling || meets || condensing || encodeFPS > sourceFPS + 0.5
-        let curve = SettleCurve(duration: outLength, cover: outCover, strength: edit.settle, curve: edit.curve)
 
         let outputOffsets: [Double]
         if isWakePack {
-            let totalFrames = max(36, Int((outLength * ClipEdit.wakeFPS).rounded()))
-            outputOffsets = (0..<totalFrames).map { Double($0) / ClipEdit.wakeFPS }
+            let rate = ClipEdit.limits.wakeFps
+            outputOffsets = (0..<Int((outLength * rate).rounded())).map { Double($0) / rate }
         } else if let rate = targetFPS {
             let before = Int((outCover * rate).rounded())
             let after = max(1, Int(((outLength - outCover) * rate).rounded(.down)))
@@ -900,6 +908,7 @@ struct VideoStudioEngine: VideoStudioProcessing {
         guard !outputOffsets.isEmpty else {
             throw CompanionError.exportFailed("No output frames computed")
         }
+        let shownMoments = sourceMoments(timing: timing, times: outputOffsets)
 
         // The movie counts 600 units a second. Every time is rounded to that clock here, so a frame, its
         // live-photo-info entry and the cover agree exactly. A difference of 1/60000 s was refused by iOS.
@@ -929,7 +938,7 @@ struct VideoStudioEngine: VideoStudioProcessing {
                     AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2,
                 ],
                 AVVideoCompressionPropertiesKey: [
-                    AVVideoAverageBitRateKey: Int(WallpaperReadiness.encodedBitRate),
+                    AVVideoAverageBitRateKey: Int(WallpaperReadiness.limits.encodedBitRate),
                     // The average alone is only a wish. This stops at 30 Mbit/s, in bytes for each second.
                     kVTCompressionPropertyKey_DataRateLimits as String: [3_750_000, 1] as [NSNumber],
                     AVVideoExpectedSourceFrameRateKey: max(24, Int(encodeFPS.rounded())),
@@ -991,6 +1000,18 @@ struct VideoStudioEngine: VideoStudioProcessing {
         }
         writer.add(metaInput)
 
+        let panels = edit.panelRects
+        /// Without framing the cover keeps the full size of the video.
+        func divider(_ index: Int, _ track: AVAssetTrack, _ transform: CGAffineTransform) -> Int {
+            guard edit.isFramed else { return 1 }
+            var size = track.naturalSize.applying(transform)
+            if index == 0, edit.quarterTurns % 2 == 1 { size = CGSize(width: size.height, height: size.width) }
+            return Int(readDivider(
+                videoWidth: abs(size.width), videoHeight: abs(size.height),
+                panelWidth: panels[index].width, panelHeight: panels[index].height, zoom: edit.panels[index].zoom
+            ))
+        }
+        let mainDivider = divider(0, videoTrack, preferredTransform)
         let mainLoop: LoopingSource?
         let source: FrameSource?
         if edit.isCollage, let customCover = edit.panels.first?.coverSec {
@@ -1005,20 +1026,23 @@ struct VideoStudioEngine: VideoStudioProcessing {
                 range: fullRange,
                 schedule: nil
             )
-            let offset = ClipEdit.panelStartOffset(coverSec: customCover, clipCover: coverOffset, duration: mainDuration)
-            mainLoop = try LoopingSource(video: mainVideo, startOffset: offset, turn: edit.turn)
+            let offset = panelStartOffset(coverSec: customCover, clipCover: coverOffset, videoDuration: mainDuration)
+            mainLoop = try LoopingSource(video: mainVideo, startOffset: offset, divider: mainDivider, turn: edit.turn)
             source = nil
         } else {
             mainLoop = nil
-            source = try FrameSource(asset: asset, track: videoTrack, transform: preferredTransform, isHDR: isHDR, range: timeRange, schedule: schedule, plan: order.plan, turn: edit.turn)
+            source = try FrameSource(
+                asset: asset, track: videoTrack, transform: preferredTransform, isHDR: isHDR, range: timeRange, divider: mainDivider,
+                schedule: schedule, plan: order.plan, turn: edit.turn
+            )
         }
         let extras = try collage.enumerated().map { idx, item in
             let offset = edit.panels.indices.contains(idx + 1)
                 ? edit.panels[idx + 1].coverSec.map {
-                    ClipEdit.panelStartOffset(coverSec: $0, clipCover: coverOffset, duration: item.duration)
+                    panelStartOffset(coverSec: $0, clipCover: coverOffset, videoDuration: item.duration)
                 } ?? 0
                 : 0
-            return try LoopingSource(video: item, startOffset: offset)
+            return try LoopingSource(video: item, startOffset: offset, divider: divider(idx + 1, item.track, item.transform))
         }
         defer {
             source?.cancel()
@@ -1093,8 +1117,6 @@ struct VideoStudioEngine: VideoStudioProcessing {
             CGRect(x: panel.minX, y: canvasRect.height - panel.maxY, width: panel.width, height: panel.height)
         }
 
-        let panels = edit.panelRects
-
         /// The finished picture on the canvas: one framed video, or the panels of a collage.
         func composed(_ images: [CIImage]) -> CIImage {
             guard framed else { return scaledToCanvas(images[0]) }
@@ -1133,23 +1155,7 @@ struct VideoStudioEngine: VideoStudioProcessing {
 
             if nextVideoIdx < outputOffsets.count && videoInput.isReadyForMoreMediaData {
                 try autoreleasepool {
-                    let targetSec = outputOffsets[nextVideoIdx]
-                    let sourceSec: Double
-                    if isWakePack {
-                        let splitPoint = coverOffset * 0.08
-                        if targetSec < wakeLead {
-                            sourceSec = wakeLead > 0 ? (targetSec / wakeLead) * splitPoint : 0
-                        } else if targetSec <= outCover {
-                            let u = max(0, min(1, (targetSec - wakeLead) / wakeWindow))
-                            sourceSec = splitPoint + (coverOffset - splitPoint) * (settling ? edit.curve.progress(edit.settle, u) : u)
-                        } else {
-                            let tail = max(0.001, outLength - outCover)
-                            let u = max(0, min(1, (targetSec - outCover) / tail))
-                            sourceSec = coverOffset + (clipLength - coverOffset) * (settling ? edit.curve.afterCover.progress(edit.settle, u) : u)
-                        }
-                    } else {
-                        sourceSec = (settling ? curve.sourceTime(targetSec) : targetSec) * timeScale
-                    }
+                    let sourceSec = shownMoments[nextVideoIdx]
                     // Slow parts mix neighbouring frames; repeating one would stutter. The cover stays one real frame.
                     let blended = blending && nextVideoIdx != coverIdx
                     let mainImage = try mainLoop?.picture(at: sourceSec, blended: blended)
@@ -1176,7 +1182,7 @@ struct VideoStudioEngine: VideoStudioProcessing {
                     CVBufferSetAttachment(buffer, kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_709_2, .shouldPropagate)
                     ciContext.render(picture, to: buffer, bounds: canvasRect, colorSpace: rec709ColorSpace)
 
-                    let presentation = movieTime(targetSec)
+                    let presentation = movieTime(outputOffsets[nextVideoIdx])
                     guard pixelAdaptor.append(buffer, withPresentationTime: presentation) else {
                         throw writer.error ?? CompanionError.exportFailed("Could not append encoded video frame")
                     }
@@ -1233,7 +1239,7 @@ struct VideoStudioEngine: VideoStudioProcessing {
         }
 
         do {
-            try source.finish()
+            try source?.finish()
         } catch {
             writer.cancelWriting()
             throw error
@@ -1260,6 +1266,8 @@ struct VideoStudioEngine: VideoStudioProcessing {
         let height: Int
         let fps: Double
         let frameCount: Int
+        /// Where the main frame is marked.
+        let stillSec: Double
         let coverOnFrame: Bool
     }
 
@@ -1360,6 +1368,7 @@ struct VideoStudioEngine: VideoStudioProcessing {
             height: height,
             fps: fps,
             frameCount: frameCount,
+            stillSec: stillStart?.seconds ?? 0,
             coverOnFrame: coverOnFrame
         )
     }
@@ -1521,9 +1530,9 @@ private final class FrameSource {
     private var planFailure: Error?
 
     /// With a `schedule`, repeated frames are skipped and the others get their new times.
-    /// With a `plan`, the frames are shown in its order instead.
+    /// With a `plan`, the frames are shown in its order instead. `divider` 2 reads half of the width and height.
     init(
-        asset: AVURLAsset, track: AVAssetTrack, transform: CGAffineTransform, isHDR: Bool, range: CMTimeRange,
+        asset: AVURLAsset, track: AVAssetTrack, transform: CGAffineTransform, isHDR: Bool, range: CMTimeRange, divider: Int,
         schedule: FrameSchedule? = nil, plan: [(source: Double, shown: Double)]? = nil,
         turn: CGImagePropertyOrientation = .up
     ) throws {
@@ -1534,8 +1543,14 @@ private final class FrameSource {
         self.turn = turn
         reader = try AVAssetReader(asset: asset)
         reader.timeRange = range
-        let pixelFormat = isHDR ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange : kCVPixelFormatType_32BGRA
-        let settings = [kCVPixelBufferPixelFormatTypeKey as String: Int(pixelFormat)]
+        // HDR frames in the decoder's own format (video range) are its own buffers, and tone mapping them kept up to 2 GB
+        // in memory for a collage. Full range makes AVFoundation copy each frame: the same picture, 150 MB.
+        let pixelFormat = isHDR ? kCVPixelFormatType_420YpCbCr10BiPlanarFullRange : kCVPixelFormatType_32BGRA
+        var settings = [kCVPixelBufferPixelFormatTypeKey as String: Int(pixelFormat)]
+        if divider > 1 {
+            settings[kCVPixelBufferWidthKey as String] = Int(track.naturalSize.width) / divider / 2 * 2
+            settings[kCVPixelBufferHeightKey as String] = Int(track.naturalSize.height) / divider / 2 * 2
+        }
         output = AVAssetReaderTrackOutput(track: track, outputSettings: settings)
         if let plan {
             planned = PlannedFrames(asset: asset, track: track, settings: settings, start: range.start, plan: plan)
@@ -1653,9 +1668,13 @@ private struct CollageVideo: @unchecked Sendable {
         range = CMTimeRange(start: .zero, duration: CMTime(seconds: used, preferredTimescale: 600))
         // A video that cannot be measured is used as it is.
         if let reading = try? await MotionMeter.measure(url: url, startSec: 0, durationSec: used), !reading.motion.repeated.isEmpty {
-            let copies = Set(reading.motion.repeated)
+            let copies = Set(reading.motion.repeated.map(Int.init))
             let kept = reading.times.enumerated().filter { !copies.contains($0.offset) }.map(\.element)
-            schedule = FrameSchedule(kept: kept, cover: kept[0], length: used)
+            if let first = kept.first {
+                schedule = FrameSchedule(kept: kept, cover: first, length: used)
+            } else {
+                schedule = nil
+            }
         } else {
             schedule = nil
         }
@@ -1666,21 +1685,23 @@ private struct CollageVideo: @unchecked Sendable {
 private final class LoopingSource {
     private let video: CollageVideo
     private let startOffset: Double
+    private let divider: Int
     private let turn: CGImagePropertyOrientation
     private var source: FrameSource
     private var round = 0
 
-    init(video: CollageVideo, startOffset: Double = 0, turn: CGImagePropertyOrientation = .up) throws {
+    init(video: CollageVideo, startOffset: Double = 0, divider: Int, turn: CGImagePropertyOrientation = .up) throws {
         self.video = video
         self.startOffset = max(0, startOffset)
+        self.divider = divider
         self.turn = turn
-        source = try Self.open(video, turn: turn)
+        source = try Self.open(video, divider: divider, turn: turn)
     }
 
-    private static func open(_ video: CollageVideo, turn: CGImagePropertyOrientation) throws -> FrameSource {
+    private static func open(_ video: CollageVideo, divider: Int, turn: CGImagePropertyOrientation) throws -> FrameSource {
         try FrameSource(
             asset: video.asset, track: video.track, transform: video.transform, isHDR: video.isHDR,
-            range: video.range, schedule: video.schedule, turn: turn
+            range: video.range, divider: divider, schedule: video.schedule, turn: turn
         )
     }
 
@@ -1690,7 +1711,7 @@ private final class LoopingSource {
         let wanted = Int(shifted / length)
         if wanted != round {
             try source.finish()
-            source = try Self.open(video, turn: turn)
+            source = try Self.open(video, divider: divider, turn: turn)
             round = wanted
         }
         return try source.picture(at: shifted - Double(wanted) * length, blended: blended)

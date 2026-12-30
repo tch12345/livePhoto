@@ -93,32 +93,47 @@
     });
   }
 
-  /** A page plays a file as it is, so turned, reversed, or condensed clips play from a small cached 960px movie. */
-  async function clipToPlay({ skipWakeBake = false } = {}) {
+  /** The chosen changes, as `ClipEdit` in crates/livephoto-core. */
+  function clipEdit() {
+    const { edit } = state;
+    return {
+      zoom: edit.zoom,
+      offset_x: edit.offsetX,
+      offset_y: edit.offsetY,
+      blurred_background: edit.blurredBackground,
+      settle: edit.settle,
+      wake_fit: LP.wakeFitMode(),
+      wake_target_sec: LP.wakeTargetSec(),
+      motion_curve: edit.motionCurve,
+      playback: playback(),
+      quarter_turns: edit.quarterTurns,
+      mirrored: edit.mirrored,
+      collage_videos: LP.activeCollagePaths(),
+      collage_layout: state.collageLayout,
+      collage_panels: LP.filledCollageSlots().map((slot) => {
+        const { zoom, offsetX, offsetY, coverSec } = state.collagePanels[slot];
+        return { zoom, offset_x: offsetX, offset_y: offsetY, cover_sec: coverSec ?? null };
+      }),
+    };
+  }
+
+  /**
+   * The file the preview plays. A page plays a file as it is, so a clip that is turned, condensed or does not play
+   * forward, and every collage, is played from a small cached movie. In a `baked` one the speed is in the movie too.
+   */
+  async function clipToPlay() {
     const { startSec, durationSec, keyframeSec, metadata: { path } } = state;
-    const wakeFit = skipWakeBake ? 'off' : LP.wakeFitMode();
-    if (playback() === 'forward' && !isTurned() && wakeFit === 'off') return { path, start: startSec, baked: false };
-    const { quarterTurns, mirrored, settle, motionCurve } = state.edit;
-    const baked = wakeFit !== 'off';
-    const target = LP.wakeTargetSec();
-    const key = [path, startSec, durationSec, baked ? keyframeSec : 0, playback(), quarterTurns, mirrored, wakeFit, baked ? target : 0, baked ? settle : 0, baked ? motionCurve : ''].join('|');
+    const baked = LP.wakeFitMode() !== 'off';
+    const collage = LP.activeCollagePaths().length > 0;
+    if (!collage && !baked && playback() === 'forward' && !isTurned()) return { path, start: startSec, baked };
+    // The page itself places a single video on the screen, and adds the speed when it is not in the movie.
+    const edit = { ...clipEdit(), zoom: 1, offset_x: 0, offset_y: 0, ...(baked ? {} : { settle: 0 }) };
+    const request = { path, startSec, durationSec, keyframeSec: collage || baked ? keyframeSec : startSec, edit };
+    const key = JSON.stringify(request);
     if (state.playbackMovie?.key !== key) {
       dom.previewLoading.hidden = false;
       try {
-        const movie = await invokeCommand('preview_playback', {
-          path,
-          startSec,
-          durationSec,
-          keyframeSec: baked ? keyframeSec : null,
-          playback: playback(),
-          quarterTurns,
-          mirrored,
-          wakeFit: baked ? wakeFit : null,
-          wakeTargetSec: baked ? target : null,
-          settle: baked ? settle : null,
-          motionCurve: baked ? motionCurve : null,
-        });
-        state.playbackMovie = { key, path: movie };
+        state.playbackMovie = { key, path: await invokeCommand('preview_playback', request) };
       } finally {
         dom.previewLoading.hidden = true;
       }
@@ -519,7 +534,7 @@
 
   Object.assign(LP, {
     isEdited, isTurned, shownVideo, turnPicture, turnVideo, showTurned, playback, shownMoment,
-    renderPlayback, clipToPlay, isFramed, fillSize, fitZoom, minZoom, zoomToSlider,
+    renderPlayback, clipEdit, clipToPlay, isFramed, fillSize, fitZoom, minZoom, zoomToSlider,
     sliderToZoom, setEdit, AFTER_COVER, curveProgress, curveSpeed, settleSourceTime,
     settleRate, showCurveDot, renderAdjust, renderFitWakeBadge, renderMotionXYPad,
     setupMotionXYPad, setupAdjustInteractions,

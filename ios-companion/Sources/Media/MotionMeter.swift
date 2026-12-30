@@ -8,7 +8,7 @@ enum MotionMeter {
         /// When each frame is shown, in seconds from the start of the clip.
         let times: [Double]
 
-        var repeatedTimes: [Double] { motion.repeated.compactMap { times.indices.contains($0) ? times[$0] : nil } }
+        var repeatedTimes: [Double] { motion.repeated.map { times[Int($0)] } }
     }
 
     /// Runs away from the main thread and stops early when the task is cancelled.
@@ -60,7 +60,7 @@ enum MotionMeter {
             throw reader.error ?? CompanionError.exportFailed("The video could not be read completely")
         }
         let fps = Double(changes.count) / max(0.001, last - first)
-        return Reading(motion: FrameMotion(changes: changes, fps: fps), times: times)
+        return Reading(motion: analyzeMotion(changes: changes, fps: fps), times: times)
     }
 
     /// The brightness of a frame averaged into 80x45 blocks (0-255), the grid every app compares.

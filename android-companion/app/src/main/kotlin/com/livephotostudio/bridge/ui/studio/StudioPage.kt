@@ -73,7 +73,8 @@ import com.livephotostudio.bridge.domain.StudioTrimPlan
 import com.livephotostudio.bridge.domain.StudioVideoInfo
 import com.livephotostudio.bridge.domain.Turn
 import com.livephotostudio.bridge.domain.turned
-import com.livephotostudio.bridge.domain.writtenVideo
+import com.livephotostudio.bridge.domain.lockScreenFix
+import com.livephotostudio.core.CheckStatus
 import com.livephotostudio.bridge.ui.BridgeUiEvent
 import com.livephotostudio.bridge.ui.BridgeUiState
 import com.livephotostudio.bridge.ui.batch.BatchPage
@@ -338,7 +339,8 @@ private fun Workspace(
             }
             state.studioReadiness?.let { report ->
                 ChecksCard(
-                    report, video, writtenVideo(video, state.activeEdit, state.studioKeepOriginal), plan, state.studioMotion,
+                    report, video, plan, state.studioMotion,
+                    fix = lockScreenFix(video, plan, state.activeEdit, state.studioKeepOriginal),
                     keepsOriginal = state.studioKeepOriginal,
                     enabled = !state.isCreating, onFix = { onEvent(BridgeUiEvent.StudioFixClicked) },
                 )
@@ -465,7 +467,7 @@ private fun TimelineTools(
 ) {
     val total = video.durationMs / 1000.0
     val shortest = minOf(StudioTrimDefaults.MIN_CLIP_MS / 1000.0, total)
-    val longest = minOf(if (state.activeEdit.wakeFit != com.livephotostudio.bridge.domain.WakeFit.OFF) 15.0 else StudioTrimDefaults.MAX_CLIP_MS / 1000.0, total)
+    val longest = minOf(state.activeEdit.longestClipMs / 1000.0, total)
     val start = plan.startMs / 1000.0
     val main = plan.keyframeMs / 1000.0
     val hold: (Boolean) -> Unit = {
@@ -477,7 +479,7 @@ private fun TimelineTools(
         ClipTrim(total, shortest, longest, video.fps),
         ClipTrim.Span(start, plan.endMs / 1000.0),
         main,
-        isIdeal = plan.isGoldenRange,
+        isIdeal = state.studioReadiness?.checks?.any { it.id == "duration" && it.status == CheckStatus.PASS } == true,
         filmstrip = state.studioFilmstrip,
         waveform = if (state.studioRemoveSound) emptyList() else state.studioWaveform,
         onChange = { span, part -> onEvent(BridgeUiEvent.StudioRangeChanged(span, part)) },

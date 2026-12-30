@@ -308,9 +308,9 @@
       container.innerHTML = slots.map((slot) => `
         <div class="collage-panel" data-slot="${slot}">
           <img alt="" draggable="false" />
-          <video muted playsinline loop preload="auto" hidden></video>
+          ${slot === 0 ? '<video muted playsinline preload="auto" hidden></video>' : ''}
         </div>
-      `).join('');
+      `).join('') + '<video class="collage-movie" muted playsinline preload="auto" hidden></video>';
     }
     container.querySelectorAll('.collage-panel').forEach((panel) => {
       const slot = Number(panel.dataset.slot);

@@ -51,7 +51,7 @@ internal fun PhotoCheckDialog(state: BridgeUiState, onChoose: () -> Unit, onEven
                     val verdict = check.report.verdict
                     NoticeRow(verdictIcon(verdict), verdictColor(verdict), stringResource(verdictText(verdict)))
                     ChecksCard(
-                        check.report, check.video, check.video, check.plan, check.motion,
+                        check.report, check.video, check.plan, check.motion, fix = null,
                         keepsOriginal = true, enabled = false, onFix = null,
                     )
                 }

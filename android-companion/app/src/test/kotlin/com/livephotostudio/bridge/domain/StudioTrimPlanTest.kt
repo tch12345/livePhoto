@@ -1,7 +1,11 @@
 package com.livephotostudio.bridge.domain
 
+import com.livephotostudio.core.WakeFit
+import com.livephotostudio.core.CheckStatus
+import com.livephotostudio.core.Verdict
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -17,7 +21,7 @@ class StudioTrimPlanTest {
         assertEquals(1875L, plan.keyframeMs)
         assertEquals(1875L, plan.keyframeOffsetMs)
         assertEquals(1.875, plan.keyframeOffsetSec, 0.0001)
-        assertEquals(MotionDurationGrade.GOLDEN, plan.durationGrade)
+        assertTrue(plan.isGoldenRange)
         assertTrue(plan.isGoldenRange)
     }
 
@@ -29,7 +33,7 @@ class StudioTrimPlanTest {
         assertEquals(2500L, plan.clipDurationMs)
         assertEquals(4000L, plan.endMs)
         assertEquals(1500L + 1875L, plan.keyframeMs)
-        assertEquals(MotionDurationGrade.GOLDEN, plan.durationGrade)
+        assertTrue(plan.isGoldenRange)
     }
 
     @Test
@@ -44,7 +48,7 @@ class StudioTrimPlanTest {
         assertEquals(1000L, tooLong.startMs)
         assertEquals(4000L, tooLong.endMs)
         assertEquals(2500L, tooLong.keyframeMs)
-        assertEquals(MotionDurationGrade.GOLDEN, tooLong.durationGrade)
+        assertTrue(tooLong.isGoldenRange)
 
         val tooShort = clampTrimWindow(
             durationMs = 10_000L,
@@ -55,7 +59,7 @@ class StudioTrimPlanTest {
         assertEquals(500L, tooShort.clipDurationMs)
         assertEquals(2000L, tooShort.startMs)
         assertEquals(2500L, tooShort.endMs)
-        assertEquals(MotionDurationGrade.SHORT, tooShort.durationGrade)
+        assertFalse(tooShort.isGoldenRange)
         assertFalse(tooShort.isGoldenRange)
     }
 
@@ -91,13 +95,13 @@ class StudioTrimPlanTest {
         assertEquals(0L, shortVideo.startMs)
         assertEquals(1200L, shortVideo.clipDurationMs)
         assertEquals(900L, shortVideo.keyframeMs)
-        assertEquals(MotionDurationGrade.SHORT, shortVideo.durationGrade)
+        assertFalse(shortVideo.isGoldenRange)
 
         val tinyVideo = recommendedTrimWindow(durationMs = 320L)
         assertEquals(0L, tinyVideo.startMs)
         assertEquals(320L, tinyVideo.clipDurationMs)
         assertEquals(240L, tinyVideo.keyframeMs)
-        assertEquals(MotionDurationGrade.TOO_SHORT, tinyVideo.durationGrade)
+        assertFalse(tinyVideo.isGoldenRange)
 
         val emptyVideo = clampTrimWindow(
             durationMs = 0L,
@@ -108,17 +112,23 @@ class StudioTrimPlanTest {
         assertEquals(0L, emptyVideo.clipDurationMs)
         assertEquals(0L, emptyVideo.startMs)
         assertEquals(0L, emptyVideo.keyframeMs)
-        assertEquals(MotionDurationGrade.TOO_SHORT, emptyVideo.durationGrade)
+        assertFalse(emptyVideo.isGoldenRange)
     }
 
     @Test
-    fun classifyMotionDuration_matchesGoldenAndShortBoundaries() {
-        assertEquals(MotionDurationGrade.TOO_SHORT, classifyMotionDuration(499L))
-        assertEquals(MotionDurationGrade.SHORT, classifyMotionDuration(500L))
-        assertEquals(MotionDurationGrade.SHORT, classifyMotionDuration(1499L))
-        assertEquals(MotionDurationGrade.GOLDEN, classifyMotionDuration(1500L))
-        assertEquals(MotionDurationGrade.GOLDEN, classifyMotionDuration(2500L))
-        assertEquals(MotionDurationGrade.GOLDEN, classifyMotionDuration(3000L))
+    fun aCondensedClipMayBeLonger() {
+        val edit = ClipEdit(wakeFit = WakeFit.CLIP)
+        assertEquals(3000L, ClipEdit().longestClipMs)
+        assertEquals(8000L, clampTrimWindow(20_000L, 0L, 8000L, 6000L, edit.longestClipMs).clipDurationMs)
+        assertEquals(15_000L, clampTrimWindow(20_000L, 0L, 18_000L, 6000L, edit.longestClipMs).clipDurationMs)
+        // It is judged with the length it gets, so its own length is nothing to fix.
+        val video = StudioVideoInfo("content://media/1", "clip.mp4", 20_000L, 1080, 1920, 0, 1L, fps = 30.0)
+        val plan = clampTrimWindow(20_000L, 0L, 8000L, 6000L, edit.longestClipMs)
+        val report = evaluateStudioReadiness(video, plan, edit)
+        assertEquals(ClipEdit.DEFAULT_WAKE_TARGET_SEC, report.lengthSec, 1e-9)
+        assertEquals(CheckStatus.PASS, report.checks.first { it.id == "duration" }.status)
+        assertEquals(ClipEdit.LIMITS.wakeFps, report.written.fps, 0.0)
+        assertEquals(plan, fixedTrimWindow(video, lockScreenFix(video, plan, edit, false), edit))
     }
 
     @Test
@@ -159,53 +169,48 @@ class StudioTrimPlanTest {
         )
         val goldenPlan = recommendedTrimWindow(durationMs = 6000L)
         val golden = evaluateStudioReadiness(portrait1080, goldenPlan)
-        assertEquals(MotionPassVerdict.PASS, golden.verdict)
+        assertEquals(Verdict.PASS, golden.verdict)
         assertEquals(100, golden.score)
-        assertTrue(golden.androidGalleryPass)
-        assertTrue(golden.iphoneLockScreenPass)
 
         // Cover frame too close to start (< 250ms) fails FRC lead-in check
         val earlyCoverPlan = clampTrimWindow(6000L, 0L, 2500L, 100L)
         val earlyCover = evaluateStudioReadiness(portrait1080, earlyCoverPlan)
-        assertEquals(MotionPassVerdict.FAIL, earlyCover.verdict)
-        assertFalse(earlyCover.iphoneLockScreenPass)
-        assertTrue(earlyCover.androidGalleryPass)
+        assertEquals(Verdict.FAIL, earlyCover.verdict)
 
-        // 4K clip passes Android Gallery, but flags CAUTION for iPhone Lock Screen
+        // A kept 4K clip moves in the Android Gallery, but only warns about the iPhone Lock Screen. An encoded one is smaller
         val video4K = portrait1080.copy(width = 2160, height = 3840)
-        val report4K = evaluateStudioReadiness(video4K, goldenPlan)
-        assertEquals(MotionPassVerdict.CAUTION, report4K.verdict)
+        val report4K = evaluateStudioReadiness(video4K, goldenPlan, keepOriginal = true)
+        assertEquals(Verdict.RISK, report4K.verdict)
         assertEquals(85, report4K.score)
-        assertTrue(report4K.androidGalleryPass)
-        assertFalse(report4K.iphoneLockScreenPass)
+        assertEquals(Verdict.PASS, evaluateStudioReadiness(video4K, goldenPlan).verdict)
 
         // At 60 fps the same 14 frames need half the time, and fewer than 24 pictures a second only warn
         val quickPlan = clampTrimWindow(6000L, 0L, 2500L, 300L)
-        assertEquals(MotionPassVerdict.PASS, evaluateStudioReadiness(portrait1080.copy(fps = 60.0), quickPlan).verdict)
-        val slow = evaluateStudioReadiness(portrait1080.copy(fps = 15.0), goldenPlan)
-        assertEquals(MotionPassVerdict.CAUTION, slow.verdict)
+        assertEquals(Verdict.PASS, evaluateStudioReadiness(portrait1080.copy(fps = 60.0), quickPlan).verdict)
+        val slow = evaluateStudioReadiness(portrait1080.copy(fps = 15.0), goldenPlan, keepOriginal = true)
+        assertEquals(Verdict.RISK, slow.verdict)
         assertEquals(75, slow.score)
 
-        // Very short clip (< 500ms) fails both platforms
+        // Very short clip (< 500ms) fails
         val tinyVideo = portrait1080.copy(durationMs = 300L)
         val tinyPlan = recommendedTrimWindow(durationMs = 300L)
         val tinyReport = evaluateStudioReadiness(tinyVideo, tinyPlan)
-        assertEquals(MotionPassVerdict.FAIL, tinyReport.verdict)
-        assertFalse(tinyReport.androidGalleryPass)
-        assertFalse(tinyReport.iphoneLockScreenPass)
+        assertEquals(Verdict.FAIL, tinyReport.verdict)
     }
 
     @Test
     fun fixedTrimWindow_changesOnlyWhatMissesTheRules() {
         val video = StudioVideoInfo("content://media/1", "clip.mp4", 4000L, 1080, 1920, 0, 1L, fps = 30.0)
+        fun fixed(plan: StudioTrimPlan) = fixedTrimWindow(video, lockScreenFix(video, plan, ClipEdit(), false), ClipEdit())
+        assertNull(lockScreenFix(video.copy(fps = 0.0), recommendedTrimWindow(4000L), ClipEdit(), true).adaptation.fps)
         val good = clampTrimWindow(4000L, 500L, 1800L, 1500L)
-        assertEquals(good, fixedTrimWindow(video, good))
+        assertEquals(good, fixed(good))
 
-        val short = fixedTrimWindow(video, clampTrimWindow(4000L, 0L, 1200L, 200L))
+        val short = fixed(clampTrimWindow(4000L, 0L, 1200L, 200L))
         assertEquals(2500L, short.clipDurationMs)
         assertEquals(1875L, short.keyframeMs)
 
-        val atTheEnd = fixedTrimWindow(video, clampTrimWindow(4000L, 3000L, 1000L, 3900L))
+        val atTheEnd = fixed(clampTrimWindow(4000L, 3000L, 1000L, 3900L))
         assertEquals(1500L, atTheEnd.startMs)
         assertEquals(3900L, atTheEnd.keyframeMs)
     }

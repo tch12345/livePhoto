@@ -143,9 +143,8 @@
       LP.playPreview({ toVideoEnd: true });
       return;
     }
-    const collagePlaying = dom.previewVideo.hidden;
-    const video = collagePlaying ? dom.collageStage?.querySelector('video') : dom.previewVideo;
-    if (video) setMainFrame(video.currentTime);
+    const { playing } = state;
+    if (playing) setMainFrame(state.startSec + playing.video.currentTime - playing.start);
   }
 
   function renderPickButton() {
@@ -500,71 +499,7 @@
       stopFullscreenPlayback();
       return;
     }
-    const extras = state.collageSlots.filter(Boolean);
-    if (extras.length > 0 && dom.fsCollageStage && !dom.fsCollageStage.hidden) {
-      const panels = Array.from(dom.fsCollageStage.querySelectorAll('.collage-panel'));
-      const videos = panels.map((panel) => panel.querySelector('video'));
-      const slots = panels.map((panel) => Number(panel.dataset.slot));
-      const clipCover = Math.max(0, state.keyframeSec - state.startSec);
-      let main;
-      let mainShifted = false;
-      try {
-        main = await LP.clipToPlay();
-        await Promise.all(videos.map(async (v, idx) => {
-          const slot = slots[idx];
-          const path = slot === 0 ? main.path : state.collageSlots[slot - 1].path;
-          const src = window.__TAURI__.core.convertFileSrc(path);
-          if (v.src !== src) v.src = src;
-          const custom = state.collagePanels[slot]?.coverSec;
-          const dur = LP.panelDuration(slot);
-          if (custom != null && (slot > 0 || !main.baked)) {
-            if (slot === 0) mainShifted = true;
-            await LP.seekVideo(v, LP.panelStartOffset(custom, clipCover, dur));
-          } else {
-            await LP.seekVideo(v, slot === 0 ? main.start : 0);
-          }
-          v.playbackRate = LP.settleRate(0);
-          await v.play();
-          v.hidden = false;
-        }));
-        dom.btnFsPlay.classList.add('playing');
-      } catch (err) {
-        if (err.name === 'AbortError') return;
-        stopFullscreenPlayback();
-        showToast(t('error.playPreview'), 'error');
-        return;
-      }
-      const primary = videos[0];
-      const mainDur = Math.max(0.05, primary?.duration || LP.panelDuration(0));
-      let elapsed = 0;
-      let lastTime = primary ? primary.currentTime : 0;
-      const watchFsCollage = () => {
-        if (!dom.btnFsPlay.classList.contains('playing') || !state.fullscreenOpen) return;
-        let played = 0;
-        if (primary) {
-          if (mainShifted) {
-            const cur = primary.currentTime;
-            let delta = cur - lastTime;
-            if (delta < -0.5) delta += mainDur;
-            if (delta > 0 && delta < mainDur) elapsed += delta;
-            lastTime = cur;
-            played = elapsed;
-          } else {
-            played = primary.currentTime - main.start;
-          }
-        }
-        if (!primary || (!mainShifted && primary.ended) || played >= state.durationSec) {
-          stopFullscreenPlayback();
-          return;
-        }
-        const rate = LP.settleRate(played);
-        videos.forEach((v) => { v.playbackRate = rate; });
-        requestAnimationFrame(watchFsCollage);
-      };
-      watchFsCollage();
-      return;
-    }
-    const video = dom.fsVideo;
+    const video = dom.fsCollageStage.hidden ? dom.fsVideo : dom.fsCollageStage.querySelector('.collage-movie');
     let start = state.startSec;
     let baked = false;
     let fsEnd = state.durationSec;
@@ -593,7 +528,7 @@
         stopFullscreenPlayback();
         return;
       }
-      if (!baked) video.playbackRate = LP.settleRate(video.currentTime - start);
+      if (!baked) LP.setRate(video, LP.settleRate(video.currentTime - start));
       requestAnimationFrame(watch);
     };
     watch();

@@ -157,7 +157,10 @@ struct StudioInspectorView: View {
 
             DisclosureGroup(isExpanded: $showAppleAuditFlags) {
                 let durFail = result.durationSec < 1.48 || result.durationSec > 3.05
-                let resFail = WallpaperReadiness.lockScreenSize(width: result.width, height: result.height) != nil
+                let resFail = neededAdaptation(video: ClipFacts(
+                    width: Int32(result.width), height: Int32(result.height), fps: result.fps, durationSec: result.durationSec,
+                    fileSizeBytes: 0, isPassthroughCompatible: true
+                )).size != nil
                 VStack(alignment: .leading, spacing: 6) {
                     // Creating stops with an error when the metadata is incomplete.
                     appleFlagRow("settlingEffectMetadataIntegrityFailure", failed: false)
@@ -282,7 +285,7 @@ struct StudioCreateBar: View {
     }
 }
 
-extension WallpaperPassVerdict {
+extension Verdict {
     var color: Color {
         switch self {
         case .pass: return .green

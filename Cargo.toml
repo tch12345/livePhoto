@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "crates/livephoto-core",
+    "crates/livephoto-ffi",
     "crates/macos-bridge",
     "crates/windows-bridge",
     "crates/device-sync",

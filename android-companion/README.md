@@ -1,6 +1,6 @@
 # LivePhoto Studio for Android (Phone & Tablet, v0.6.0)
 
-Standalone, computer-optional native Android app for **LivePhoto Studio** (Android 8.0–15 / API 26–35), written in Kotlin + Jetpack Compose (Material 3) with **zero Google Play Services** and **zero FFmpeg / native `.so` bloat**.
+Standalone, computer-optional native Android app for **LivePhoto Studio** (Android 8.0–15 / API 26–35), written in Kotlin + Jetpack Compose (Material 3) with **zero Google Play Services** and **zero FFmpeg**. Its only native library is the small Rust core that every LivePhoto Studio app shares (`crates/livephoto-ffi`).
 
 Create **Motion Photos for Samsung One UI and Google Photos** directly from any video on your phone or tablet, and transfer bidirectionally with **iPhone**, **iPad**, **Mac**, **Windows**, or another Android over Wi-Fi / Hotspot QR codes.
 
@@ -9,7 +9,7 @@ Create **Motion Photos for Samsung One UI and Google Photos** directly from any 
 ### 1. Standalone Studio (工作台 — On-Device Video → Motion Photo)
 - **Zero PC, Zero Re-encoding**: Uses Android's built-in `MediaMetadataRetriever`, `MediaExtractor`, and `MediaMuxer` (API 26+) to losslessly remux your chosen clip (`[start, end]`) starting on a clean keyframe while preserving original video/audio tracks and orientation metadata.
 - **Interactive Trim & Cover Selection**: Scrub Clip Start, Clip Duration (`0.5–3.0s` with `1.5–3.0s` golden range guidance), and Cover Frame with live preview extraction and one-tap **Optimal 2.5s** (75% cover keyframe).
-- **Dual Samsung SEFT + Google XMP Packaging**: Packages the full-resolution 95% JPEG cover and trimmed MP4 via `MotionPhotoCodec.build` with BOTH Samsung Gallery SEFT (`MotionPhoto_Data` + `MotionPhoto_Version="mpv3"` + `SEFH`/`SEFT`) AND Google XMP v2 `Container:Directory` + legacy MicroVideo v1, then re-verifies the bytes before saving to `DCIM/LivePhotoStudio/MVIMG_*.jpg`.
+- **Dual Samsung SEFT + Google XMP Packaging**: Packages the full-resolution 95% JPEG cover and trimmed MP4 with the shared Rust core, in small pieces from file to file, with BOTH Samsung Gallery SEFT (`MotionPhoto_Data` + `MotionPhoto_Version="mpv3"` + `SEFH`/`SEFT`) AND Google XMP v2 `Container:Directory` + legacy MicroVideo v1, then re-verifies the bytes before saving to `DCIM/LivePhotoStudio/MVIMG_*.jpg`.
 - **Remove Sound**: Leaves the audio track out, for a copied and for an encoded clip.
 - **Keep Place and Camera**: Copies the GPS place and the camera make and model of the video into the photo's EXIF when the video names them. The date is always today, so galleries show the new photo first. The app does not ask for `ACCESS_MEDIA_LOCATION`, so Android may hide the place of gallery videos.
 - **Filmstrip**: Small frames of the whole video in the bar below the trimmer.
@@ -49,10 +49,10 @@ android-companion/
         │   ├── kotlin/com/livephotostudio/bridge/
         │   │   ├── MainActivity.kt                  # Launcher + Share Sheet ACTION_SEND router
         │   │   ├── codec/
-        │   │   │   └── MotionPhotoCodec.kt          # Pure Kotlin Samsung SEFT + Google XMP v2/v1 codec
+        │   │   │   └── PhotoExif.kt                 # Place and camera in the EXIF data, plus GIF and camera names
         │   │   ├── domain/
         │   │   │   ├── BridgeModels.kt              # Pure Kotlin navigation & transfer models
-        │   │   │   ├── StudioModels.kt              # Pure Kotlin trim/duration rules & history models
+        │   │   │   ├── StudioModels.kt              # Trim arithmetic, history models & questions to the Rust core
         │   │   │   ├── MediaRepository.kt           # Repository abstraction
         │   │   │   └── TransferProtocol.kt          # Pure Kotlin LAN URL / filename / manifest protocol
         │   │   ├── media/
@@ -87,7 +87,7 @@ android-companion/
         │       ├── drawable/ic_launcher_*.xml       # Adaptive vector icon
         │       └── mipmap-anydpi-v26/ic_launcher*.xml
         └── test/kotlin/com/livephotostudio/bridge/
-            ├── codec/MotionPhotoCodecTest.kt
+            ├── codec/PhotoFilesTest.kt
             ├── domain/StudioTrimPlanTest.kt
             ├── domain/TransferProtocolTest.kt
             └── network/LocalHttpServerTest.kt
@@ -95,7 +95,7 @@ android-companion/
 
 ## Building Locally
 
-Requires **JDK 17+**, **Android SDK (API 35)** (`ANDROID_HOME`), and **Gradle 8.9+** (or Android Studio Ladybug+):
+Requires **JDK 17+**, **Android SDK (API 35)** with an **NDK** (`ANDROID_HOME`), **Rust** from rustup (the shared rules in `crates/livephoto-ffi`, built by Gradle), and **Gradle 8.9+** (or Android Studio Ladybug+):
 
 ```bash
 # Run unit tests + build signed release APK to dist/LivePhoto-Bridge-android.apk

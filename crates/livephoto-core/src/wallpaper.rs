@@ -1,7 +1,8 @@
 use crate::models::{
-    CheckStatus, ClipEdit, FrameChange, MotionAnalysis, MotionCurve, SmoothedMotion, VideoMetadata, WakeFit,
-    WallpaperCheckItem, WallpaperReadiness,
+    CheckStatus, ClipEdit, FrameChange, MotionAnalysis, SmoothedMotion, VideoMetadata, WakeFit, WallpaperCheckItem,
+    WallpaperReadiness,
 };
+use crate::timing::ClipTiming;
 
 /// The longest side Apple's frame interpolation accepts. A longer one is refused with "does not support
 /// resolution >= 4K". Measured with the iPhone's own code (iPhone 17 Pro Max, iOS 27.3.1, 28 December 2026).
@@ -19,10 +20,17 @@ pub fn lock_screen_max_side(width: u32, height: u32) -> u32 {
     }
 }
 
+/// The length a Lock Screen clip should have.
+pub const IDEAL_MIN_SEC: f64 = 1.5;
+pub const IDEAL_MAX_SEC: f64 = 3.0;
 const LOCK_SCREEN_MIN_FPS: f64 = 24.0;
+/// How many frames before the cover are enough for the motion of the Lock Screen: 14, and one may be rounded away.
+const ENOUGH_LEAD_IN: f64 = 13.5;
+/// Times from a page or a slider are rounded.
+const ROUNDING: f64 = 0.001;
 /// How far a frame rate may lie outside the range: a short clip can hold one frame more or less.
 const FPS_MARGIN: f64 = 0.5;
-const LOCK_SCREEN_MAX_FPS: f64 = 60.0;
+pub const LOCK_SCREEN_MAX_FPS: f64 = 60.0;
 const LOCK_SCREEN_TARGET_FPS: f64 = 30.0;
 
 /// iOS makes a movie of 2.27 s from every Lock Screen clip and refuses to load one above 10 MB (10,485,760 bytes), which
@@ -157,7 +165,7 @@ pub fn analyze_motion(changes: &[FrameChange], fps: f64) -> (MotionAnalysis, Vec
 }
 
 /// What uneven motion takes off the readiness score, so that a warning never stands beside 100 points.
-fn motion_penalty(status: CheckStatus) -> u8 {
+pub fn motion_penalty(status: CheckStatus) -> u8 {
     match status {
         CheckStatus::Pass => 0,
         CheckStatus::Warn => 15,
@@ -250,27 +258,31 @@ pub struct ReceivedClip {
 }
 
 pub fn received_clip(total: f64, cover: f64, fps: f64) -> ReceivedClip {
-    const LONGEST: f64 = 3.0;
-    let length = total.min(LONGEST);
+    let length = total.min(IDEAL_MAX_SEC);
     // Most of the clip plays before the cover, as in the Studio.
     let start = (cover - length * 0.75).max(0.0).min(total - length);
     let lead_in = 15.0 / fps.clamp(1.0, LOCK_SCREEN_MAX_FPS);
     ReceivedClip { start, length, cover: if cover - start >= lead_in { cover } else { start + length * 0.75 } }
 }
 
-/// The UI words each check from its id and status (`check.*` in ui/i18n/locales).
-/// Evaluates iOS 17+ Lock Screen Live Wallpaper compatibility for a video clip window.
+/// Judges a clip that is written as it is. The UI words each check from its id and status (`check.*` in the locales).
 pub fn evaluate_wallpaper_readiness(
     meta: &VideoMetadata,
     start_sec: f64,
     duration_sec: f64,
     keyframe_sec: f64,
 ) -> WallpaperReadiness {
+    judge(meta, start_sec, duration_sec, keyframe_sec, false)
+}
+
+fn judge(meta: &VideoMetadata, start_sec: f64, duration_sec: f64, keyframe_sec: f64, for_android: bool) -> WallpaperReadiness {
+    // A photo made on Android moves there in any size, so what stops only the iPhone is a warning.
+    let (beyond_limit, limit_penalty) = if for_android { (CheckStatus::Warn, 15) } else { (CheckStatus::Fail, 50) };
     let mut checks = Vec::with_capacity(5);
     let mut score: u8 = 100;
 
     // 1. Duration sweet spot: iOS Lock Screen Live Wallpaper works best at 1.5s - 3.0s
-    let dur_check = if (1.5..=3.0).contains(&duration_sec) {
+    let dur_check = if (IDEAL_MIN_SEC..=IDEAL_MAX_SEC).contains(&duration_sec) {
         WallpaperCheckItem {
             id: "duration".into(),
             status: CheckStatus::Pass,
@@ -328,7 +340,7 @@ pub fn evaluate_wallpaper_readiness(
 
     // 4. Keyframe placement inside selected clip
     let rel_kf = keyframe_sec - start_sec;
-    let kf_inside = rel_kf >= 0.0 && rel_kf <= duration_sec;
+    let kf_inside = (-ROUNDING..=duration_sec + ROUNDING).contains(&rel_kf);
     let kf_check = if kf_inside {
         WallpaperCheckItem {
             id: "keyframe".into(),
@@ -346,8 +358,8 @@ pub fn evaluate_wallpaper_readiness(
     // 4b. Apple Lock Screen FRC settling needs ~13–14 source frames before the still cover
     // so all 12 video-to-video pairs + the final video-to-still pair can interpolate.
     if kf_inside {
-        let pre_frames = rel_kf * meta.fps.max(1.0);
-        let leadin_status = if pre_frames >= 13.5 {
+        let pre_frames = rel_kf.max(0.0) * meta.fps.max(1.0);
+        let leadin_status = if pre_frames >= ENOUGH_LEAD_IN {
             CheckStatus::Pass
         } else if pre_frames >= 8.0 {
             score = score.saturating_sub(15);
@@ -374,8 +386,8 @@ pub fn evaluate_wallpaper_readiness(
     // 6. Resolution gating (the limit depends on the shape, see `lock_screen_max_side`).
     // Always listed explicitly so the user can see every iOS Lock Screen condition at a glance.
     if lock_screen_size(meta.width, meta.height).is_some() {
-        score = score.saturating_sub(50);
-        checks.push(WallpaperCheckItem { id: "size".into(), status: CheckStatus::Fail });
+        score = score.saturating_sub(limit_penalty);
+        checks.push(WallpaperCheckItem { id: "size".into(), status: beyond_limit });
     } else {
         checks.push(WallpaperCheckItem { id: "size".into(), status: CheckStatus::Pass });
     }
@@ -383,15 +395,15 @@ pub fn evaluate_wallpaper_readiness(
     // 7. Data rate: the movie iOS makes from the clip must stay below 10 MB.
     let heavy = is_too_heavy(meta);
     if heavy {
-        score = score.saturating_sub(50);
+        score = score.saturating_sub(limit_penalty);
     }
     checks.push(WallpaperCheckItem {
         id: "bitrate".into(),
-        status: if heavy { CheckStatus::Fail } else { CheckStatus::Pass },
+        status: if heavy { beyond_limit } else { CheckStatus::Pass },
     });
 
     let has_fail = checks.iter().any(|c| c.status == CheckStatus::Fail);
-    let ready = !has_fail && score >= 70;
+    let ready = !has_fail && (score >= 70 || for_android);
 
     let recommended_duration_sec = meta.duration_sec.clamp(0.5, 2.5);
     let recommended_start_sec = 0.0;
@@ -412,152 +424,310 @@ pub fn evaluate_wallpaper_readiness(
     }
 }
 
-/// Same checks for a clip the user has changed. It is encoded once: phone-shaped when `framed`, in its own shape
-/// when only the motion was changed.
-pub fn evaluate_edited_readiness(
-    meta: &VideoMetadata,
-    framed: bool,
-    start_sec: f64,
-    duration_sec: f64,
-    keyframe_sec: f64,
-) -> WallpaperReadiness {
-    let fps = lock_screen_fps(meta.fps).unwrap_or(meta.fps);
-    let size = if framed { ClipEdit::CANVAS } else { motion_size(meta.width, meta.height) };
-    evaluate_encoded(meta, size, fps, "edit", start_sec, duration_sec, keyframe_sec)
+/// What the user chose for an export, as far as it matters for the Lock Screen.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ExportChoices {
+    /// Copy the video as it is. Not possible for a clip that was changed.
+    pub keep_original: bool,
+    /// The picture or its motion was changed.
+    pub edited: bool,
+    /// The picture was placed on the phone-shaped canvas.
+    pub framed: bool,
+    pub changes_speed: bool,
+    pub wake_fit: WakeFit,
+    pub wake_target_sec: f64,
+    /// The photo is made for Android, where a copied video of any size moves.
+    pub for_android: bool,
 }
 
-/// Checks for a clip condensed with `wake_fit` (`clip` = full target at 24 fps, `wake` = yellow 14-frame window at 24 fps).
-pub fn evaluate_fit_wake_readiness(
+impl Default for ExportChoices {
+    fn default() -> Self {
+        Self {
+            keep_original: false, edited: false, framed: false, changes_speed: false, wake_fit: WakeFit::Off,
+            wake_target_sec: ClipEdit::WAKE_DURATION_SEC, for_android: false,
+        }
+    }
+}
+
+impl ExportChoices {
+    fn timing(&self, duration: f64, cover: f64) -> ClipTiming {
+        ClipTiming {
+            duration, cover, curve: Default::default(), strength: 0.0, wake_fit: self.wake_fit, wake_target_sec: self.wake_target_sec,
+        }
+    }
+
+    fn is_edited(&self) -> bool {
+        self.edited || self.framed || self.changes_speed || self.wake_fit.is_active()
+    }
+}
+
+/// What has to change before the Lock Screen can move a video. `None` and `false` for what already fits.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Adaptation {
+    pub size: Option<(u32, u32)>,
+    pub fps: Option<f64>,
+    pub lighter: bool,
+}
+
+impl Adaptation {
+    pub fn of(meta: &VideoMetadata) -> Self {
+        Self { size: lock_screen_size(meta.width, meta.height), fps: lock_screen_fps(meta.fps), lighter: is_too_heavy(meta) }
+    }
+
+    pub fn is_needed(&self) -> bool {
+        self.size.is_some() || self.fps.is_some() || self.lighter
+    }
+}
+
+/// Judges the clip as it will be written with these choices. `meta` describes the video, turned as the user turned it.
+pub fn evaluate_clip(
     meta: &VideoMetadata,
-    framed: bool,
     start_sec: f64,
     duration_sec: f64,
     keyframe_sec: f64,
-    mode: WakeFit,
-    target_sec: f64,
+    choices: &ExportChoices,
 ) -> WallpaperReadiness {
-    let edit = ClipEdit { wake_fit: mode, wake_target_sec: target_sec, ..ClipEdit::UNCHANGED };
-    let out_duration = edit.output_duration(duration_sec);
-    let out_keyframe = start_sec + edit.output_cover(duration_sec, keyframe_sec - start_sec);
-    let condensing = mode == WakeFit::Wake || edit.time_scale(duration_sec) > 1.005;
-    let fps = if condensing {
-        ClipEdit::WAKE_FPS
-    } else {
-        lock_screen_fps(meta.fps).unwrap_or(meta.fps)
-    };
-    let size = if framed { ClipEdit::CANVAS } else { motion_size(meta.width, meta.height) };
-    let mut report = evaluate_encoded(meta, size, fps, "edit", start_sec, out_duration, out_keyframe);
-    if mode.is_active() {
-        let speed = match mode {
-            WakeFit::Off => 1.0,
-            WakeFit::Clip => edit.time_scale(duration_sec),
-            WakeFit::Wake => ((keyframe_sec - start_sec).max(0.0) / ClipEdit::WAKE_WINDOW_SEC).max(1.0),
+    if choices.for_android && meta.fps <= 0.0 {
+        // The file does not say its frame rate. It is not blamed for that, and 30 is the usual one.
+        let mut report = evaluate_clip(&VideoMetadata { fps: LOCK_SCREEN_TARGET_FPS, ..meta.clone() }, start_sec, duration_sec, keyframe_sec, choices);
+        report.checks.retain(|check| check.id != "fps");
+        return report;
+    }
+    let timing = choices.timing(duration_sec, keyframe_sec - start_sec);
+    let adaptation = Adaptation::of(meta);
+    let even_fps = adaptation.fps.unwrap_or(meta.fps);
+    let (size, fps, reason) = if choices.is_edited() {
+        let size = if choices.framed { ClipEdit::CANVAS } else { motion_size(meta.width, meta.height) };
+        let fps = if timing.condenses() {
+            ClipEdit::WAKE_FPS
+        } else if choices.changes_speed {
+            LOCK_SCREEN_MAX_FPS
+        } else {
+            even_fps
         };
+        (size, fps, "edit")
+    } else if adaptation.is_needed() && !choices.keep_original {
+        let reason = match adaptation {
+            Adaptation { size: Some(_), .. } => "resize",
+            Adaptation { fps: Some(_), .. } => "autofix",
+            _ => "lighter",
+        };
+        (adaptation.size.unwrap_or((meta.width, meta.height)), even_fps, reason)
+    } else {
+        return judge(meta, start_sec, duration_sec, keyframe_sec, choices.for_android);
+    };
+
+    // The encoder keeps to `LOCK_SCREEN_ENCODED_BIT_RATE`, whatever the size of the source file is.
+    let written = VideoMetadata {
+        width: size.0, height: size.1, fps, is_passthrough_compatible: true, file_size_bytes: 0, ..meta.clone()
+    };
+    // A cover outside the clip must be reported, so it is moved only when the clip is condensed.
+    let (length, keyframe) = if choices.wake_fit.is_active() {
+        (timing.output_duration(), start_sec + timing.output_cover())
+    } else {
+        (duration_sec, keyframe_sec)
+    };
+    let mut report = judge(&written, start_sec, length, keyframe, choices.for_android);
+    for check in report.checks.iter_mut().filter(|check| check.id == "codec") {
+        check.id = reason.into();
+    }
+    if choices.wake_fit.is_active() {
+        let speed = timing.condensed_speed();
         let status = if speed > 8.0 {
-            report.score = report.score.saturating_sub(40);
             CheckStatus::Fail
         } else if speed > 4.0 {
-            report.score = report.score.saturating_sub(15);
             CheckStatus::Warn
         } else {
             CheckStatus::Pass
         };
-        report.checks.push(WallpaperCheckItem { id: "condense".into(), status });
-        let has_fail = report.checks.iter().any(|c| c.status == CheckStatus::Fail);
-        report.ready = !has_fail && report.score >= 70;
+        report.add("condense", status);
+        report.ready = report.ready && (report.score >= 70 || choices.for_android);
     }
     report
 }
 
-/// Checks for a clip without edits. `keep_original` copies the video as it is; otherwise one that is too
-/// large, too heavy or outside the 24–60 fps Lock Screen range is automatically adjusted.
-pub fn evaluate_unedited_readiness(
+/// The clip after "Fix for Lock Screen". What already fits stays as it is.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ClipFix {
+    pub start_sec: f64,
+    pub duration_sec: f64,
+    pub keyframe_sec: f64,
+    /// What an encoded copy of the video gets. Nothing for a clip that is encoded anyway because it was changed.
+    pub adaptation: Adaptation,
+}
+
+pub fn fix_for_lock_screen(
     meta: &VideoMetadata,
     start_sec: f64,
     duration_sec: f64,
     keyframe_sec: f64,
-    keep_original: bool,
-) -> WallpaperReadiness {
-    if !keep_original {
-        let resized = lock_screen_size(meta.width, meta.height);
-        let adjusted_fps = lock_screen_fps(meta.fps);
-        if resized.is_some() || adjusted_fps.is_some() || is_too_heavy(meta) {
-            let size = resized.unwrap_or((meta.width, meta.height));
-            let fps = adjusted_fps.unwrap_or(meta.fps);
-            let reason = if resized.is_some() {
-                "resize"
-            } else if adjusted_fps.is_some() {
-                "autofix"
-            } else {
-                "lighter"
-            };
-            return evaluate_encoded(meta, size, fps, reason, start_sec, duration_sec, keyframe_sec);
-        }
+    choices: &ExportChoices,
+) -> ClipFix {
+    /// A smaller change is not worth showing.
+    const VISIBLE: f64 = 0.05;
+    let choices = ExportChoices { keep_original: false, ..*choices };
+    let total = meta.duration_sec.max(0.1);
+    let fits = (IDEAL_MIN_SEC..=IDEAL_MAX_SEC).contains(&choices.timing(duration_sec, 0.0).output_duration());
+    let wanted = total.min(2.5);
+    let duration = if fits || (wanted - duration_sec).abs() < VISIBLE { duration_sec } else { wanted };
+    let start = start_sec.clamp(0.0, (total - duration).max(0.0));
+
+    let report = evaluate_clip(meta, start, duration, keyframe_sec, &choices);
+    let is_good = |id: &str| report.checks.iter().any(|check| check.id == id && check.status == CheckStatus::Pass);
+    let wanted = (start + duration * 0.75).min(total);
+    let keyframe = if (is_good("keyframe") && is_good("leadin")) || (wanted - keyframe_sec).abs() < VISIBLE {
+        keyframe_sec
+    } else {
+        wanted
+    };
+    ClipFix {
+        start_sec: start,
+        duration_sec: duration,
+        keyframe_sec: keyframe,
+        adaptation: if choices.is_edited() {
+            Adaptation { size: None, fps: None, lighter: false }
+        } else if choices.for_android && meta.fps <= 0.0 {
+            Adaptation { fps: None, ..Adaptation::of(meta) }
+        } else {
+            Adaptation::of(meta)
+        },
     }
-    evaluate_wallpaper_readiness(meta, start_sec, duration_sec, keyframe_sec)
 }
 
-/// The report for a clip that is encoded once at `size` and `fps`; `reason` takes the place of the codec check.
-fn evaluate_encoded(
-    meta: &VideoMetadata,
-    (width, height): (u32, u32),
-    fps: f64,
-    reason: &str,
-    start_sec: f64,
-    duration_sec: f64,
-    keyframe_sec: f64,
-) -> WallpaperReadiness {
-    // The encoder keeps to `LOCK_SCREEN_ENCODED_BIT_RATE`, whatever the size of the source file is.
-    let exported =
-        VideoMetadata { width, height, fps, is_passthrough_compatible: true, file_size_bytes: 0, ..meta.clone() };
-    let mut report = evaluate_wallpaper_readiness(&exported, start_sec, duration_sec, keyframe_sec);
-    for check in report.checks.iter_mut().filter(|check| check.id == "codec") {
-        check.id = reason.into();
-    }
-    report
+/// The answer to "will it move?", from a [`WallpaperReadiness`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verdict {
+    Pass,
+    /// It should move, but something is not ideal.
+    Risk,
+    Fail,
 }
 
-impl MotionCurve {
-    /// The share of the way shown after a share of the time. `strength` is `ClipEdit::settle`.
-    pub fn progress(self, strength: f64, x: f64) -> f64 {
-        let x = x.clamp(0.0, 1.0);
-        match self {
-            Self::EaseOut => (1.0 + strength) * x - strength * x * x,
-            Self::EaseIn => (1.0 - strength) * x + strength * x * x,
-            // Two halves that meet at full speed. Unlike a cubic, this can be turned round exactly, which FFmpeg needs.
-            Self::EaseInOut if x < 0.5 => Self::EaseIn.progress(strength, 2.0 * x) / 2.0,
-            Self::EaseInOut => 0.5 + Self::EaseOut.progress(strength, 2.0 * x - 1.0) / 2.0,
-        }
+impl WallpaperReadiness {
+    fn add(&mut self, id: &str, status: CheckStatus) {
+        self.score = self.score.saturating_sub(motion_penalty(status));
+        self.ready = self.ready && status != CheckStatus::Fail;
+        self.checks.push(WallpaperCheckItem { id: id.into(), status });
     }
 
-    /// The curve behind the cover. It starts at the speed the other one ended with, so nothing jerks.
-    pub fn after_cover(self) -> Self {
-        match self {
-            Self::EaseOut => Self::EaseIn,
-            Self::EaseIn => Self::EaseOut,
-            Self::EaseInOut => Self::EaseInOut,
-        }
+    /// Adds how evenly the clip moves. `is_repaired` clips are written without their repeated frames.
+    pub fn add_motion(&mut self, motion: &MotionAnalysis, is_repaired: bool) {
+        let smoothed = motion.smoothed.as_ref().filter(|_| is_repaired);
+        self.add("motion", smoothed.map_or(motion.status, |left| left.status));
     }
 
-    /// The moment of the source shown at a moment of the clip. The cover, the length and the sound stay in place.
-    /// The Swift, FFmpeg and page versions (`SettleCurve`, `settle_filter`, `settleRate`) follow this one.
-    pub fn source_time(self, strength: f64, duration: f64, cover: f64, time: f64) -> f64 {
-        let cover = cover.clamp(0.0, duration);
-        if time < cover {
-            return cover * self.progress(strength, time / cover);
+    pub fn verdict(&self) -> Verdict {
+        // The Lock Screen moves landscape as well, so `aspect` is only information.
+        let warns = self.checks.iter().any(|check| check.status == CheckStatus::Warn && check.id != "aspect");
+        match (self.ready, self.score < 85 || warns) {
+            (false, _) => Verdict::Fail,
+            (true, true) => Verdict::Risk,
+            (true, false) => Verdict::Pass,
         }
-        let rest = duration - cover;
-        if rest <= 0.0 {
-            return duration;
-        }
-        cover + rest * self.after_cover().progress(strength, (time - cover) / rest)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::{CollageLayout, PanelFraming};
+    use crate::models::{CollageLayout, MotionCurve, PanelFraming};
+
+    /// A clip whose picture was placed on the screen.
+    const FRAMED: ExportChoices = ExportChoices {
+        keep_original: false, edited: true, framed: true, changes_speed: false, wake_fit: WakeFit::Off,
+        wake_target_sec: ClipEdit::WAKE_DURATION_SEC, for_android: false,
+    };
+
+    fn condensed(meta: &VideoMetadata, duration: f64, cover: f64, wake_fit: WakeFit) -> WallpaperReadiness {
+        let choices = ExportChoices { edited: true, wake_fit, wake_target_sec: 2.3, ..Default::default() };
+        evaluate_clip(meta, 0.0, duration, cover, &choices)
+    }
+
+    fn unedited(meta: &VideoMetadata, start: f64, duration: f64, cover: f64, keep_original: bool) -> WallpaperReadiness {
+        evaluate_clip(meta, start, duration, cover, &ExportChoices { keep_original, ..Default::default() })
+    }
+
+    fn video(width: u32, height: u32, fps: f64) -> VideoMetadata {
+        VideoMetadata {
+            path: String::new(), file_name: String::new(), file_size_bytes: 4_000_000, duration_sec: 10.0, width, height, fps,
+            codec: "hevc".into(), is_passthrough_compatible: true, is_hdr: false, rotation_degrees: 0, has_audio: true,
+        }
+    }
+
+    fn status(report: &WallpaperReadiness, id: &str) -> Option<CheckStatus> {
+        report.checks.iter().find(|check| check.id == id).map(|check| check.status)
+    }
+
+    #[test]
+    fn a_curve_is_judged_at_the_rate_it_is_written_with() {
+        // 0.4 s are 12 pictures of the video, but 24 of the clip that is written at 60 a second.
+        let meta = video(1080, 1920, 30.0);
+        let choices = ExportChoices { edited: true, changes_speed: true, ..Default::default() };
+        let report = evaluate_clip(&meta, 0.0, 2.5, 0.4, &choices);
+        assert_eq!((report.score, report.output_fps, status(&report, "leadin")), (100, 60.0, Some(CheckStatus::Pass)));
+        assert_eq!(status(&evaluate_clip(&meta, 0.0, 2.5, 0.4, &FRAMED), "leadin"), Some(CheckStatus::Warn));
+        // The cover sits exactly on the end of the clip, as a slider rounds it.
+        assert_eq!(status(&unedited(&meta, 0.1, 2.5, 2.6000001, true), "keyframe"), Some(CheckStatus::Pass));
+    }
+
+    #[test]
+    fn a_copied_video_on_android_only_warns_about_the_iphone() {
+        let android = ExportChoices { keep_original: true, for_android: true, ..Default::default() };
+        let mut large = video(3840, 2160, 30.0);
+        large.file_size_bytes = 100_000_000;
+        let report = evaluate_clip(&large, 0.0, 2.5, 1.9, &android);
+        assert_eq!((status(&report, "size"), status(&report, "bitrate")), (Some(CheckStatus::Warn), Some(CheckStatus::Warn)));
+        assert_eq!((report.score, report.ready, report.verdict()), (70, true, Verdict::Risk));
+        assert!(!unedited(&large, 0.0, 2.5, 1.9, true).ready, "the iPhone app must refuse the same clip");
+        // Several warnings are still no refusal.
+        large.fps = 15.0;
+        assert_eq!(evaluate_clip(&large, 0.0, 1.2, 1.0, &android).verdict(), Verdict::Risk);
+        // A file that does not say its frame rate is counted at 30 and not blamed.
+        let unknown = evaluate_clip(&video(1080, 1920, 0.0), 0.0, 2.5, 1.9, &android);
+        assert_eq!((unknown.score, status(&unknown, "fps"), unknown.verdict()), (100, None, Verdict::Pass));
+        assert_eq!(evaluate_clip(&video(1080, 1920, 30.0), 0.0, 0.7, 0.6, &android).verdict(), Verdict::Fail);
+    }
+
+    #[test]
+    fn uneven_motion_lowers_the_score_and_a_repair_counts() {
+        let mut motion = MotionAnalysis {
+            status: CheckStatus::Warn, total_frames: 75, frozen_frames: 12, jump_spikes: 0, penalty: 15,
+            smoothed: Some(SmoothedMotion { status: CheckStatus::Pass, penalty: 0, fps: 54.0 }),
+        };
+        let with = |motion: &MotionAnalysis, is_repaired| {
+            let mut report = unedited(&video(1080, 1920, 60.0), 0.0, 2.5, 1.9, false);
+            report.add_motion(motion, is_repaired);
+            (report.score, report.ready, report.verdict())
+        };
+        assert_eq!(with(&motion, true), (100, true, Verdict::Pass));
+        assert_eq!(with(&motion, false), (85, true, Verdict::Risk));
+        motion.status = CheckStatus::Fail;
+        assert_eq!(with(&motion, false), (60, false, Verdict::Fail));
+        assert_eq!(unedited(&video(1920, 1080, 30.0), 0.0, 2.5, 1.9, false).verdict(), Verdict::Pass, "landscape is no risk");
+    }
+
+    #[test]
+    fn a_fix_changes_only_what_misses_the_rules() {
+        let fix = |meta: &VideoMetadata, start, duration, cover, choices: &ExportChoices| {
+            let fix = fix_for_lock_screen(meta, start, duration, cover, choices);
+            let report = evaluate_clip(meta, fix.start_sec, fix.duration_sec, fix.keyframe_sec, &ExportChoices { keep_original: false, ..*choices });
+            assert!(report.ready, "{report:?}");
+            (fix.start_sec, fix.duration_sec, fix.keyframe_sec, fix.adaptation)
+        };
+        let kept = ExportChoices { keep_original: true, ..Default::default() };
+        let nothing = Adaptation { size: None, fps: None, lighter: false };
+        let fine = video(1080, 1920, 30.0);
+        assert_eq!(fix(&fine, 1.0, 2.0, 2.6, &kept), (1.0, 2.0, 2.6, nothing));
+        assert_eq!(fix(&fine, 1.0, 6.0, 2.6, &kept), (1.0, 2.5, 2.6, nothing));
+        assert_eq!(fix(&fine, 9.5, 0.5, 9.6, &kept), (7.5, 2.5, 9.6, nothing), "the end of the video");
+        assert_eq!(fix(&fine, 1.0, 2.0, 1.1, &kept), (1.0, 2.0, 2.5, nothing), "too few frames before the cover");
+        let (.., adaptation) = fix(&video(3840, 2160, 120.0), 0.0, 2.0, 1.5, &kept);
+        assert_eq!(adaptation, Adaptation { size: Some((2208, 1242)), fps: Some(60.0), lighter: false });
+        // A long clip that is condensed already fits, and a framed one is encoded anyway.
+        let clip = ExportChoices { edited: true, wake_fit: WakeFit::Clip, wake_target_sec: 2.3, ..Default::default() };
+        assert_eq!(fix(&fine, 0.0, 6.0, 4.5, &clip), (0.0, 6.0, 4.5, nothing));
+        assert_eq!(fix(&video(3840, 2160, 120.0), 0.0, 2.0, 1.5, &FRAMED).3, nothing);
+    }
 
     #[test]
     fn ideal_hevc_clip_is_wallpaper_ready() {
@@ -596,14 +766,14 @@ mod tests {
             rotation_degrees: 0,
             has_audio: true,
         };
-        let kept = evaluate_unedited_readiness(&meta, 0.0, 2.5, 1.9, true);
+        let kept = unedited(&meta, 0.0, 2.5, 1.9, true);
         assert!(!kept.ready);
         assert!(kept.checks.iter().any(|check| check.id == "bitrate" && check.status == CheckStatus::Fail));
-        let lighter = evaluate_unedited_readiness(&meta, 0.0, 2.5, 1.9, false);
+        let lighter = unedited(&meta, 0.0, 2.5, 1.9, false);
         assert_eq!((lighter.ready, lighter.score), (true, 100));
         assert_eq!((lighter.output_width, lighter.output_height, lighter.output_fps), (1920, 1080, 60.0));
         assert!(lighter.checks.iter().any(|check| check.id == "lighter"));
-        assert!(evaluate_edited_readiness(&meta, false, 0.0, 2.5, 1.9).ready);
+        assert!(evaluate_clip(&meta, 0.0, 2.5, 1.9, &ExportChoices { framed: false, ..FRAMED }).ready);
     }
 
     #[test]
@@ -642,11 +812,11 @@ mod tests {
             has_audio: false,
         };
         // An iPhone refused this very clip while the app called it ready.
-        let kept = evaluate_unedited_readiness(&meta, 0.0, 2.5, 1.88, true);
+        let kept = unedited(&meta, 0.0, 2.5, 1.88, true);
         assert!(!kept.ready);
         assert!(kept.checks.iter().any(|c| c.id == "size" && c.status == CheckStatus::Fail));
 
-        let resized = evaluate_unedited_readiness(&meta, 0.0, 2.5, 1.88, false);
+        let resized = unedited(&meta, 0.0, 2.5, 1.88, false);
         assert!(resized.ready);
         assert_eq!((resized.output_width, resized.output_height), (1080, 1920));
         assert!(resized.checks.iter().any(|c| c.id == "resize"));
@@ -698,7 +868,7 @@ mod tests {
         assert_eq!(report.score, 100);
 
         // Once framed for the phone nothing is cropped, and the report must not promise passthrough.
-        let edited = evaluate_edited_readiness(&meta, true, 0.0, 2.5, 1.8);
+        let edited = evaluate_clip(&meta, 0.0, 2.5, 1.8, &FRAMED);
         assert_eq!((edited.score, edited.output_width, edited.output_height), (100, 884, 1920));
         assert!(edited.checks.iter().any(|c| c.id == "edit"));
         assert!(!edited.checks.iter().any(|c| c.id == "codec"));
@@ -738,27 +908,8 @@ mod tests {
         );
     }
 
-    const CURVES: [MotionCurve; 3] = [MotionCurve::EaseOut, MotionCurve::EaseIn, MotionCurve::EaseInOut];
-
     #[test]
-    fn motion_curves_keep_their_ends_and_never_go_back() {
-        for curve in CURVES {
-            for strength in [0.0, 0.2, 0.5, 0.8] {
-                assert_eq!(curve.progress(strength, 0.0), 0.0);
-                assert!((curve.progress(strength, 1.0) - 1.0).abs() < 1e-12);
-                let times = |cover: f64| (0..=500).map(move |i| curve.source_time(strength, 2.5, cover, f64::from(i) * 0.005));
-                for cover in [0.0, 0.4, 1.9, 2.5] {
-                    let all: Vec<f64> = times(cover).collect();
-                    assert!(all.windows(2).all(|pair| pair[0] < pair[1]), "{curve:?} {strength} {cover}");
-                    assert!(all[0].abs() < 1e-9 && (all[500] - 2.5).abs() < 1e-9, "{curve:?} {strength} {cover}");
-                    assert!((curve.source_time(strength, 2.5, cover, cover) - cover).abs() < 1e-9, "the cover moved");
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn motion_curves_give_the_results_shared_by_all_apps() {
+    fn edits_give_the_results_shared_by_all_apps() {
         let spec: serde_json::Value = serde_json::from_str(include_str!("../../../spec/adjustments.json")).unwrap();
         for case in spec["turn"].as_array().unwrap() {
             let quarter_turns = case["quarter_turns"].as_u64().unwrap() as u8;
@@ -788,19 +939,6 @@ mod tests {
                 let found = curve.source_time(number("strength"), number("duration"), number("cover"), time);
                 assert!((found - wanted).abs() < 1e-5, "{case}: {found} at {time}");
             }
-        }
-    }
-
-    #[test]
-    fn each_motion_curve_is_fast_and_slow_at_the_right_end() {
-        let speed = |curve: MotionCurve, x: f64| (curve.progress(0.5, x + 0.001) - curve.progress(0.5, x)) / 0.001;
-        let close = |a: f64, b: f64| (a - b).abs() < 0.01;
-        assert!(close(speed(MotionCurve::EaseOut, 0.0), 1.5) && close(speed(MotionCurve::EaseOut, 0.999), 0.5));
-        assert!(close(speed(MotionCurve::EaseIn, 0.0), 0.5) && close(speed(MotionCurve::EaseIn, 0.999), 1.5));
-        assert!(close(speed(MotionCurve::EaseInOut, 0.0), 0.5) && close(speed(MotionCurve::EaseInOut, 0.499), 1.5));
-        assert!(close(speed(MotionCurve::EaseInOut, 0.999), 0.5));
-        for curve in CURVES {
-            assert!(close(speed(curve, 0.999), speed(curve.after_cover(), 0.0)), "{curve:?} jerks at the cover");
         }
     }
 
@@ -853,11 +991,11 @@ mod tests {
             rotation_degrees: 0,
             has_audio: true,
         };
-        let kept = evaluate_unedited_readiness(&low_fps, 0.0, 2.5, 1.88, true);
+        let kept = unedited(&low_fps, 0.0, 2.5, 1.88, true);
         assert_eq!(kept.score, 75);
         assert!(kept.checks.iter().any(|c| c.id == "fps" && c.status == CheckStatus::Warn));
 
-        let auto = evaluate_unedited_readiness(&low_fps, 0.0, 2.5, 1.88, false);
+        let auto = unedited(&low_fps, 0.0, 2.5, 1.88, false);
         assert!(auto.ready);
         assert_eq!(auto.score, 100);
         assert_eq!(auto.output_fps, 30.0);
@@ -866,14 +1004,14 @@ mod tests {
         assert!(!auto.checks.iter().any(|c| c.id == "codec"));
 
         // Framed portrait edit also boosts low fps to 30 and reaches 100.
-        let edited = evaluate_edited_readiness(&low_fps, true, 0.0, 2.5, 1.88);
+        let edited = evaluate_clip(&low_fps, 0.0, 2.5, 1.88, &FRAMED);
         assert!(edited.ready);
         assert_eq!(edited.score, 100);
         assert_eq!(edited.output_fps, 30.0);
 
         // 120 fps slow-mo normalizes down to 60 fps when auto-adjusted.
         let high_fps = VideoMetadata { fps: 120.0, width: 1080, height: 1920, ..low_fps };
-        let capped = evaluate_unedited_readiness(&high_fps, 0.0, 2.5, 1.88, false);
+        let capped = unedited(&high_fps, 0.0, 2.5, 1.88, false);
         assert!(capped.ready);
         assert_eq!(capped.output_fps, 60.0);
         assert!(capped.checks.iter().any(|c| c.id == "autofix"));
@@ -1025,14 +1163,14 @@ mod tests {
             has_audio: true,
         };
         assert!(!evaluate_wallpaper_readiness(&meta, 0.0, 4.5, 3.375).ready);
-        let clip_mode = evaluate_fit_wake_readiness(&meta, false, 0.0, 4.5, 3.375, WakeFit::Clip, 2.3);
+        let clip_mode = condensed(&meta, 4.5, 3.375, WakeFit::Clip);
         assert!(clip_mode.ready && clip_mode.score == 100 && clip_mode.output_fps == 24.0);
         // 15s packed into 0.583s yellow window is ~20x speed -> honestly flagged Fail so iPhone won't silently reject.
-        let wake_too_fast = evaluate_fit_wake_readiness(&meta, false, 0.0, 15.0, 12.0, WakeFit::Wake, 2.3);
+        let wake_too_fast = condensed(&meta, 15.0, 12.0, WakeFit::Wake);
         assert!(!wake_too_fast.ready);
         assert!(wake_too_fast.checks.iter().any(|c| c.id == "condense" && c.status == CheckStatus::Fail));
         // 2.2s packed into 0.583s yellow window is ~3.8x speed -> safe Pass (100/100).
-        let wake_safe = evaluate_fit_wake_readiness(&meta, false, 0.0, 2.5, 2.2, WakeFit::Wake, 2.3);
+        let wake_safe = condensed(&meta, 2.5, 2.2, WakeFit::Wake);
         assert!(wake_safe.ready && wake_safe.score == 100 && wake_safe.output_fps == 24.0);
     }
 }

@@ -115,6 +115,9 @@ final class StudioViewModel: ObservableObject {
     init(engine: any VideoStudioProcessing = VideoStudioEngine()) {
         self.engine = engine
         batch = BatchQueue(engine: engine)
+        if let cutOff = ExportJournal.shared.collectAfterLaunch() {
+            errorMessage = L10n.tr("studio.create.interrupted", cutOff.step, cutOff.peakMB)
+        }
     }
 
     // MARK: - Computed Readiness & Slider Bounds
@@ -131,51 +134,28 @@ final class StudioViewModel: ObservableObject {
         return UIImage(cgImage: image, scale: picture.scale, orientation: UIImage.Orientation(activeEdit.turn))
     }
 
-    /// The video as it will be after framing and motion, for the Lock Screen checks.
-    private var plannedMetadata: StudioVideoMetadata? {
-        guard let meta = metadata, activeEdit.isEdited else { return metadata }
-        let framed = activeEdit.isFramed
-        let condensing = activeEdit.wakeFit == .wake || activeEdit.timeScale(for: durationSec) > 1.005
-        return StudioVideoMetadata(
-            url: meta.url, fileName: meta.fileName, fileSizeBytes: 0, durationSec: meta.durationSec,
-            width: framed ? Int(ClipEdit.canvas.width) : shownSize.width,
-            height: framed ? Int(ClipEdit.canvas.height) : shownSize.height,
-            fps: condensing ? ClipEdit.wakeFPS : (activeEdit.changesSpeed ? SmoothMotion.frameRate : meta.fps),
-            codec: "hevc", isPassthroughCompatible: true, isHDR: false, rotationDegrees: 0, hasAudio: meta.hasAudio
-        )
-    }
-
     var readiness: WallpaperReadinessReport? {
-        guard let meta = plannedMetadata else { return nil }
-        let effDuration = activeEdit.outputDuration(for: durationSec)
-        let effKeyframe = startSec + activeEdit.outputCover(for: durationSec, relCover: max(0, keyframeSec - startSec))
-        var report = WallpaperReadiness.evaluateUnedited(
-            meta: meta,
-            startSec: startSec,
-            durationSec: effDuration,
-            keyframeSec: effKeyframe,
-            keepOriginal: losslessPassthrough
-        )
-        if activeEdit.wakeFit != .off {
-            let speed = activeEdit.wakeFit == .wake
-                ? max(1.0, max(0, keyframeSec - startSec) / ClipEdit.wakeWindowSec)
-                : activeEdit.timeScale(for: durationSec)
-            report = report.addingCondense(speed: speed)
+        metadata.map {
+            WallpaperReadiness.evaluate(
+                meta: $0, startSec: startSec, durationSec: durationSec, keyframeSec: keyframeSec,
+                edit: activeEdit, keepOriginal: losslessPassthrough, motion: motion
+            )
         }
-        guard let motion else { return report }
-        return report.adding(motion, repaired: !losslessPassthrough)
     }
 
     var autoAdjustPlan: AutoAdjustPlan? {
-        guard let meta = plannedMetadata else { return nil }
-        return WallpaperReadiness.buildAutoAdjustPlan(
-            meta: meta,
-            startSec: startSec,
-            durationSec: durationSec,
-            keyframeSec: keyframeSec,
-            keepOriginal: losslessPassthrough
-        )
+        metadata.map {
+            WallpaperReadiness.buildAutoAdjustPlan(
+                meta: $0, startSec: startSec, durationSec: durationSec, keyframeSec: keyframeSec,
+                edit: activeEdit, keepOriginal: losslessPassthrough
+            )
+        }
     }
+
+    /// The main frame, in seconds from the start of the clip.
+    private var coverOffsetSec: Double { max(0, min(keyframeSec - startSec, durationSec)) }
+
+    private var finishedClip: TimedClip { timedClip(timing: activeEdit.timing(duration: durationSec, cover: coverOffsetSec)) }
 
     var totalDurationSec: Double {
         max(0.5, metadata?.durationSec ?? 3.0)
@@ -186,13 +166,12 @@ final class StudioViewModel: ObservableObject {
     }
 
     var maxClipDurationSec: Double {
-        min(edit.wakeFit != .off ? 15.0 : 6.0, totalDurationSec)
+        min(edit.wakeFit != .off ? ClipEdit.limits.wakeMaxSourceSec : 6.0, totalDurationSec)
     }
 
     var isDurationIdeal: Bool {
-        let eff = activeEdit.outputDuration(for: durationSec)
-        return eff >= WallpaperReadiness.idealMinDuration
-            && eff <= WallpaperReadiness.idealMaxDuration
+        let limits = WallpaperReadiness.limits
+        return (limits.idealMinSec...limits.idealMaxSec).contains(finishedClip.duration)
     }
 
     var willReencodeForLockScreen: Bool {
@@ -200,18 +179,17 @@ final class StudioViewModel: ObservableObject {
         if !meta.isPassthroughCompatible { return true }
         if losslessPassthrough { return false }
         if edit.isEdited || motion?.repeated.isEmpty == false || startSec > VideoStudioEngine.latestCopiedStart { return true }
-        return WallpaperReadiness.lockScreenSize(width: meta.width, height: meta.height) != nil
-            || WallpaperReadiness.lockScreenFPS(meta.fps) != nil
-            || WallpaperReadiness.isTooHeavy(meta)
+        let needed = neededAdaptation(video: meta.facts())
+        return needed.size != nil || needed.fps != nil || needed.lighter
     }
 
     /// Sound does not fit a picture that runs backwards or is condensed to 1.5 s.
-    var canKeepSound: Bool { activeEdit.direction == .forward && activeEdit.wakeFit != .wake && activeEdit.timeScale(for: durationSec) <= 1.005 }
+    var canKeepSound: Bool { activeEdit.direction == .forward && !finishedClip.condenses }
 
     /// Too small for the Lock Screen unless the motion is smoothed.
     var isSmallVideo: Bool {
         guard let meta = metadata, !activeEdit.isFramed else { return false }
-        return SmoothMotion.enlargedSize(width: meta.width, height: meta.height) != nil
+        return enlargedSize(width: Int32(meta.width), height: Int32(meta.height)) != nil
     }
 
     // MARK: - Load Picked Video
@@ -273,7 +251,7 @@ final class StudioViewModel: ObservableObject {
             losslessPassthrough = false
             removesSound = false
             keepsInfo = true
-            edit.settle = SmoothMotion.startingStrength(width: probed.width, height: probed.height)
+            edit = .starting(width: probed.width, height: probed.height)
             measureMotion()
             startSteps()
 
@@ -315,13 +293,25 @@ final class StudioViewModel: ObservableObject {
 
     // MARK: - Framing & Collage
 
-    var framing: Framing { edit.panels[activePanel] }
+    var safePanelIndex: Int {
+        guard !edit.panels.isEmpty else { return 0 }
+        return max(0, min(activePanel, edit.panels.count - 1))
+    }
 
-    private var panelSize: CGSize { edit.panelRects[activePanel].size }
+    var framing: Framing {
+        let idx = safePanelIndex
+        return edit.panels.indices.contains(idx) ? edit.panels[idx] : Framing()
+    }
+
+    private var panelSize: CGSize {
+        let rects = edit.panelRects
+        let idx = safePanelIndex
+        return rects.indices.contains(idx) ? rects[idx].size : ClipEdit.canvas
+    }
 
     var fitZoom: Double { Framing.fitZoom(source: pictureSize(activePanel), panel: panelSize) }
 
-    var zoomRange: ClosedRange<Double> { (edit.isCollage ? 1 : fitZoom / 2)...Framing.maxZoom }
+    var zoomRange: ClosedRange<Double> { (edit.isCollage ? 1 : fitZoom / 2)...ClipEdit.limits.maxZoom }
 
     /// The picture leaves part of the screen free, so the background is visible.
     var showsBackground: Bool {
@@ -354,9 +344,11 @@ final class StudioViewModel: ObservableObject {
 
     func setFraming(_ framing: Framing) {
         guard metadata != nil, !isCreating else { return }
-        let next = framing.limited(source: pictureSize(activePanel), panel: panelSize, inCollage: edit.isCollage)
-        guard next != edit.panels[activePanel] else { return }
-        edit.panels[activePanel] = next
+        let idx = safePanelIndex
+        guard edit.panels.indices.contains(idx) else { return }
+        let next = framing.limited(source: pictureSize(idx), panel: panelSize, inCollage: edit.isCollage)
+        guard next != edit.panels[idx] else { return }
+        edit.panels[idx] = next
         didEdit()
     }
 
@@ -388,12 +380,14 @@ final class StudioViewModel: ObservableObject {
 
     func setPanelCover(_ sec: Double) {
         guard metadata != nil, !isCreating, edit.isCollage else { return }
-        let dur = panelDuration(activePanel)
+        let idx = safePanelIndex
+        guard edit.panels.indices.contains(idx) else { return }
+        let dur = panelDuration(idx)
         let clamped = (min(max(0, sec), dur) * 1000).rounded() / 1000
-        var next = edit.panels[activePanel]
+        var next = edit.panels[idx]
         next.coverSec = clamped
         setFraming(next)
-        if activePanel == 0 {
+        if idx == 0 {
             showMainFrame()
         } else {
             refreshCollageStills()
@@ -402,12 +396,14 @@ final class StudioViewModel: ObservableObject {
 
     /// Reset in a collage. The turn belongs to the main video.
     func resetPanel() {
-        let hadCustomCover = edit.panels[activePanel].coverSec != nil
-        if activePanel == 0 { (edit.quarterTurns, edit.mirrored) = (0, false) }
-        edit.panels[activePanel] = Framing()
+        let idx = safePanelIndex
+        guard edit.panels.indices.contains(idx) else { return }
+        let hadCustomCover = edit.panels[idx].coverSec != nil
+        if idx == 0 { (edit.quarterTurns, edit.mirrored) = (0, false) }
+        edit.panels[idx] = Framing()
         didEdit()
         if hadCustomCover {
-            if activePanel == 0 { showMainFrame() } else { refreshCollageStills() }
+            if idx == 0 { showMainFrame() } else { refreshCollageStills() }
         }
     }
 
@@ -426,7 +422,7 @@ final class StudioViewModel: ObservableObject {
 
     /// Another panel shape leaves another amount of room.
     private func fitPanels() {
-        for (index, rect) in edit.panelRects.enumerated() {
+        for (index, rect) in edit.panelRects.enumerated() where edit.panels.indices.contains(index) {
             edit.panels[index] = edit.panels[index].limited(
                 source: pictureSize(index), panel: rect.size, inCollage: edit.isCollage
             )
@@ -438,6 +434,10 @@ final class StudioViewModel: ObservableObject {
         errorMessage = nil
         do {
             let probed = try await engine.probeVideo(url: url)
+            guard metadata != nil, edit.panels.count < 3 else {
+                try? FileManager.default.removeItem(at: url)
+                return
+            }
             // The framing of a single video does not carry over: every panel starts filled.
             if !edit.isCollage { edit.panels = [Framing()] }
             collage.append(CollageClip(metadata: probed))
@@ -455,7 +455,7 @@ final class StudioViewModel: ObservableObject {
     }
 
     func removeCollageVideo(_ index: Int) {
-        guard index > 0, collage.indices.contains(index - 1), !isCreating else { return }
+        guard index > 0, collage.indices.contains(index - 1), edit.panels.indices.contains(index), !isCreating else { return }
         player.unload()
         collage.remove(at: index - 1)
         activePanel = 0
@@ -593,12 +593,11 @@ final class StudioViewModel: ObservableObject {
 
     // MARK: - Motion
 
-    var settleCurve: SettleCurve {
-        let edit = activeEdit
-        return SettleCurve(
-            duration: durationSec, cover: max(0, min(keyframeSec - startSec, durationSec)),
-            strength: edit.settle, curve: edit.curve
-        )
+    /// The motion curve over the chosen part of the video, before Lock Screen Fit makes it shorter.
+    var curveTiming: ClipTiming {
+        var edit = activeEdit
+        edit.wakeFit = .off
+        return edit.timing(duration: durationSec, cover: coverOffsetSec)
     }
 
     /// nil is the original speed.
@@ -615,7 +614,7 @@ final class StudioViewModel: ObservableObject {
 
     func setSettle(_ strength: Double) {
         guard abs(strength - edit.settle) > 0.001 else { return }
-        edit.settle = min(ClipEdit.maxSettle, max(0, strength))
+        edit.settle = min(ClipEdit.limits.maxStrength, max(0, strength))
         didEdit()
     }
 
@@ -640,7 +639,7 @@ final class StudioViewModel: ObservableObject {
     }
 
     func setWakeTarget(_ seconds: Double) {
-        let clamped = min(ClipEdit.wakeMaxTargetSec, max(ClipEdit.wakeDurationSec, (seconds * 10).rounded() / 10))
+        let clamped = min(ClipEdit.limits.wakeMaxTargetSec, max(ClipEdit.limits.wakeMinTargetSec, (seconds * 10).rounded() / 10))
         guard abs(clamped - edit.wakeTargetSec) > 0.001 else { return }
         edit.wakeTargetSec = clamped
         didEdit()
@@ -649,32 +648,39 @@ final class StudioViewModel: ObservableObject {
     func playPreview() {
         guard let meta = metadata, !isCreating else { return }
         stopPlayback()
-        let others = previewMode == .lockScreen && activeEdit.isCollage ? collage.map(\.metadata.url) : []
-        guard activeEdit.direction != .forward || activeEdit.isTurned else {
-            play([meta.url] + others, from: startSec)
+        let edit = playedEdit
+        guard edit.direction != .forward || edit.isTurned || edit.isCollage else {
+            play(meta.url, from: startSec)
             return
         }
         let id = playId
         isPreparingPlayback = true
         Task {
-            let movie = await moviePlaying(activeEdit, of: meta, for: id)
+            let movie = await moviePlaying(edit, of: meta, for: id)
             guard id == playId else { return }
             isPreparingPlayback = false
-            if let movie { play([movie] + others, from: 0) }
+            if let movie { play(movie, from: 0, isWholeScreen: edit.isCollage) }
         }
     }
 
-    private func play(_ urls: [URL], from start: Double) {
-        let scale = activeEdit.timeScale(for: durationSec)
+    /// The original view shows the main video alone.
+    private var playedEdit: ClipEdit {
+        var edit = activeEdit
+        if previewMode != .lockScreen, edit.isCollage { edit.panels = [Framing()] }
+        return edit
+    }
+
+    private func play(_ url: URL, from start: Double, isWholeScreen: Bool = false) {
+        let scale = finishedClip.timeScale
         let isWakePack = activeEdit.wakeFit == .wake
-        let writtenFps = (isWakePack || scale > 1.005) ? ClipEdit.wakeFPS : (activeEdit.changesSpeed ? SmoothMotion.frameRate : max(1.0, metadata?.fps ?? 30.0))
-        let cover = max(0, min(keyframeSec - startSec, durationSec))
+        let writtenFps = finishedClip.condenses
+            ? ClipEdit.limits.wakeFps : (activeEdit.changesSpeed ? WallpaperReadiness.limits.maxFps : max(1.0, metadata?.fps ?? 30.0))
+        let cover = coverOffsetSec
         let lockWindow = isWakePack ? max(0.05, cover) : min((14.0 / writtenFps) * scale, max(0.05, cover))
-        let wakeStart = max(0, cover - lockWindow)
+        let wakes = previewMode == .lockScreen
         player.play(StudioPlayer.Scene(
-            urls: urls, startSec: start, curve: settleCurve,
-            timeScale: scale, wakeStartSec: wakeStart, lockWindowSec: lockWindow,
-            wakes: previewMode == .lockScreen
+            url: url, startSec: start, pace: PreviewPace(timing: curveTiming, timeScale: scale, wakes: wakes, window: lockWindow),
+            wakes: wakes, isWholeScreen: isWholeScreen
         ))
     }
 
@@ -684,17 +690,21 @@ final class StudioViewModel: ObservableObject {
         player.stop()
     }
 
-    /// A player shows a file as it is, so another direction or a turned video needs a small movie. The last one is kept.
+    /// A player shows a file as it is, so another direction, a turned video or a collage needs a movie. The last one is kept.
     private func moviePlaying(_ edit: ClipEdit, of meta: StudioVideoMetadata, for id: Int) async -> URL? {
         let (start, length) = (startSec, durationSec)
-        let key = "\(meta.url.path)|\(start)|\(length)|\(edit.direction.rawValue)|\(edit.turn.rawValue)"
+        let (cover, others) = (keyframeSec, edit.isCollage ? collage.map(\.metadata.url) : [])
+        var key = "\(meta.url.path)|\(start)|\(length)|\(edit.direction)|\(edit.turn.rawValue)"
+        if edit.isCollage { key += "|\(cover)|\(edit.columns)|\(edit.panels)|\(others)" }
         if let playbackMovie, playbackMovie.key == key { return playbackMovie.url }
         await renderTask?.value // never two at once
         guard id == playId else { return nil }
         let task = Task {
             dropPlaybackMovie()
             do {
-                let url = try await engine.renderPlayback(of: meta.url, startSec: start, durationSec: length, edit: edit)
+                let url = try await engine.renderPlayback(
+                    of: meta.url, startSec: start, durationSec: length, keyframeSec: cover, edit: edit, collageVideos: others
+                )
                 playbackMovie = (key, url)
                 if metadata?.url != meta.url { dropPlaybackMovie() }
             } catch {
@@ -902,7 +912,7 @@ final class StudioViewModel: ObservableObject {
 
     // MARK: - Best Moment
 
-    var canFindMoment: Bool { (metadata?.durationSec ?? 0) > BestMoment.shortestVideo }
+    var canFindMoment: Bool { (metadata?.durationSec ?? 0) > MomentScanner.shortestVideo }
 
     /// Suggests a clip of a longer video. Moving the timeline meanwhile ends the search: nothing may jump under a finger.
     func findBestMoment() {
@@ -911,7 +921,7 @@ final class StudioViewModel: ObservableObject {
         isFindingMoment = true
         momentTask = Task { [weak self] in
             do {
-                let found = try await MomentScanner.bestMoment(in: meta)
+                let found = try await MomentScanner.find(in: meta)
                 guard !Task.isCancelled, let self else { return }
                 self.isFindingMoment = false
                 if let found { self.use(found) } else { self.momentNote = L10n.tr("studio.moment.none") }
@@ -924,10 +934,10 @@ final class StudioViewModel: ObservableObject {
     }
 
     private func use(_ moment: BestMoment) {
-        startSec = moment.start
-        durationSec = moment.length
-        keyframeSec = moment.cover
-        momentNote = L10n.tr("studio.moment.found", moment.start)
+        startSec = moment.startSec
+        durationSec = moment.durationSec
+        keyframeSec = moment.keyframeSec
+        momentNote = L10n.tr("studio.moment.found", moment.startSec)
         measureMotion()
         lastResult = nil
         keepStepSoon()
@@ -987,8 +997,7 @@ final class StudioViewModel: ObservableObject {
             UIApplication.shared.isIdleTimerDisabled = false
         }
 
-        let resize = losslessPassthrough ? nil : WallpaperReadiness.lockScreenSize(width: shownSize.width, height: shownSize.height)
-        let targetFPS = losslessPassthrough ? nil : WallpaperReadiness.lockScreenFPS(meta.fps)
+        let needed = losslessPassthrough ? nil : neededAdaptation(video: meta.facts(size: shownSize))
         let destinationDir = recentStore.mediaDirectoryURL
         await renderTask?.value // two at once would only need more memory
 
@@ -1002,8 +1011,8 @@ final class StudioViewModel: ObservableObject {
                 losslessPassthrough: losslessPassthrough,
                 edit: edit,
                 collageVideos: collage.map(\.metadata.url),
-                autoAdjustSize: resize,
-                targetFPS: targetFPS,
+                autoAdjustSize: needed?.size.map(PixelSize.init),
+                targetFPS: needed?.fps,
                 muted: removesSound,
                 info: meta.source.kept(keepsInfo),
                 savesToPhotos: true,

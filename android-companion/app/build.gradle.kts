@@ -6,6 +6,17 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+// The shared rules in Rust (crates/livephoto-ffi) and the Kotlin code that calls them.
+val mobileCore = rootDir.resolve("../target/mobile")
+fun buildCore(name: String, part: String) = tasks.register<Exec>(name) {
+    workingDir = rootDir.parentFile
+    commandLine("bash", "packaging/build-mobile-core.sh", part)
+}
+val buildCoreKotlin = buildCore("buildCoreKotlin", "kotlin")
+val buildCoreLibraries = buildCore("buildCoreLibraries", "android")
+tasks.named("preBuild") { dependsOn(buildCoreKotlin) }
+tasks.matching { it.name.startsWith("merge") && it.name.endsWith("JniLibFolders") }.configureEach { dependsOn(buildCoreLibraries) }
+
 android {
     namespace = "com.livephotostudio.bridge"
     compileSdk = 35
@@ -18,6 +29,8 @@ android {
         versionName = "0.8.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        // Those the Rust core is built for. JNA brings more, and the app would close on such a device.
+        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64") }
     }
 
     val keystorePath = System.getenv("LP_KEYSTORE_PATH")
@@ -74,6 +87,13 @@ android {
         compose = true
     }
 
+    sourceSets["main"].apply {
+        kotlin.srcDir(mobileCore.resolve("kotlin"))
+        jniLibs.srcDir(mobileCore.resolve("jniLibs"))
+    }
+
+    testOptions.unitTests.all { it.systemProperty("jna.library.path", mobileCore.resolve("host").path) }
+
     packaging {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
@@ -109,6 +129,10 @@ dependencies {
 
     // ZXing Core (open-source QR code encoding & decoding, zero GMS dependency)
     implementation("com.google.zxing:core:3.5.3")
+
+    // Calls the Rust core.
+    implementation("net.java.dev.jna:jna:5.17.0@aar")
+    testImplementation("net.java.dev.jna:jna:5.17.0")
 
     testImplementation("junit:junit:4.13.2")
     debugImplementation("androidx.compose.ui:ui-tooling")

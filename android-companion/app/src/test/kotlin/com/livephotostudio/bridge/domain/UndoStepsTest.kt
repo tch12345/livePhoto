@@ -1,5 +1,6 @@
 package com.livephotostudio.bridge.domain
 
+import com.livephotostudio.core.Playback
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -40,7 +41,7 @@ class UndoStepsTest {
 
     @Test
     fun equalChoicesOfTheStudioAreOneStep() {
-        val plan = StudioTrimPlan(5000, 0, 2500, 1900, MotionDurationGrade.GOLDEN)
+        val plan = StudioTrimPlan(5000, 0, 2500, 1900)
         val steps = UndoSteps<StudioStep>()
         steps.reset(StudioStep(plan, ClipEdit(), false))
         steps.add(StudioStep(plan.copy(), ClipEdit(), false))

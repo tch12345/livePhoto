@@ -17,13 +17,17 @@ import android.view.Surface
 import com.livephotostudio.bridge.domain.ClipEdit
 import com.livephotostudio.bridge.domain.LockScreen
 import com.livephotostudio.bridge.domain.PixelSize
-import com.livephotostudio.bridge.domain.Playback
+import com.livephotostudio.core.Playback
 import com.livephotostudio.bridge.domain.StudioTrimPlan
 import com.livephotostudio.bridge.domain.StudioVideoInfo
 import com.livephotostudio.bridge.domain.evenlySpaced
-import com.livephotostudio.bridge.domain.panelStartOffset
+import com.livephotostudio.core.panelStartOffset
 import com.livephotostudio.bridge.domain.turned
 import com.livephotostudio.bridge.domain.uprightMatrix
+import com.livephotostudio.core.readDivider
+import com.livephotostudio.core.sourceMoments
+import com.livephotostudio.core.timedClip
+import com.livephotostudio.core.WakeFit
 import java.io.ByteArrayOutputStream
 import java.io.Closeable
 import java.io.File
@@ -60,10 +64,8 @@ internal object EditRenderer {
         val startUs = plan.startMs * 1000
         val lengthUs = plan.clipDurationMs * 1000
         val length = lengthUs / 1e6
-        val outLength = edit.outputDuration(length)
-        val isWakePack = edit.wakeFit == com.livephotostudio.bridge.domain.WakeFit.WAKE
-        val timeScale = edit.timeScale(length)
-        val condensing = isWakePack || timeScale > 1.005
+        val wanted = timedClip(edit.timing(length, plan.keyframeOffsetSec))
+        val outLength = wanted.duration
         val outLengthUs = (outLength * 1e6).roundToLong()
         val meets = edit.isCollage && repeats.any { it.isNotEmpty() }
         val clip = ClipFrames(context, video, plan, edit, repeats.first(), meets)
@@ -75,7 +77,7 @@ internal object EditRenderer {
         val open = ArrayList<Closeable>()
         fun <T : Closeable> T.kept(): T = also { open += it }
         try {
-            val movie = MovieWriter(context, video, startUs, outLengthUs, frames.times.size / outLength, size, removeSound || condensing, output).kept()
+            val movie = MovieWriter(context, video, startUs, outLengthUs, frames.times.size / outLength, size, removeSound || wanted.condenses, output).kept()
             val gl = GlContext(movie.surface).kept()
             val videos = listOf(main) + edit.collageVideos
             val composer = FrameComposer(edit, videos, size).kept()
@@ -91,14 +93,15 @@ internal object EditRenderer {
             }
             val clipCover = plan.keyframeOffsetSec.coerceIn(0.0, length)
             val sources = videos.mapIndexed { index, one ->
-                // Halving first keeps large videos sharp and small in memory. Without framing the cover keeps the full
-                // size of the video, as long as OpenGL can hold it.
-                val isHalved = if (edit.usesCanvas) {
-                    edit.drawn(index, one).width <= one.displayWidth * 0.5
+                // Without framing the cover keeps the full size of the video, as long as OpenGL can hold it.
+                val divider = if (edit.usesCanvas) {
+                    val panel = edit.panelRects()[index]
+                    readDivider(
+                        one.displayWidth.toDouble(), one.displayHeight.toDouble(), panel.width, panel.height, edit.framingOf(index).zoom,
+                    )
                 } else {
-                    isHalvedForGroups || max(one.displayWidth, one.displayHeight) > 4096
+                    if (isHalvedForGroups || max(one.displayWidth, one.displayHeight) > 4096) 2 else 1
                 }
-                val divider = if (isHalved) 2 else 1
                 val customCover = if (edit.isCollage) edit.panels.getOrNull(index)?.coverSec else null
                 val dur = max(0.1, one.durationMs / 1000.0)
                 val startOffset = if (customCover != null) panelStartOffset(customCover, clipCover, dur) else 0.0
@@ -117,26 +120,12 @@ internal object EditRenderer {
                 )
             }
 
-            val outCover = edit.outputCover(length, plan.keyframeOffsetSec)
-            val wakeLead = outCover - ClipEdit.WAKE_WINDOW_SEC
-            val srcCover = plan.keyframeOffsetSec.coerceIn(0.0, length)
+            // Counted from the frame that really is the cover, so it is shown at its own moment.
+            val cover = if (edit.wakeFit == WakeFit.WAKE) clipCover else frames.cover * wanted.timeScale
+            val moments = sourceMoments(edit.timing(length, cover), frames.times)
             frames.times.forEachIndexed { index, time ->
                 checkpoint()
-                val moment = if (isWakePack) {
-                    val splitPoint = srcCover * 0.08
-                    if (time < wakeLead) {
-                        if (wakeLead > 0.0) (time / wakeLead) * splitPoint else 0.0
-                    } else if (time <= outCover) {
-                        val u = ((time - wakeLead) / ClipEdit.WAKE_WINDOW_SEC).coerceIn(0.0, 1.0)
-                        splitPoint + (srcCover - splitPoint) * (if (edit.changesSpeed) edit.curve.progress(edit.strength, u) else u)
-                    } else {
-                        val tail = max(0.001, outLength - outCover)
-                        val u = ((time - outCover) / tail).coerceIn(0.0, 1.0)
-                        srcCover + (length - srcCover) * (if (edit.changesSpeed) edit.curve.afterCover.progress(edit.strength, u) else u)
-                    }
-                } else {
-                    edit.sourceTime(outLength, frames.cover, time) * timeScale
-                }
+                val moment = moments[index]
                 // The cover stays one real frame, never a mix of two.
                 val blended = frames.blended && index != frames.coverIndex
                 val shown = sources.map { it.show(moment, blended) }
@@ -287,7 +276,7 @@ private class MovieWriter(
 
     /** HEVC like the desktop apps, or H.264 on a phone that cannot encode it. */
     private fun startEncoder(fps: Double): MediaCodec {
-        val wanted = LockScreen.ENCODED_BIT_RATE
+        val wanted = LockScreen.LIMITS.encodedBitRate.toInt()
         val all = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.filter { it.isEncoder }
         val candidates = listOf(MediaFormat.MIMETYPE_VIDEO_HEVC, MediaFormat.MIMETYPE_VIDEO_AVC).flatMap { mime ->
             all.filter { codec -> codec.supportedTypes.any { it.equals(mime, ignoreCase = true) } }.map { it to mime }

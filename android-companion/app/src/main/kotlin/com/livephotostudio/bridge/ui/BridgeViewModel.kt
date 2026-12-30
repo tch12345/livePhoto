@@ -7,7 +7,7 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.livephotostudio.bridge.R
-import com.livephotostudio.bridge.codec.MotionPhotoCodec
+import com.livephotostudio.bridge.data.ExportJournal
 import com.livephotostudio.bridge.data.MediaStoreRepository
 import com.livephotostudio.bridge.data.RecentHistoryStore
 import com.livephotostudio.bridge.domain.BatchItem
@@ -19,10 +19,11 @@ import com.livephotostudio.bridge.domain.ClipTrim
 import com.livephotostudio.bridge.domain.HostMode
 import com.livephotostudio.bridge.domain.HostSessionInfo
 import com.livephotostudio.bridge.domain.MediaRepository
-import com.livephotostudio.bridge.domain.MotionPassVerdict
-import com.livephotostudio.bridge.domain.PanelFraming
-import com.livephotostudio.bridge.domain.PixelRect
-import com.livephotostudio.bridge.domain.Playback
+import com.livephotostudio.core.Verdict
+import com.livephotostudio.core.PanelFraming
+import com.livephotostudio.core.PixelRect
+import com.livephotostudio.core.Playback
+import com.livephotostudio.core.panelStartOffset
 import com.livephotostudio.bridge.domain.RecentHistoryItem
 import com.livephotostudio.bridge.domain.RecentItemSource
 import com.livephotostudio.bridge.domain.SavedMedia
@@ -34,18 +35,18 @@ import com.livephotostudio.bridge.domain.StudioTrimPlan
 import com.livephotostudio.bridge.domain.StudioVideoInfo
 import com.livephotostudio.bridge.domain.TransferProtocol
 import com.livephotostudio.bridge.domain.UndoSteps
-import com.livephotostudio.bridge.domain.bestMoment
+import com.livephotostudio.core.bestMoment
 import com.livephotostudio.bridge.domain.clampTrimWindow
-import com.livephotostudio.bridge.domain.fitZoom
 import com.livephotostudio.bridge.domain.fixedTrimWindow
 import com.livephotostudio.bridge.domain.flipped
-import com.livephotostudio.bridge.domain.limitFraming
-import com.livephotostudio.bridge.domain.needsEncoding
+import com.livephotostudio.bridge.domain.lockScreenFix
+import com.livephotostudio.bridge.domain.sourceMoment
 import com.livephotostudio.bridge.domain.recommendedTrimWindow
 import com.livephotostudio.bridge.domain.rotated
 import com.livephotostudio.bridge.domain.startingEdit
 import com.livephotostudio.bridge.domain.turned
-import com.livephotostudio.bridge.domain.writtenVideo
+import com.livephotostudio.core.limitedFraming
+import com.livephotostudio.core.splitMotionPhoto
 import com.livephotostudio.bridge.media.ClipFrames
 import com.livephotostudio.bridge.media.AudioWaveform
 import com.livephotostudio.bridge.media.Filmstrip
@@ -122,6 +123,7 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
 
     /** Finished photos of a batch wait here until they are saved. */
     private val batchDir = File(appContext.cacheDir, "batch")
+    private val journal = ExportJournal(appContext.cacheDir)
     private val batch: BatchQueue<MadePhoto> = BatchQueue(
         convert = ::convertForBatch,
         judge = { it.verdict },
@@ -134,6 +136,9 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
         // Left over when the app was closed during a batch.
         batchDir.listFiles()?.forEach { it.delete() }
         File(appContext.cacheDir, "photo-tools").deleteRecursively()
+        journal.collectAfterLaunch()?.let { cutOff ->
+            showStudioError(appContext.getString(R.string.studio_error_interrupted, cutOff.percent, cutOff.peakMb))
+        }
         viewModelScope.launch {
             val items = historyStore.loadAll()
             _uiState.update { it.copy(recentItems = items) }
@@ -150,11 +155,10 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
             try {
                 val file = mediaRepository.copyToTempFile(uriString, "check_").also { copy = it }
                 val check = withContext(Dispatchers.IO) {
-                    val parts = MotionPhotoCodec.extract(file.readBytes())
-                    video.writeBytes(parts.videoBytes)
+                    val found = splitMotionPhoto(file.path, null, video.path)
                     val uri = Uri.fromFile(video)
                     val info = VideoMotionPhotoCreator.probeVideo(appContext, uri)
-                    PhotoTools.check(appContext, info, parts.presentationTimestampUs) { ensureActive() }
+                    PhotoTools.check(appContext, info, found.presentationTimestampUs) { ensureActive() }
                 }
                 _uiState.update { it.copy(isCheckingPhoto = false, photoCheck = check) }
             } catch (e: CancellationException) {
@@ -232,6 +236,7 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
             is BridgeUiEvent.StudioKeepOriginalChanged -> {
                 stopPreview()
                 _uiState.update { it.copy(studioKeepOriginal = event.keep, studioCreatedResult = null) }
+                shortenClip()
                 refreshStills(debounceMs = 0L)
                 keepStepSoon()
             }
@@ -382,6 +387,14 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    private val longestClipMs: Long get() = _uiState.value.activeEdit.longestClipMs
+
+    /** A clip that was chosen to be condensed is too long once it is not condensed any more. */
+    private fun shortenClip() {
+        val plan = _uiState.value.studioPlan ?: return
+        if (plan.clipDurationMs > longestClipMs) updateMainFrame(plan.keyframeMs)
+    }
+
     /** The main frame stays where it is as long as the clip still contains it, and moves with the whole clip. */
     private fun updateRange(span: ClipTrim.Span, part: ClipTrim.Part) {
         val video = _uiState.value.studioVideo ?: return
@@ -389,7 +402,7 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
         val startMs = (span.start * 1000).roundToLong()
         val lengthMs = (span.length * 1000).roundToLong()
         val main = if (part == ClipTrim.Part.WINDOW) current.keyframeMs + startMs - current.startMs else current.keyframeMs
-        val plan = clampTrimWindow(video.durationMs, startMs, lengthMs, main)
+        val plan = clampTrimWindow(video.durationMs, startMs, lengthMs, main, longestClipMs)
         val lastFrameMs = (1500 / (if (video.fps > 0) video.fps else 30.0)).roundToLong()
         changePlan(
             plan,
@@ -405,12 +418,12 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
     private fun updateMainFrame(keyframeMs: Long, clipDurationMs: Long? = null) {
         val video = _uiState.value.studioVideo ?: return
         val current = _uiState.value.studioPlan ?: return
-        val plan = clampTrimWindow(video.durationMs, current.startMs, clipDurationMs ?: current.clipDurationMs, keyframeMs)
+        val plan = clampTrimWindow(video.durationMs, current.startMs, clipDurationMs ?: current.clipDurationMs, keyframeMs, longestClipMs)
         // A longer clip can move its start; the main frame keeps its place in the clip.
         val moved = if (plan.startMs == current.startMs) {
             plan
         } else {
-            clampTrimWindow(video.durationMs, plan.startMs, plan.clipDurationMs, keyframeMs + plan.startMs - current.startMs)
+            clampTrimWindow(video.durationMs, plan.startMs, plan.clipDurationMs, keyframeMs + plan.startMs - current.startMs, longestClipMs)
         }
         changePlan(moved, shownMs = mainFrameMs(moved))
     }
@@ -655,16 +668,19 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
         batchDir.mkdirs()
         val output = File(batchDir, "${UUID.randomUUID()}.jpg")
         try {
-            return VideoMotionPhotoCreator.makePhoto(
-                context = appContext,
-                uri = uri,
-                videoInfo = info,
-                plan = recommendedTrimWindow(info.durationMs),
-                output = output,
-                edit = startingEdit(info),
-                removeSound = options.removeSound,
-                keepInfo = options.keepInfo,
-            )
+            return journal.during(viewModelScope) {
+                VideoMotionPhotoCreator.makePhoto(
+                    context = appContext,
+                    uri = uri,
+                    videoInfo = info,
+                    plan = recommendedTrimWindow(info.durationMs),
+                    output = output,
+                    edit = startingEdit(info),
+                    removeSound = options.removeSound,
+                    keepInfo = options.keepInfo,
+                    onStepProgress = journal::reached,
+                )
+            }
         } catch (e: Exception) {
             output.delete()
             throw e
@@ -754,11 +770,12 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
         val plan = _uiState.value.studioPlan ?: return
         val state = _uiState.value
         if (state.isCreating) return
-        // Size and frame rate can only change when the video is encoded.
-        if (state.studioKeepOriginal && needsEncoding(video, ClipEdit(), keepOriginal = false, hasRepeats = false, startMs = 0L)) {
+        val fix = lockScreenFix(video, plan, state.activeEdit, state.studioKeepOriginal)
+        // Size, frame rate and data rate can only change when the video is encoded.
+        if (state.studioKeepOriginal && fix.adaptation.let { it.size != null || it.fps != null || it.lighter }) {
             onEvent(BridgeUiEvent.StudioKeepOriginalChanged(false))
         }
-        val fixed = fixedTrimWindow(writtenVideo(video, _uiState.value.activeEdit, _uiState.value.studioKeepOriginal), plan)
+        val fixed = fixedTrimWindow(video, fix, _uiState.value.activeEdit)
         changePlan(fixed, shownMs = mainFrameMs(fixed))
     }
 
@@ -859,6 +876,7 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
                 studioPreviewMode = StudioPreviewMode.LOCK_SCREEN,
             )
         }
+        shortenClip()
         val coverChanged = changed.panels.map { it.coverSec } != before.studioEdit.panels.map { it.coverSec }
         if (changed.isEdited != before.studioEdit.isEdited || changed.direction != before.studioEdit.direction ||
             changed.collageVideos != before.studioEdit.collageVideos || coverChanged) {
@@ -877,18 +895,18 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
 
     /** Keeps every size and position within its limits, also after the layout or a video changed. */
     private fun limited(edit: ClipEdit, video: StudioVideoInfo): ClipEdit {
-        fun limit(framing: PanelFraming, one: StudioVideoInfo, panel: PixelRect, minZoom: Double) = limitFraming(
-            framing, one.displayWidth.toDouble(), one.displayHeight.toDouble(), panel.width, panel.height, minZoom,
+        fun limit(framing: PanelFraming, one: StudioVideoInfo, panel: PixelRect) = limitedFraming(
+            framing, one.displayWidth.toDouble(), one.displayHeight.toDouble(), panel.width, panel.height, edit.isCollage,
         )
         val rects = edit.panelRects()
         val main = edit.turned(video)
         if (!edit.isCollage) {
-            return edit.copy(framing = limit(edit.framing, main, rects[0], fitZoom(main) / 2))
+            return edit.copy(framing = limit(edit.framing, main, rects[0]))
         }
         val videos = listOf(main) + edit.collageVideos
         return edit.copy(
             panels = edit.panels.mapIndexed { index, framing ->
-                if (index < videos.size) limit(framing, videos[index], rects[index], 1.0) else PanelFraming()
+                if (index < videos.size) limit(framing, videos[index], rects[index]) else PanelFraming()
             },
         )
     }
@@ -954,11 +972,19 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
                 val isReordered = edit.direction != Playback.FORWARD
                 val coverUs = plan.keyframeOffsetMs * 1000L + 1000L
                 val clips = (listOf(edit.turned(video)) + added).mapIndexed { index, one ->
-                    val startUs = if (index == 0) plan.startMs * 1000L else 0L
-                    val endUs = if (index == 0) startUs + coverUs else minOf(coverUs, one.durationMs * 1000L)
+                    // A panel with its own rest frame begins where the export begins, and its video goes round.
+                    val videoSec = maxOf(0.1, one.durationMs / 1000.0)
+                    val rest = if (inCollage) edit.panels.getOrNull(index)?.coverSec else null
+                    val offset = rest?.let { panelStartOffset(it, plan.keyframeOffsetSec, videoSec) }
+                    val startUs = if (index == 0 && rest == null) plan.startMs * 1000L else 0L
+                    val endUs = when {
+                        offset != null -> one.durationMs * 1000L
+                        index == 0 -> startUs + coverUs
+                        else -> minOf(coverUs, one.durationMs * 1000L)
+                    }
                     val backdrops = isLockScreen && !inCollage
                     val order = if (isReordered) "${edit.direction} ${plan.clipDurationMs} ${state.studioRepeats}" else ""
-                    val key = "${one.uriString} $startUs $endUs $longSide $backdrops ${one.turn} $order"
+                    val key = "${one.uriString} $startUs $endUs $longSide $backdrops ${one.turn} $order $offset ${plan.keyframeOffsetMs}"
                     key to (playbackClips[key] ?: withContext(Dispatchers.Default) {
                         val stored: List<Long>
                         val shown: List<Pair<Int, Double>>
@@ -969,7 +995,13 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
                             shown = clip.output.order.zip(clip.output.sources).take(clip.output.coverPlace + 1)
                         } else {
                             stored = frameTimesUs(appContext, Uri.parse(one.uriString), startUs, endUs)
-                            shown = stored.mapIndexed { place, time -> place to maxOf(0L, time - startUs) / 1e6 }
+                            val times = stored.map { time -> maxOf(0L, time - startUs) / 1e6 }
+                            shown = if (offset == null) {
+                                times.withIndex().map { it.index to it.value }
+                            } else {
+                                times.withIndex().map { it.index to (it.value - offset).mod(videoSec) }
+                                    .filter { it.second <= coverUs / 1e6 }.sortedBy { it.second }
+                            }
                         }
                         PreviewLoader.load(appContext, one, stored, shown, longSide, backdrops) { ensureActive() }
                     })
@@ -1010,21 +1042,26 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
             val output = File(appContext.cacheDir, "studio-motion-${UUID.randomUUID()}.jpg")
             try {
                 search?.join()
-                val photo = VideoMotionPhotoCreator.makePhoto(
-                    context = appContext,
-                    uri = Uri.parse(video.uriString),
-                    videoInfo = video,
-                    plan = plan,
-                    output = output,
-                    edit = edit,
-                    keepOriginal = state.studioKeepOriginal,
-                    removeSound = state.studioRemoveSound,
-                    keepInfo = state.studioKeepInfo,
-                    onStart = { isEncoded ->
-                        _uiState.update { it.copy(creationStatus = appContext.getString(creationText(isEncoded))) }
-                    },
-                    onStepProgress = { share -> _uiState.update { it.copy(creationProgress = share) } },
-                )
+                val photo = journal.during(this) {
+                    VideoMotionPhotoCreator.makePhoto(
+                        context = appContext,
+                        uri = Uri.parse(video.uriString),
+                        videoInfo = video,
+                        plan = plan,
+                        output = output,
+                        edit = edit,
+                        keepOriginal = state.studioKeepOriginal,
+                        removeSound = state.studioRemoveSound,
+                        keepInfo = state.studioKeepInfo,
+                        onStart = { isEncoded ->
+                            _uiState.update { it.copy(creationStatus = appContext.getString(creationText(isEncoded))) }
+                        },
+                        onStepProgress = { share ->
+                            journal.reached(share)
+                            _uiState.update { it.copy(creationProgress = share) }
+                        },
+                    )
+                }
                 _uiState.update { it.copy(creationProgress = 0.92f, creationStatus = appContext.getString(R.string.create_saving)) }
                 val result = VideoMotionPhotoCreator.savePhoto(photo, mediaRepository, historyStore)
                 val updatedHistory = historyStore.loadAll()
@@ -1376,7 +1413,7 @@ class BridgeViewModel(application: Application) : AndroidViewModel(application) 
             source = RecentItemSource.RECEIVED_FROM_REMOTE,
             hasSamsungSeft = hasSeft,
             readinessScore = if (hasSeft) 100 else 85,
-            passVerdict = if (hasSeft) MotionPassVerdict.PASS else MotionPassVerdict.CAUTION,
+            passVerdict = if (hasSeft) Verdict.PASS else Verdict.RISK,
         )
         historyStore.addItem(item)
     }

@@ -18,12 +18,7 @@ protocol LivePhotoAssembling: Sendable {
 /// Turns an Android Motion Photo (`.jpg`) or a short video into a Live Photo and saves it to Photos.
 /// The files are written by `VideoStudioEngine`, so they follow the same rules as the ones made in the Studio.
 struct LivePhotoAssembler: LivePhotoAssembling {
-    private let codec: any MotionPhotoCoding
     private let engine = VideoStudioEngine()
-
-    init(codec: any MotionPhotoCoding = MotionPhotoCodec()) {
-        self.codec = codec
-    }
 
     func importAndroidUploadAsLivePhoto(
         uploadedFileURL: URL,
@@ -60,18 +55,19 @@ struct LivePhotoAssembler: LivePhotoAssembling {
     /// frame of it: iOS refuses a photo that looks different from the movie, as the camera's own photo does.
     /// Without it the photo and the video are kept as they are.
     func makeLivePhoto(from uploadedFileURL: URL, fitsLockScreen: Bool, in directory: URL) async throws -> PairedLivePhoto {
-        let uploaded = try Data(contentsOf: uploadedFileURL)
         let videoURL = directory.appendingPathComponent("source.mp4")
-        var photo: Data?
+        let photoURL = directory.appendingPathComponent("source.jpg")
+        var photo: URL?
         var coverSec = -1.0
-        if codec.looksLikeISOVideo(uploaded) {
+        do {
+            let found = try splitMotionPhoto(path: uploadedFileURL.path, photoPath: photoURL.path, videoPath: videoURL.path)
+            photo = photoURL
+            coverSec = Double(found.presentationTimestampUs) / 1_000_000
+        } catch PhotoFileError.NotAJpeg {
             // Also support direct video uploads from Android Chrome (`video/*`).
-            try uploaded.write(to: videoURL, options: .atomic)
-        } else {
-            let parsed = try codec.parse(uploaded)
-            try parsed.mp4Data.write(to: videoURL, options: .atomic)
-            photo = parsed.jpegData
-            coverSec = Double(parsed.presentationTimestampUs) / 1_000_000
+            try FileManager.default.copyItem(at: uploadedFileURL, to: videoURL)
+        } catch let error as PhotoFileError {
+            throw CompanionError(error)
         }
 
         let meta = try await engine.probeVideo(url: videoURL)
@@ -86,14 +82,14 @@ struct LivePhotoAssembler: LivePhotoAssembling {
             )
         }
 
-        let clip = LockScreenClip(total: total, cover: coverSec, fps: meta.fps)
+        let clip = receivedClip(total: total, cover: coverSec, fps: meta.fps)
+        let needed = neededAdaptation(video: meta.facts())
         var edit = ClipEdit()
-        edit.settle = SmoothMotion.strength
+        edit.settle = ClipEdit.limits.smoothStrength
         return try await engine.makePair(
             from: videoURL, startSec: clip.start, durationSec: clip.length, keyframeSec: clip.cover,
             losslessPassthrough: false, edit: edit,
-            autoAdjustSize: WallpaperReadiness.lockScreenSize(width: meta.width, height: meta.height),
-            targetFPS: WallpaperReadiness.lockScreenFPS(meta.fps), stagingDir: directory
+            autoAdjustSize: needed.size.map(PixelSize.init), targetFPS: needed.fps, stagingDir: directory
         )
     }
 }

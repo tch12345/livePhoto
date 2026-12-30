@@ -32,13 +32,17 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.unit.dp
 import com.livephotostudio.bridge.domain.ClipEdit
-import com.livephotostudio.bridge.domain.PanelFraming
-import com.livephotostudio.bridge.domain.PixelRect
+import com.livephotostudio.core.PanelFraming
+import com.livephotostudio.core.PixelRect
 import com.livephotostudio.bridge.domain.StudioCanvas
 import com.livephotostudio.bridge.domain.StudioPreviewMode
 import com.livephotostudio.bridge.domain.StudioTrimPlan
 import com.livephotostudio.bridge.domain.StudioVideoInfo
-import com.livephotostudio.bridge.domain.drawnRect
+import com.livephotostudio.bridge.domain.LockScreen
+import com.livephotostudio.bridge.domain.sourceMoment
+import com.livephotostudio.core.placePicture
+import com.livephotostudio.core.WakeFit
+import com.livephotostudio.core.timedClip
 import com.livephotostudio.bridge.media.blurredBackdrop
 import com.livephotostudio.bridge.ui.BridgeUiEvent
 import com.livephotostudio.bridge.ui.BridgeUiState
@@ -74,12 +78,16 @@ internal fun rememberPlayedMoment(state: BridgeUiState, onEvent: (BridgeUiEvent)
         val settle = if (wakes) SETTLE_SEC else 0.0
         val cover = playback.clips.first().times.last()
         val sourceDurSec = (latest.studioPlan?.clipDurationMs ?: 1500L) / 1000.0
-        val isWakePack = latest.activeEdit.wakeFit == com.livephotostudio.bridge.domain.WakeFit.WAKE
-        val speed = latest.activeEdit.timeScale(sourceDurSec)
-        val writtenFps = if (isWakePack || speed > 1.005) ClipEdit.WAKE_FPS else if (latest.activeEdit.changesSpeed) 60.0 else (latest.studioVideo?.fps?.takeIf { it > 0 } ?: 30.0)
-        val lockWindow = if (isWakePack) max(0.05, cover) else min((14.0 / writtenFps) * speed, max(0.05, cover))
+        val clip = timedClip(latest.activeEdit.timing(sourceDurSec, cover))
+        val isWakePack = latest.activeEdit.wakeFit == WakeFit.WAKE
+        val writtenFps = when {
+            clip.condenses -> ClipEdit.LIMITS.wakeFps
+            latest.activeEdit.changesSpeed -> LockScreen.LIMITS.maxFps
+            else -> latest.studioVideo?.fps?.takeIf { it > 0 } ?: 30.0
+        }
+        val lockWindow = if (isWakePack) max(0.05, cover) else min((14.0 / writtenFps) * clip.timeScale, max(0.05, cover))
         val wakeStart = (cover - lockWindow).coerceAtLeast(0.0)
-        val playDur = if (wakes) 1.15 else cover / speed
+        val playDur = if (wakes) 1.15 else cover / clip.timeScale
         do {
             val begin = withFrameNanos { it }
             var at = 0.0
@@ -152,7 +160,7 @@ internal fun StudioPicture(
                 }
                 val playback = state.studioPlayback
                 val cover = playback?.clips?.first()?.times?.last() ?: 0.0
-                val time = moment?.let { edit.sourceTime(plan.clipDurationMs / 1000.0, cover, it.time) }
+                val time = moment?.let { edit.curveTiming(plan.clipDurationMs / 1000.0, cover).sourceMoment(it.time) }
                 if (!isPhone) {
                     val fit = min(size.width / video.aspectRatio, size.height)
                     val left = (size.width - fit * video.aspectRatio) / 2
@@ -227,7 +235,7 @@ private fun NativeCanvas.drawStage(
         clipRect(panel.toRectF())
         for ((layer, alpha) in layersOf(index)) {
             layer.backdrop?.takeIf { !edit.isCollage && edit.blurredBackground }?.let {
-                val behind = drawnRect(
+                val behind = placePicture(
                     videos[0].displayWidth.toDouble(), videos[0].displayHeight.toDouble(),
                     panel.width, panel.height, PanelFraming(), staysInside = false,
                 )

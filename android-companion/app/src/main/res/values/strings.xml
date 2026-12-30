@@ -173,6 +173,7 @@
     <string name="result_video">Video inside</string>
     <string name="studio_error_probe">Could not open the video: %1$s</string>
     <string name="studio_error_create">Could not create the Motion Photo: %1$s</string>
+    <string name="studio_error_interrupted">The app closed before your last Motion Photo was finished. Please create it again. (%1$d%%, %2$d MB)</string>
     <string name="studio_error_preview">The preview could not be played.</string>
 
     <!-- Studio: best moment -->

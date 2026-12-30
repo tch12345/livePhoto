@@ -1,5 +1,14 @@
 package com.livephotostudio.bridge.domain
 
+import com.livephotostudio.core.ClipTiming
+import com.livephotostudio.core.CollageLayout
+import com.livephotostudio.core.MotionCurve
+import com.livephotostudio.core.PanelFraming
+import com.livephotostudio.core.WakeFit
+import com.livephotostudio.core.limitedFraming
+import com.livephotostudio.core.placePanels
+import com.livephotostudio.core.placePicture
+import com.livephotostudio.core.timedClip
 import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -31,16 +40,13 @@ class AdjustmentsTest {
         val cases = cases("curves")
         assertEquals(9, cases.size)
         for (case in cases) {
-            val curve = MotionCurve.entries.first { it.id == text(case, "curve") }
+            val curve = MotionCurve.entries.first { it.name.lowercase() == text(case, "curve") }
             val samples = numbers(case, "samples").chunked(2)
             assertEquals(8, samples.size)
             for ((time, wanted) in samples) {
-                val found = curve.sourceTime(
-                    text(case, "strength").toDouble(),
-                    text(case, "duration").toDouble(),
-                    text(case, "cover").toDouble(),
-                    time,
-                )
+                val found = ClipTiming(
+                    text(case, "duration").toDouble(), text(case, "cover").toDouble(), curve, text(case, "strength").toDouble(), WakeFit.OFF, 1.5,
+                ).sourceMoment(time)
                 assertEquals("$case at $time", wanted, found, 1e-5)
             }
         }
@@ -54,9 +60,10 @@ class AdjustmentsTest {
         for (case in cases) {
             val source = text(case, "source_duration").toDouble()
             val cover = text(case, "source_cover").toDouble()
-            assertEquals(case, text(case, "output_duration").toDouble(), edit.outputDuration(source), 1e-5)
-            assertEquals(case, text(case, "time_scale").toDouble(), edit.timeScale(source), 1e-5)
-            assertEquals(case, text(case, "output_cover").toDouble(), edit.outputCover(source, cover), 1e-5)
+            val clip = timedClip(edit.timing(source, cover))
+            assertEquals(case, text(case, "output_duration").toDouble(), clip.duration, 1e-5)
+            assertEquals(case, text(case, "time_scale").toDouble(), clip.timeScale, 1e-5)
+            assertEquals(case, text(case, "output_cover").toDouble(), clip.cover, 1e-5)
         }
     }
 
@@ -66,8 +73,8 @@ class AdjustmentsTest {
         val cases = cases("collage")
         assertEquals(4, cases.size)
         for (case in cases) {
-            val layout = CollageLayout.entries.first { it.id == text(case, "layout") }
-            val found = collagePanels(text(case, "count").toInt(), layout)
+            val layout = CollageLayout.entries.first { it.name.lowercase() == text(case, "layout") }
+            val found = placePanels(text(case, "count").toInt(), layout)
                 .flatMap { listOf(it.x, it.y, it.width, it.height) }
             assertEquals(case, numbers(case, "panels"), found)
         }
@@ -81,7 +88,7 @@ class AdjustmentsTest {
             val (sourceWidth, sourceHeight) = numbers(case, "source")
             val (panelWidth, panelHeight) = numbers(case, "panel")
             val (x, y) = numbers(case, "offset")
-            val drawn = drawnRect(
+            val drawn = placePicture(
                 sourceWidth, sourceHeight, panelWidth, panelHeight,
                 PanelFraming(text(case, "zoom").toDouble(), x, y),
                 staysInside = text(case, "stays_inside").toBoolean(),
@@ -101,12 +108,12 @@ class AdjustmentsTest {
 
     @Test
     fun fingersCannotPushThePictureOutOfItsPanel() {
-        val moved = limitFraming(PanelFraming(9.0, 5.0, -5.0), 1080.0, 1920.0, 438.0, 1920.0, 1.0)
-        assertEquals(ClipEdit.MAX_ZOOM, moved.zoom, 0.0)
+        val moved = limitedFraming(PanelFraming(9.0, 5.0, -5.0), 1080.0, 1920.0, 438.0, 1920.0, true)
+        assertEquals(ClipEdit.LIMITS.maxZoom, moved.zoom, 0.0)
         assertEquals(1.0, moved.offsetX, 0.0) // the limit of the shared edit
         assertEquals(-1.0, moved.offsetY, 1e-9)
         // At 100% a picture of the right height cannot move up or down.
-        assertEquals(0.0, limitFraming(PanelFraming(1.0, 0.0, 0.4), 1080.0, 1920.0, 438.0, 1920.0, 1.0).offsetY, 1e-9)
+        assertEquals(0.0, limitedFraming(PanelFraming(1.0, 0.0, 0.4), 1080.0, 1920.0, 438.0, 1920.0, true).offsetY, 1e-9)
     }
 
     @Test

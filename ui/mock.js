@@ -104,7 +104,7 @@ window.createMockBackend = (state) => {
   }
 
   // Mirrors crates/livephoto-core/src/wallpaper.rs, for previewing the UI in a browser only.
-  function mockEvaluateWallpaper(source, startSec, durationSec, keyframeSec, edited = false, framed = edited, keepOriginal = false, wakeFit = 'off', wakeTargetSec = 2.3) {
+  function mockEvaluateWallpaper(source, startSec, durationSec, keyframeSec, edited = false, framed = edited, changesSpeed = false, keepOriginal = false, wakeFit = 'off', wakeTargetSec = 2.3) {
     const target = Math.max(1.5, Math.min(3.0, Number(wakeTargetSec) || 2.3));
     if (wakeFit === 'wake' || wakeFit === 'clip') {
       const coverFrame = Math.max(14, Math.round(target * 24) - 2);
@@ -112,7 +112,7 @@ window.createMockBackend = (state) => {
       const outKf = wakeFit === 'wake'
         ? startSec + coverFrame / 24
         : startSec + Math.max(0, Math.min(outDur, (keyframeSec - startSec) / (durationSec / outDur)));
-      const report = mockEvaluateWallpaper({ ...source, fps: 24 }, startSec, outDur, outKf, true, framed, false, 'off', target);
+      const report = mockEvaluateWallpaper({ ...source, fps: 24 }, startSec, outDur, outKf, true, framed, false, false, 'off', target);
       const speed = wakeFit === 'wake'
         ? Math.max(1, Math.max(0, keyframeSec - startSec) / (14 / 24))
         : (outDur > 0 ? durationSec / outDur : 1);
@@ -133,7 +133,7 @@ window.createMockBackend = (state) => {
     const resized = tooLarge && !keepOriginal;
     const autoFps = adjustedFps !== null && !keepOriginal;
     const metadata = edited
-      ? { ...source, ...(framed ? { width: 884, height: 1920 } : long > limit ? { width: even(source.width), height: even(source.height) } : {}), fps: adjustedFps ?? source.fps, is_passthrough_compatible: true }
+      ? { ...source, ...(framed ? { width: 884, height: 1920 } : long > limit ? { width: even(source.width), height: even(source.height) } : {}), fps: changesSpeed ? 60 : adjustedFps ?? source.fps, is_passthrough_compatible: true }
       : (resized || autoFps)
         ? {
             ...source,
@@ -218,7 +218,7 @@ window.createMockBackend = (state) => {
         return { metadata, readiness, starting_settle: 0, has_date: true, has_place: true };
       }
       case 'evaluate_wallpaper':
-        return mockEvaluateWallpaper(args.metadata, args.startSec, args.durationSec, args.keyframeSec, args.edited, args.framed, args.keepOriginal, args.wakeFit, args.wakeTargetSec);
+        return mockEvaluateWallpaper(args.metadata, args.startSec, args.durationSec, args.keyframeSec, args.edited, args.framed, args.changesSpeed, args.keepOriginal, args.wakeFit, args.wakeTargetSec);
       case 'analyze_clip_motion':
         return { status: 'warn', total_frames: 150, frozen_frames: 19, jump_spikes: 0, penalty: 15, smoothed: { status: 'pass', penalty: 0, fps: 54.4 } };
       case 'export_from_live_photo':

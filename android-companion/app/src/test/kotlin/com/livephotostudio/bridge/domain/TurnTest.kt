@@ -1,5 +1,7 @@
 package com.livephotostudio.bridge.domain
 
+import com.livephotostudio.core.PanelFraming
+import com.livephotostudio.core.neededAdaptation
 import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -79,20 +81,20 @@ class TurnTest {
             assertEquals(!example.turn.isNone, edit.isEdited)
             assertEquals(!example.turn.isNone, needsEncoding(video(), edit, keepOriginal = false, hasRepeats = false, startMs = 0L))
             assertFalse(needsEncoding(video(), edit, keepOriginal = true, hasRepeats = false, startMs = 0L))
-            val written = writtenVideo(video(90), edit, keepOriginal = false)
+            val written = writtenVideo(video(90), 2500L, edit, keepOriginal = false)
             assertEquals(example.size, listOf(written.displayWidth.toDouble(), written.displayHeight.toDouble()))
             assertEquals(Turn(), written.turn)
-            assertEquals(1920, writtenVideo(video(90), edit, keepOriginal = true).displayWidth)
+            assertEquals(1920, writtenVideo(video(90), 2500L, edit, keepOriginal = true).displayWidth)
         }
     }
 
     @Test
     fun theLimitsAreThoseOfTheTurnedShape() {
         val wide = video(width = 2208, height = 1242)
-        assertEquals(2208, writtenVideo(wide, ClipEdit(), false).displayWidth)
+        assertEquals(2208, writtenVideo(wide, 2500L, ClipEdit(), false).displayWidth)
         // A tall picture may only be 1920 high.
-        val tall = writtenVideo(wide, ClipEdit(turn = Turn(1)), false)
-        assertEquals(LockScreen.smallerSize(1242, 2208), PixelSize(tall.displayWidth, tall.displayHeight))
+        val tall = writtenVideo(wide, 2500L, ClipEdit(turn = Turn(1)), false)
+        assertEquals(neededAdaptation(video(width = 1242, height = 2208).facts()).size?.let(::PixelSize), PixelSize(tall.displayWidth, tall.displayHeight))
         assertEquals(1920, tall.displayHeight)
     }
 

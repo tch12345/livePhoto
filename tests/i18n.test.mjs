@@ -208,6 +208,23 @@ function parseAppleStrings(source, label) {
 
 const printfPlaceholders = (text) => [...text.matchAll(/%(?:\d+\$)?(?:\.\d+)?[@dfsu]/g)].map((m) => m[0]).sort();
 
+/** The texts a Swift file can ask for. Names put together from a check and its result are written out. */
+function swiftKeys(source) {
+  const results = ['pass', 'warn', 'fail'];
+  const written = (text) => (text.includes('\\(result)') ? results.map((one) => text.replace('\\(result)', one)) : [text]);
+  const made = (call) => [...source.matchAll(call)].flatMap((m) => written(m[1]));
+  const words = made(/\bmake\((?:[^"()]*\? )?"([^"]+)"/g)
+    .concat([...source.matchAll(/\bmake\([^\n]*/g)].flatMap((m) => [...m[0].matchAll(/"([a-z.]+)"/g)].map((one) => one[1])));
+  const aspects = [...source.matchAll(/"(check\.aspect\.\w+)"/g)].map((m) => m[1]);
+  const changes = made(/\bchange\("([^"]+)"/g);
+  return made(/L10n\.tr\("((?:\\\(\w+\)|[^"\\])+)"/g).flatMap((key) => {
+    if (key.startsWith('check.\\(key)')) return [...new Set(words)].map((word) => key.replace('\\(key)', word));
+    if (key.startsWith('\\(key)')) return aspects.map((word) => key.replace('\\(key)', word));
+    if (key === 'autofix.\\(id)') return changes.map((word) => key.replace('\\(id)', word));
+    return [key];
+  });
+}
+
 test('iOS en.lproj and zh-Hans.lproj string tables match and every L10n.tr key exists', () => {
   const root = new URL('../ios-companion/', import.meta.url);
   for (const table of ['Localizable.strings', 'InfoPlist.strings']) {
@@ -230,9 +247,9 @@ test('iOS en.lproj and zh-Hans.lproj string tables match and every L10n.tr key e
   for (const fileUrl of swiftFiles) {
     const source = fs.readFileSync(fileUrl, 'utf8');
     const name = fileUrl.pathname.split('/').pop();
-    for (const match of source.matchAll(/L10n\.tr\("([^"]+)"/g)) {
+    for (const key of swiftKeys(source)) {
       usedKeys += 1;
-      assert.ok(enLocalizable.has(match[1]), `${name}: missing iOS L10n key "${match[1]}"`);
+      assert.ok(enLocalizable.has(key), `${name}: missing iOS L10n key "${key}"`);
     }
     if (name !== 'BridgeHTMLTemplates.swift') {
       assert.doesNotMatch(source, /"[^"]*\p{Script=Han}[^"]*"/u, `${name}: hardcoded Chinese string literal`);
@@ -309,14 +326,16 @@ test('no text is left over that nothing shows', () => {
 
 test('the iPhone and iPad app follows the same rule', () => {
   const root = new URL('../ios-companion/', import.meta.url);
-  const source = walkFiles(new URL('Sources/', root), '.swift').map((f) => fs.readFileSync(f, 'utf8')).join('\n');
+  const files = walkFiles(new URL('Sources/', root), '.swift').map((f) => fs.readFileSync(f, 'utf8'));
+  const source = files.join('\n');
   const help = new Set([...source.matchAll(/(?:HelpTip\(|helpKey: |detail: )"([^"]+)"/g)].map((m) => m[1]));
   assert.ok(help.size >= 6, 'no help tips found');
+  const used = new Set(files.flatMap((file) => swiftKeys(file)));
   for (const [code, lproj] of [['en', 'en'], ['zh-CN', 'zh-Hans']]) {
     const strings = parseAppleStrings(fs.readFileSync(new URL(`Resources/${lproj}.lproj/Localizable.strings`, root), 'utf8'), lproj);
     for (const key of help) assert.ok(strings.has(key), `${lproj}: help text ${key} is missing`);
     for (const [key, text] of strings) {
-      assert.ok(source.includes(`"${key}"`), `${key} is not used`);
+      assert.ok(used.has(key) || source.includes(`"${key}"`), `${key} is not used`);
       if (help.has(key) || /^(error|status)\.|A11y$|\.a11y|^transfer\.initialStatus$/.test(key)) continue;
       assert.ok(!isTooLong(code, text), `${lproj}: ${key} is too long to be always visible`);
     }

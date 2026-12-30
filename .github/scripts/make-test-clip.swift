@@ -1,7 +1,8 @@
 // Writes a 3.5 s, 1080x1920, 30 fps H.264 clip with AAC audio for the end-to-end conversion test.
-// Usage: swift make-test-clip.swift <output.mov> [repeat every n-th frame | ntsc | heavy]
+// Usage: swift make-test-clip.swift <output.mov> [repeat every n-th frame | ntsc | heavy | hdr]
 import AVFoundation
 import CoreVideo
+import VideoToolbox
 
 guard (2...3).contains(CommandLine.arguments.count) else { fatalError("usage: make-test-clip.swift <output.mov> [n]") }
 // With n, every n-th frame shows the picture before it again, like a video stored at a higher frame rate.
@@ -9,7 +10,9 @@ let repeatEvery = CommandLine.arguments.count == 3 ? Int(CommandLine.arguments[2
 let url = URL(fileURLWithPath: CommandLine.arguments[1])
 // "heavy" gives 1440x1920 with strong noise at 60 Mbit/s, more than iOS can use for the Lock Screen.
 let heavy = CommandLine.arguments.last == "heavy"
-let (width, height, fps, frames) = (heavy ? 1440 : 1080, 1920, 30, 105)
+// "hdr" gives 2160x3840 HEVC with 10 bits in HLG, as an iPhone films it.
+let hdr = CommandLine.arguments.last == "hdr"
+let (width, height, fps, frames) = (hdr ? 2160 : heavy ? 1440 : 1080, hdr ? 3840 : 1920, 30, 105)
 // "ntsc" gives 29.97 fps, whose frame times do not fit a clock of 600 units a second.
 let ntsc = CommandLine.arguments.last == "ntsc"
 func frameTime(_ frame: Int) -> CMTime {
@@ -22,10 +25,19 @@ let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
 writer.shouldOptimizeForNetworkUse = true
 var settings: [String: Any] = [AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: width, AVVideoHeightKey: height]
 if heavy { settings[AVVideoCompressionPropertiesKey] = [AVVideoAverageBitRateKey: 60_000_000] }
+if hdr {
+    settings[AVVideoCodecKey] = AVVideoCodecType.hevc
+    settings[AVVideoCompressionPropertiesKey] = [AVVideoProfileLevelKey: kVTProfileLevel_HEVC_Main10_AutoLevel]
+    settings[AVVideoColorPropertiesKey] = [
+        AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_2020,
+        AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_2100_HLG,
+        AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_2020,
+    ]
+}
 let input = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
 if ntsc { input.mediaTimeScale = 30_000 }
 let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [
-    kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+    kCVPixelBufferPixelFormatTypeKey as String: hdr ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange : kCVPixelFormatType_32BGRA,
     kCVPixelBufferWidthKey as String: width, kCVPixelBufferHeightKey as String: height,
 ])
 writer.add(input)
@@ -60,6 +72,17 @@ func picture(_ frame: Int) -> CVPixelBuffer {
     let pixels = buffer!
     CVPixelBufferLockBaseAddress(pixels, [])
     defer { CVPixelBufferUnlockBaseAddress(pixels, []) }
+    if hdr {
+        // Grey rows that move, 64 to 940 in the upper 10 of 16 bits, without colour.
+        for plane in 0..<2 {
+            let base = CVPixelBufferGetBaseAddressOfPlane(pixels, plane)!, row = CVPixelBufferGetBytesPerRowOfPlane(pixels, plane)
+            for y in 0..<CVPixelBufferGetHeightOfPlane(pixels, plane) {
+                var value = UInt32(plane == 1 ? 512 : 64 + (y / 4 + frame * 8) % 877) * 64 * 0x0001_0001
+                memset_pattern4(base + y * row, &value, row)
+            }
+        }
+        return pixels
+    }
     // Noise over a changing grey level: every frame is distinct and the file is a realistic size.
     let bytes = CVPixelBufferGetBaseAddress(pixels)!.assumingMemoryBound(to: UInt32.self)
     var seed = UInt32(frame + 1)

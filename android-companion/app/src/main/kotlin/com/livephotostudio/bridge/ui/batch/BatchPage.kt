@@ -47,7 +47,7 @@ import androidx.compose.ui.unit.dp
 import com.livephotostudio.bridge.R
 import com.livephotostudio.bridge.domain.BatchItem
 import com.livephotostudio.bridge.domain.BatchItemState
-import com.livephotostudio.bridge.domain.MotionPassVerdict
+import com.livephotostudio.core.Verdict
 import com.livephotostudio.bridge.media.MadePhoto
 import com.livephotostudio.bridge.ui.BridgeUiEvent
 import com.livephotostudio.bridge.ui.BridgeUiState
@@ -134,7 +134,7 @@ private fun BatchRow(item: BatchItem<MadePhoto>, thumb: Bitmap?, canChange: Bool
                     BatchItemState.DONE -> {
                         val verdict = item.verdict
                         val words = stringResource(verdictText(verdict))
-                        val ground = if (verdict == MotionPassVerdict.PASS) colors.green else colors.orange
+                        val ground = if (verdict == Verdict.PASS) colors.green else colors.orange
                         (if (item.isSaved) "${stringResource(R.string.result_title)} · $words" else words) to ground
                     }
                 }
@@ -146,7 +146,7 @@ private fun BatchRow(item: BatchItem<MadePhoto>, thumb: Bitmap?, canChange: Bool
                         BatchItemState.WAITING -> colors.secondary.copy(alpha = 0.5f)
                         BatchItemState.WORKING -> colors.accent
                         BatchItemState.FAILED -> colors.red
-                        BatchItemState.DONE -> if (item.verdict == MotionPassVerdict.PASS) colors.green else colors.orange
+                        BatchItemState.DONE -> if (item.verdict == Verdict.PASS) colors.green else colors.orange
                     }
                     Box(Modifier.size(7.dp).background(dotColor, CircleShape))
                     Text(text, style = Type.caption, color = ink, maxLines = 3, overflow = TextOverflow.Ellipsis)

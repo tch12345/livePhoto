@@ -2,8 +2,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use livephoto_core::{
-    evaluate_wallpaper_readiness, extract_android_motion_photo, received_clip, ClipEdit,
-    ConversionRequest, HistoryRecord, ImportOutcome, SMOOTH_STRENGTH,
+    evaluate_wallpaper_readiness, received_clip, split_motion_photo_file, ClipEdit, ConversionRequest,
+    HistoryRecord, ImportOutcome, SMOOTH_STRENGTH,
 };
 use tauri::State;
 use uuid::Uuid;
@@ -243,12 +243,6 @@ pub async fn convert_android_motion_photo_to_ios(
         }
 
         let src_path = Path::new(&input_path);
-        let raw_bytes = fs::read(src_path).map_err(|err| {
-            CommandError::new("android_motion_photo_invalid", format!("read failed: {err}"))
-        })?;
-        let extracted = extract_android_motion_photo(&raw_bytes)
-            .map_err(|err| CommandError::new("android_motion_photo_invalid", err.to_string()))?;
-
         let source_name = src_path
             .file_name()
             .and_then(|n| n.to_str())
@@ -268,10 +262,13 @@ pub async fn convert_android_motion_photo_to_ios(
         }
 
         let extracted_mp4 = extracted_dir.join(format!("{stem}.mp4"));
-        if let Err(err) = fs::write(&extracted_mp4, &extracted.video_bytes) {
-            let _ = fs::remove_dir_all(&staging_dir);
-            return Err(CommandError::internal(err));
-        }
+        let found = match split_motion_photo_file(src_path, None, Some(&extracted_mp4)) {
+            Ok(found) => found,
+            Err(err) => {
+                let _ = fs::remove_dir_all(&staging_dir);
+                return Err(CommandError::new("android_motion_photo_invalid", err.to_string()));
+            }
+        };
 
         let mp4_str = extracted_mp4.to_string_lossy().into_owned();
         let meta = match platform::probe_video(&mp4_str) {
@@ -282,8 +279,8 @@ pub async fn convert_android_motion_photo_to_ios(
             }
         };
 
-        let sent_cover = if extracted.presentation_timestamp_us >= 0 {
-            extracted.presentation_timestamp_us as f64 / 1_000_000.0
+        let sent_cover = if found.presentation_timestamp_us >= 0 {
+            found.presentation_timestamp_us as f64 / 1_000_000.0
         } else {
             meta.duration_sec * 0.5
         };

@@ -8,7 +8,7 @@ use livephoto_core::{
 use serde_json::Value;
 
 use super::*;
-use crate::edit::{collage_filter, edit_filter, even_times, playback_filter, settle_filter, Repair};
+use crate::edit::{collage_filter, edit_filter, even_times, playback_filter, sdr_for_panel, settle_filter, Repair};
 use crate::probe::{
     ensure_complete, frame_changes, parse_ffprobe_report, parse_frame_times, parse_frame_times_json,
     waveform_peaks, FrameTimes,
@@ -853,4 +853,12 @@ fn collage_with_per_panel_resting_frames_lands_on_each_chosen_moment() {
     assert!((wbot - 218).abs() <= 25, "wake collage bot near 2.00s (~218), got {wbot}");
 
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn hdr_is_halved_before_the_conversion_only_when_the_panel_is_small() {
+    let (video, row) = ((3840, 2160), (884, 632));
+    assert_eq!(sdr_for_panel("sdr,", video, row, 1.0), "scale=trunc(iw/4)*2:trunc(ih/4)*2,sdr,");
+    assert_eq!(sdr_for_panel("sdr,", video, row, 3.0), "sdr,", "a zoomed panel needs every pixel");
+    assert_eq!(sdr_for_panel("", video, row, 1.0), "", "a normal video is only scaled once");
 }

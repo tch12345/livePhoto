@@ -64,7 +64,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.livephotostudio.bridge.R
 import com.livephotostudio.bridge.domain.BridgeTab
-import com.livephotostudio.bridge.domain.MotionPassVerdict
+import com.livephotostudio.core.Verdict
 import com.livephotostudio.bridge.domain.RecentHistoryItem
 import com.livephotostudio.bridge.domain.RecentItemSource
 import com.livephotostudio.bridge.domain.formatSecondsMs
@@ -220,7 +220,7 @@ private fun Facts(item: RecentHistoryItem) {
 
     // Only a problem needs a label.
     val problem = when {
-        isStudio && item.passVerdict == MotionPassVerdict.FAIL -> R.string.recent_not_iphone
+        isStudio && item.passVerdict == Verdict.FAIL -> R.string.recent_not_iphone
         !item.hasSamsungSeft -> R.string.recent_not_samsung
         else -> null
     }

@@ -101,6 +101,12 @@
 "check.resize.pass.detail" = "%@ (photo stays %d×%d)";
 "check.autofix.pass.title" = "Adjusted frame rate";
 "check.autofix.pass.detail" = "%.0f fps";
+"check.edit.pass.title" = "Adjusted for iPhone";
+"check.edit.pass.detail" = "Encoded once, %@";
+"check.date.title" = "Date";
+"check.date.pass" = "Complete";
+"check.date.warn" = "The photo has no date";
+"check.date.fail" = "The video has no date";
 
 "autofix.button" = "Fix for Lock Screen";
 "autofix.duration" = "Length";
@@ -126,6 +132,7 @@
 "studio.create.extractingCover" = "Saving the main frame…";
 "studio.create.remuxing" = "Copying the video…";
 "studio.create.encoding" = "Encoding the video…";
+"studio.create.interrupted" = "The app closed before your last Live Photo was finished. Please create it again. (%@ %d MB)";
 "studio.create.verifying" = "Checking the result…";
 "studio.create.savingPhotos" = "Saving to Photos…";
 "studio.create.caching" = "Finishing…";

@@ -31,14 +31,8 @@ protocol LivePhotoExporting: Sendable {
 
 /// Exports unmodified `.HEIC`/`.JPG` + `.MOV` pairs via `PHAssetResourceManager`, reads
 /// `still-image-time`, losslessly remuxes `.mov` to clean `.mp4` via `AVMutableComposition`,
-/// and assembles standard Android Motion Photos (`MVIMG_*.jpg`).
+/// and lets the Rust core join both into an Android Motion Photo (`MVIMG_*.jpg`), from file to file.
 struct LivePhotoExporter: LivePhotoExporting {
-    private let codec: any MotionPhotoCoding
-
-    init(codec: any MotionPhotoCoding = MotionPhotoCodec()) {
-        self.codec = codec
-    }
-
     // MARK: PhotoKit Unmodified Export
 
     func exportUnmodifiedLivePhoto(
@@ -97,8 +91,13 @@ struct LivePhotoExporter: LivePhotoExporting {
         outputDir: URL
     ) async throws -> AndroidMotionBuildResult {
         // 1. Convert full-resolution cover image to quality 0.95 JPEG while preserving resolution & EXIF orientation.
-        let coverJPEGData = try ImageEncoder.encodeFullResJPEG(from: photoURL, quality: 0.95)
-        let previewJPEGData = ImageEncoder.makePreviewJPEG(from: photoURL, maxPixelSize: 1200) ?? coverJPEGData
+        let coverURL = outputDir.appendingPathComponent("cover-\(UUID().uuidString).jpg")
+        let mp4URL = outputDir.appendingPathComponent("paired-\(UUID().uuidString).mp4")
+        defer { for url in [coverURL, mp4URL] { try? FileManager.default.removeItem(at: url) } }
+        try ImageEncoder.encodeFullResJPEG(from: photoURL, to: coverURL, quality: 0.95)
+        guard let previewJPEGData = ImageEncoder.makePreviewJPEG(from: coverURL, maxPixelSize: 1200) else {
+            throw CompanionError.invalidMedia("Could not decode cover image")
+        }
 
         // 2. Determine still-image-time from the paired .MOV (or fall back to midpoint).
         let movAsset = AVURLAsset(url: movURL)
@@ -109,27 +108,24 @@ struct LivePhotoExporter: LivePhotoExporting {
 
         // 3. Remux .MOV -> guaranteed clean ISO .MP4 (NEVER silently embed raw `ftypqt` MOV, which
         // Samsung Gallery & Google Photos reject as static JPEGs).
-        let mp4URL = outputDir.appendingPathComponent("paired-\(UUID().uuidString).mp4")
-        let videoData = try await remuxMovToCleanMP4(movAsset: movAsset, outputURL: mp4URL)
-        try? FileManager.default.removeItem(at: mp4URL)
+        try await remuxMovToCleanMP4(movAsset: movAsset, outputURL: mp4URL)
 
-        // 4. Assemble standard Android Motion Photo (`MVIMG_*.jpg`).
-        let motionPhotoData = try codec.build(
-            jpegData: coverJPEGData,
-            mp4Data: videoData,
-            keyframeOffsetSec: stillTimeSec
-        )
-
-        let timestamp = Int(Date().timeIntervalSince1970)
-        let filename = "MVIMG_\(timestamp).jpg"
+        // 4. Assemble standard Android Motion Photo (`MVIMG_*.jpg`). The cover already has today's date.
+        let filename = "MVIMG_\(Int(Date().timeIntervalSince1970)).jpg"
         let outURL = outputDir.appendingPathComponent(filename)
-        try motionPhotoData.write(to: outURL, options: .atomic)
+        do {
+            _ = try writeMotionPhoto(
+                photoPath: coverURL.path, videoPath: mp4URL.path, keyframeSec: stillTimeSec, dates: nil, outputPath: outURL.path
+            )
+        } catch let error as PhotoFileError {
+            throw CompanionError(error)
+        }
 
         return AndroidMotionBuildResult(
             outputURL: outURL,
             previewJPEGData: previewJPEGData,
             filename: filename,
-            fileSizeBytes: motionPhotoData.count
+            fileSizeBytes: (try? outURL.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
         )
     }
 
@@ -164,7 +160,7 @@ struct LivePhotoExporter: LivePhotoExporting {
         return nil
     }
 
-    private func remuxMovToCleanMP4(movAsset: AVURLAsset, outputURL: URL) async throws -> Data {
+    private func remuxMovToCleanMP4(movAsset: AVURLAsset, outputURL: URL) async throws {
         let videoTracks = try await movAsset.loadTracks(withMediaType: .video)
         guard let srcVideo = videoTracks.first else {
             throw CompanionError.invalidMedia("No video track in Live Photo")
@@ -175,7 +171,7 @@ struct LivePhotoExporter: LivePhotoExporting {
 
         // Pass 1: Lossless passthrough remux into a clean ISO `.mp4` container (`moov` at front,
         // no QuickTime `mdta` tracks).
-        if let passthroughData = try? await writeMP4(
+        if (try? await writeMP4(
             asset: movAsset,
             videoTrack: srcVideo,
             audioTrack: audioTrack,
@@ -183,13 +179,13 @@ struct LivePhotoExporter: LivePhotoExporting {
             naturalSize: naturalSize,
             outputURL: outputURL,
             reencode: false
-        ), Self.isCleanMP4(passthroughData) {
-            return passthroughData
+        )) != nil, isPlainMp4(path: outputURL.path) {
+            return
         }
 
         // Pass 2: Clean high-bitrate H.264 + AAC `.mp4` re-encode if QuickTime track atoms prevented
         // passthrough `.mp4` muxing — guarantees Android & Samsung Gallery can decode the video.
-        let encodedData = try await writeMP4(
+        try await writeMP4(
             asset: movAsset,
             videoTrack: srcVideo,
             audioTrack: audioTrack,
@@ -198,10 +194,9 @@ struct LivePhotoExporter: LivePhotoExporting {
             outputURL: outputURL,
             reencode: true
         )
-        guard Self.isCleanMP4(encodedData) else {
+        guard isPlainMp4(path: outputURL.path) else {
             throw CompanionError.exportFailed("Generated video is not a valid ISO MP4")
         }
-        return encodedData
     }
 
     private func writeMP4(
@@ -212,8 +207,8 @@ struct LivePhotoExporter: LivePhotoExporting {
         naturalSize: CGSize,
         outputURL: URL,
         reencode: Bool
-    ) async throws -> Data {
-        try await withCheckedThrowingContinuation { continuation in
+    ) async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             DispatchQueue.global(qos: .userInitiated).async {
                 do {
                     if FileManager.default.fileExists(atPath: outputURL.path) {
@@ -360,23 +355,11 @@ struct LivePhotoExporter: LivePhotoExporting {
                     guard writer.status == .completed else {
                         throw CompanionError.exportFailed(writer.error?.localizedDescription ?? "MP4 writer failed")
                     }
-                    let data = try Data(contentsOf: outputURL)
-                    continuation.resume(returning: data)
+                    continuation.resume()
                 } catch {
                     continuation.resume(throwing: error)
                 }
             }
         }
-    }
-
-    private static func isCleanMP4(_ data: Data) -> Bool {
-        guard data.count >= 16 else { return false }
-        let hdr = [UInt8](data.prefix(12))
-        // Must start with `ftyp` and NOT QuickTime `qt  `.
-        guard hdr[4] == 0x66, hdr[5] == 0x74, hdr[6] == 0x79, hdr[7] == 0x70 else {
-            return false
-        }
-        let isQuickTime = hdr[8] == 0x71 && hdr[9] == 0x74 && hdr[10] == 0x20 && hdr[11] == 0x20
-        return !isQuickTime
     }
 }

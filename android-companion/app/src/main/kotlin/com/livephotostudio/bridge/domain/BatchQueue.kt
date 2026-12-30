@@ -1,5 +1,6 @@
 package com.livephotostudio.bridge.domain
 
+import com.livephotostudio.core.Verdict
 import kotlinx.coroutines.CancellationException
 
 enum class BatchItemState { WAITING, WORKING, DONE, FAILED }
@@ -13,7 +14,7 @@ data class BatchItem<P>(
     val error: String? = null,
     val photo: P? = null,
     /** Whether it would move on the iPhone Lock Screen, once it is finished. */
-    val verdict: MotionPassVerdict = MotionPassVerdict.PASS,
+    val verdict: Verdict = Verdict.PASS,
     val isSaved: Boolean = false,
 )
 
@@ -25,7 +26,7 @@ data class BatchOptions(val removeSound: Boolean = false, val keepInfo: Boolean 
  */
 class BatchQueue<P : Any>(
     private val convert: suspend (BatchItem<P>, BatchOptions) -> P,
-    private val judge: (P) -> MotionPassVerdict,
+    private val judge: (P) -> Verdict,
     private val describeError: (Exception) -> String,
     /** Removes the temporary file of a photo that is not needed any more. */
     private val discard: (P) -> Unit,

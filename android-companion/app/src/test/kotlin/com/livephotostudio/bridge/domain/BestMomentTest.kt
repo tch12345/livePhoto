@@ -1,5 +1,7 @@
 package com.livephotostudio.bridge.domain
 
+import com.livephotostudio.core.ScannedFrame
+import com.livephotostudio.core.bestMoment
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull

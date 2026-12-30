@@ -1,8 +1,9 @@
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use livephoto_core::{build_android_motion_photo, set_jpeg_dates_to_now, verify_android_motion_photo};
+use livephoto_core::{is_plain_mp4, write_motion_photo_file, PhotoDates};
 use uuid::Uuid;
 
 use super::{file_name_or, AndroidMotionExport, AndroidPushResult, IcloudCopyResult, PlatformInfo};
@@ -162,19 +163,40 @@ fn find_ffmpeg() -> PathBuf {
     PathBuf::from(exe_name)
 }
 
-fn prepare_jpeg_bytes(image_path: &Path) -> Result<Vec<u8>, CommandError> {
-    let raw = fs::read(image_path).map_err(CommandError::storage)?;
-    if raw.len() >= 2 && raw[0] == 0xFF && raw[1] == 0xD8 {
-        return Ok(raw);
+/// A file for one step, deleted when it is no longer used.
+pub(super) struct TempFile(PathBuf);
+
+impl TempFile {
+    pub(super) fn new(extension: &str) -> Self {
+        Self(std::env::temp_dir().join(format!("lp-android-{}.{extension}", Uuid::new_v4())))
+    }
+
+    pub(super) fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempFile {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+/// A JPEG of the cover, or nothing when it is one already.
+fn jpeg_copy(image_path: &Path) -> Result<Option<TempFile>, CommandError> {
+    let mut start = [0; 2];
+    fs::File::open(image_path).and_then(|mut file| file.read_exact(&mut start)).map_err(CommandError::storage)?;
+    if start == [0xFF, 0xD8] {
+        return Ok(None);
     }
     // Convert HEIC/other cover image to JPEG cleanly via sips (macOS) or ffmpeg (Windows).
-    let tmp = std::env::temp_dir().join(format!("lp-cover-{}.jpg", Uuid::new_v4()));
+    let copy = TempFile::new("jpg");
     let ok = if cfg!(target_os = "macos") {
         hidden_command("/usr/bin/sips")
             .args(["-s", "format", "jpeg", "-s", "formatOptions", "95"])
             .arg(image_path)
             .arg("--out")
-            .arg(&tmp)
+            .arg(copy.path())
             .output()
             .map(|o| o.status.success())
             .unwrap_or(false)
@@ -183,40 +205,29 @@ fn prepare_jpeg_bytes(image_path: &Path) -> Result<Vec<u8>, CommandError> {
             .args(["-y", "-v", "error", "-i"])
             .arg(image_path)
             .args(["-frames:v", "1", "-q:v", "2"])
-            .arg(&tmp)
+            .arg(copy.path())
             .output()
             .map(|o| o.status.success())
             .unwrap_or(false)
     };
-    if ok && tmp.is_file() {
-        let converted = fs::read(&tmp).map_err(CommandError::storage);
-        let _ = fs::remove_file(&tmp);
-        return converted;
+    if ok && copy.path().is_file() {
+        return Ok(Some(copy));
     }
-    let _ = fs::remove_file(&tmp);
     Err(CommandError::new("transfer_failed", "Could not convert cover image to JPEG for Android"))
 }
 
-/// Whether the bytes are an MP4 and not a QuickTime file, whose brand is `qt  `.
-fn is_plain_mp4(bytes: &[u8]) -> bool {
-    bytes.get(4..8) == Some(b"ftyp") && bytes.get(8..12).is_some_and(|brand| brand != b"qt  ")
-}
-
-/// Copies picture and sound into a plain MP4. Android galleries show a Motion Photo with a QuickTime file
-/// inside as a still, so there is no fallback to the .mov.
-fn prepare_mp4_bytes(video_path: &Path) -> Result<Vec<u8>, CommandError> {
-    let original = fs::read(video_path).map_err(CommandError::storage)?;
-    if is_plain_mp4(&original) {
-        return Ok(original);
+/// Picture and sound copied into a plain MP4, or nothing when it is one already. Android galleries show a Motion Photo
+/// with a QuickTime file inside as a still, so there is no fallback to the .mov.
+fn mp4_copy(video_path: &Path) -> Result<Option<TempFile>, CommandError> {
+    if is_plain_mp4(video_path) {
+        return Ok(None);
     }
-    let tmp = std::env::temp_dir().join(format!("lp-android-{}.mp4", Uuid::new_v4()));
-    let bytes = write_mp4(video_path, &tmp).and_then(|()| fs::read(&tmp).map_err(CommandError::storage));
-    let _ = fs::remove_file(&tmp);
-    let bytes = bytes?;
-    if !is_plain_mp4(&bytes) {
+    let copy = TempFile::new("mp4");
+    write_mp4(video_path, copy.path())?;
+    if !is_plain_mp4(copy.path()) {
         return Err(CommandError::new("transfer_failed", "The video for Android is not an MP4"));
     }
-    Ok(bytes)
+    Ok(Some(copy))
 }
 
 #[cfg(target_os = "macos")]
@@ -241,17 +252,23 @@ fn write_mp4(video_path: &Path, output: &Path) -> Result<(), CommandError> {
     }
 }
 
-/// Builds a standard Android Motion Photo (.jpg) from an exported Live Photo pair.
-pub fn build_android_motion_photo_bytes(
+/// Writes a Motion Photo from an exported Live Photo, dated now, and reads it back.
+pub fn write_android_motion_photo(
     image_path: &Path,
     video_path: &Path,
     keyframe_offset_sec: f64,
-) -> Result<Vec<u8>, CommandError> {
-    let mut jpeg = prepare_jpeg_bytes(image_path)?;
-    set_jpeg_dates_to_now(&mut jpeg);
-    let mp4 = prepare_mp4_bytes(video_path)?;
-    build_android_motion_photo(&jpeg, &mp4, keyframe_offset_sec)
-        .map_err(|e| CommandError::new("transfer_failed", e.to_string()))
+    output: &Path,
+) -> Result<(), CommandError> {
+    let (jpeg, mp4) = (jpeg_copy(image_path)?, mp4_copy(video_path)?);
+    write_motion_photo_file(
+        jpeg.as_ref().map_or(image_path, TempFile::path),
+        mp4.as_ref().map_or(video_path, TempFile::path),
+        keyframe_offset_sec,
+        Some(&PhotoDates::now()),
+        output,
+    )
+    .map(|_| ())
+    .map_err(|e| CommandError::new("transfer_failed", e.to_string()))
 }
 
 const PHONE_CAMERA_DIR: &str = "/sdcard/DCIM/Camera";
@@ -331,14 +348,10 @@ pub fn push_to_android_adb(
     if !image.is_file() || !video.is_file() {
         return Err(CommandError::new("file_missing", "Exported Live Photo files are missing"));
     }
-    let bytes = build_android_motion_photo_bytes(image, video, keyframe_offset_sec)?;
     let stem = image.file_stem().and_then(|s| s.to_str()).filter(|s| !s.is_empty()).unwrap_or("LivePhoto");
-    let local = std::env::temp_dir().join(format!("lp-push-{}.jpg", Uuid::new_v4()));
-    let result = fs::write(&local, &bytes)
-        .map_err(CommandError::storage)
-        .and_then(|()| push_file(&local, &format!("MVIMG_{stem}.jpg")));
-    let _ = fs::remove_file(&local);
-    result
+    let local = TempFile::new("jpg");
+    write_android_motion_photo(image, video, keyframe_offset_sec, local.path())?;
+    push_file(local.path(), &format!("MVIMG_{stem}.jpg"))
 }
 
 /// Sends an already-built Android Motion Photo (`MVIMG_*.jpg`) over the USB cable.
@@ -445,10 +458,6 @@ pub fn export_android_motion_photo(
     if !image_path.is_file() || !video_path.is_file() {
         return Err(CommandError::new("file_missing", "Live Photo files are missing"));
     }
-    let motion_bytes = build_android_motion_photo_bytes(image_path, video_path, keyframe_offset_sec)?;
-    verify_android_motion_photo(&motion_bytes)
-        .map_err(|e| CommandError::new("transfer_failed", e.to_string()))?;
-
     let stem = image_path
         .file_stem()
         .and_then(|s| s.to_str())
@@ -461,7 +470,8 @@ pub fn export_android_motion_photo(
 
     fs::create_dir_all(export_dir).map_err(CommandError::storage)?;
     let staged = staging_dir.join(format!("MVIMG_{safe_stem}.jpg"));
-    fs::write(&staged, &motion_bytes).map_err(CommandError::storage)?;
+    write_android_motion_photo(image_path, video_path, keyframe_offset_sec, &staged)?;
+    let file_size_bytes = fs::metadata(&staged).map_err(CommandError::storage)?.len() as usize;
 
     let mut target = export_dir.join(format!("MVIMG_{safe_stem}.jpg"));
     let mut suffix = 2u32;
@@ -477,7 +487,7 @@ pub fn export_android_motion_photo(
 
     Ok(AndroidMotionExport {
         output_path: target.to_string_lossy().into_owned(),
-        file_size_bytes: motion_bytes.len(),
+        file_size_bytes,
     })
 }
 
@@ -492,12 +502,5 @@ mod tests {
         assert_eq!(name, "MVIMG_clip_3.jpg");
         assert_eq!(first_free_name("new.jpg", |_| Ok(false)).unwrap(), "new.jpg");
         assert!(first_free_name("x.jpg", |_| Err(CommandError::new("transfer_failed", ""))).is_err());
-    }
-
-    #[test]
-    fn a_quicktime_file_is_not_a_plain_mp4() {
-        assert!(is_plain_mp4(b"\x00\x00\x00\x14ftypisom\x00\x00\x02\x00isom"));
-        assert!(!is_plain_mp4(b"\x00\x00\x00\x14ftypqt  \x00\x00\x02\x00qt  "));
-        assert!(!is_plain_mp4(b"short"));
     }
 }

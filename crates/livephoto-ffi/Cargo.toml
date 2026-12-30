@@ -1,0 +1,23 @@
+[package]
+name = "livephoto-ffi"
+version.workspace = true
+edition.workspace = true
+
+# The rules of livephoto-core for the iPhone and Android apps. packaging/build-mobile-core.sh builds it.
+[lib]
+crate-type = ["staticlib", "cdylib"]
+doctest = false
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bindgen.rs"
+required-features = ["bindgen"]
+test = false
+
+[features]
+bindgen = ["uniffi/cli"]
+
+[dependencies]
+livephoto-core = { path = "../livephoto-core" }
+thiserror = "2"
+uniffi = "0.33"

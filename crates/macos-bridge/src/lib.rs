@@ -133,6 +133,12 @@ extern "C" {
     fn lp_open_privacy_settings() -> *mut c_char;
 }
 
+/// [`livephoto_core::read_divider`] for the Swift renderer.
+#[unsafe(no_mangle)]
+extern "C" fn lp_read_divider(width: f64, height: f64, panel_width: f64, panel_height: f64, zoom: f64) -> u32 {
+    livephoto_core::read_divider((width, height), (panel_width, panel_height), zoom)
+}
+
 unsafe extern "C" {
     fn objc_autoreleasePoolPush() -> *mut std::ffi::c_void;
     fn objc_autoreleasePoolPop(pool: *mut std::ffi::c_void);

@@ -1,0 +1,15 @@
+{
+  "about": "How much smaller each app reads a video before drawing it (read_size.rs in crates/livephoto-core). 1 is the full size, 2 is half. Never smaller than what is drawn. Panels are parts of the 884x1920 canvas.",
+  "read_divider": [
+    { "name": "4K landscape in one of three rows", "video": [3840, 2160], "panel": [884, 632], "zoom": 1, "divider": 2 },
+    { "name": "4K portrait in one of three rows", "video": [2160, 3840], "panel": [884, 632], "zoom": 1, "divider": 2 },
+    { "name": "4K landscape in one of three columns", "video": [3840, 2160], "panel": [290, 1920], "zoom": 1, "divider": 1 },
+    { "name": "4K portrait in one of three columns", "video": [2160, 3840], "panel": [290, 1920], "zoom": 1, "divider": 2 },
+    { "name": "4K landscape zoomed in shows every pixel", "video": [3840, 2160], "panel": [884, 632], "zoom": 3, "divider": 1 },
+    { "name": "4K landscape zoomed a little", "video": [3840, 2160], "panel": [884, 632], "zoom": 1.5, "divider": 2 },
+    { "name": "4K portrait on the whole screen, exactly half", "video": [2160, 3840], "panel": [884, 1920], "zoom": 1, "divider": 2 },
+    { "name": "4K landscape on the whole screen", "video": [3840, 2160], "panel": [884, 1920], "zoom": 1, "divider": 1 },
+    { "name": "1080p landscape in one of three rows", "video": [1920, 1080], "panel": [884, 632], "zoom": 1, "divider": 1 },
+    { "name": "720p is never made smaller", "video": [1280, 720], "panel": [884, 632], "zoom": 1, "divider": 1 }
+  ]
+}

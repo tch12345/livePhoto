@@ -1,6 +1,6 @@
 package com.livephotostudio.bridge.domain
 
-import com.livephotostudio.bridge.codec.MotionPhotoInfo
+import com.livephotostudio.core.MotionPhotoInfo
 
 /**
  * Pure Kotlin domain models for LivePhoto Studio Android (zero Android framework dependencies).

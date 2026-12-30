@@ -9,13 +9,10 @@ import android.graphics.Matrix
 import android.media.ExifInterface
 import android.net.Uri
 import android.os.Build
-import com.livephotostudio.bridge.codec.BrandMarks
-import com.livephotostudio.bridge.codec.ExtractedMotionPhoto
 import com.livephotostudio.bridge.codec.GifTiming
 import com.livephotostudio.bridge.codec.GifWriter
-import com.livephotostudio.bridge.codec.JpegDates
-import com.livephotostudio.bridge.codec.MotionPhotoCodec
 import com.livephotostudio.bridge.codec.PhotoExif
+import com.livephotostudio.bridge.codec.photoDates
 import com.livephotostudio.bridge.data.RecentHistoryStore
 import com.livephotostudio.bridge.domain.CoverCut
 import com.livephotostudio.bridge.domain.MediaRepository
@@ -28,7 +25,10 @@ import com.livephotostudio.bridge.domain.SourceInfo
 import com.livephotostudio.bridge.domain.StudioVideoInfo
 import com.livephotostudio.bridge.domain.checkFinishedPhoto
 import com.livephotostudio.bridge.domain.exifDegrees
-import java.io.ByteArrayInputStream
+import com.livephotostudio.core.isPlainMp4
+import com.livephotostudio.core.setPhotoDates
+import com.livephotostudio.core.splitMotionPhoto
+import com.livephotostudio.core.writeMotionPhoto
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
@@ -53,18 +53,21 @@ internal class PhotoTools(
     private val repository: MediaRepository,
     private val historyStore: RecentHistoryStore,
 ) {
-    private class Parts(val photo: ExtractedMotionPhoto, val video: StudioVideoInfo, val folder: File)
+    /** The still photo without its marks of a moving one, the video, and its main frame in µs, -1 when the photo does not say it. */
+    private class Parts(val photo: File, val movie: File, val coverUs: Long, val video: StudioVideoInfo, val folder: File)
 
     /** Splits the photo into a folder of its own, which is deleted afterwards. */
     private suspend fun <T> taking(address: String, use: suspend CoroutineScope.(Parts) -> T): T = withContext(Dispatchers.Default) {
         val folder = File(context.cacheDir, "photo-tools/${UUID.randomUUID()}").apply { mkdirs() }
+        var copy: File? = null
         try {
-            val bytes = context.contentResolver.openInputStream(Uri.parse(address))?.use { it.readBytes() }
-                ?: throw IOException("Could not open the photo")
-            val parts = MotionPhotoCodec.extract(bytes)
-            val file = File(folder, "video.mp4").apply { writeBytes(parts.videoBytes) }
-            use(Parts(parts, VideoMotionPhotoCreator.probeVideo(context, Uri.fromFile(file)), folder))
+            val whole = repository.copyToTempFile(address, "tools_").also { copy = it }
+            val (photo, movie) = File(folder, "photo.jpg") to File(folder, "video.mp4")
+            val found = splitMotionPhoto(whole.path, photo.path, movie.path)
+            whole.delete()
+            use(Parts(photo, movie, found.presentationTimestampUs, VideoMotionPhotoCreator.probeVideo(context, Uri.fromFile(movie)), folder))
         } finally {
+            copy?.delete()
             folder.deleteRecursively()
         }
     }
@@ -131,13 +134,12 @@ internal class PhotoTools(
 
     /** The photo without its marks of a moving one, dated today, and the unchanged video. */
     suspend fun saveFiles(item: RecentHistoryItem, address: String): List<SavedMedia> = taking(address) { parts ->
-        val photo = File(parts.folder, "photo.jpg").apply { writeBytes(BrandMarks.switchedOff(parts.photo.jpegBytes)) }
-        JpegDates.setToNow(photo)
-        val isQuickTime = String(parts.photo.videoBytes, 8, 4, Charsets.US_ASCII) == "qt  "
+        setPhotoDates(parts.photo.path, photoDates())
+        val isQuickTime = !isPlainMp4(parts.movie.path)
         savingAll {
-            it.save(photo, "${stem(item)}.jpg", "image/jpeg")
+            it.save(parts.photo, "${stem(item)}.jpg", "image/jpeg")
             it.save(
-                File(parts.folder, "video.mp4"), stem(item) + if (isQuickTime) ".mov" else ".mp4",
+                parts.movie, stem(item) + if (isQuickTime) ".mov" else ".mp4",
                 if (isQuickTime) "video/quicktime" else "video/mp4",
             )
         }
@@ -151,18 +153,18 @@ internal class PhotoTools(
     /** Makes a copy with another cover. The video is copied unchanged, and the place and camera are kept. */
     suspend fun saveWithCover(item: RecentHistoryItem, address: String, picture: String) = taking(address) { parts ->
         val cover = cutPicture(Uri.parse(picture), parts.video, CoverCut.LONGEST_SIDE)
-        val ptsUs = parts.photo.presentationTimestampUs
-        val made = MotionPhotoCodec.build(
-            PhotoExif.adding(sourceInfo(parts.photo.jpegBytes), jpeg(cover)), parts.photo.videoBytes,
-            keyframeOffsetSec = if (ptsUs < 0) -1.0 else ptsUs / 1e6,
+        val coverFile = File(parts.folder, "cover.jpg").apply { writeBytes(PhotoExif.adding(sourceInfo(parts.photo), jpeg(cover))) }
+        val file = File(parts.folder, "copy.jpg")
+        val made = writeMotionPhoto(
+            coverFile.path, parts.movie.path, if (parts.coverUs < 0) -1.0 else parts.coverUs / 1e6, null, file.path,
         )
         // Read back: the video must be the same bytes, at the same main frame.
-        val found = MotionPhotoCodec.extract(made)
-        if (!found.videoBytes.contentEquals(parts.photo.videoBytes) || found.presentationTimestampUs != ptsUs) {
+        val found = File(parts.folder, "found.mp4")
+        splitMotionPhoto(file.path, null, found.path)
+        if (!holdSameBytes(found, parts.movie) || made.presentationTimestampUs != parts.coverUs) {
             throw IOException("The copy does not hold the same video")
         }
-        val check = check(context, parts.video, ptsUs) { ensureActive() }
-        val file = File(parts.folder, "copy.jpg").apply { writeBytes(made) }
+        val check = check(context, parts.video, parts.coverUs) { ensureActive() }
         ensureActive()
         // From here on the photo and its entry in the history belong together.
         withContext(NonCancellable) {
@@ -173,7 +175,7 @@ internal class PhotoTools(
                     width = parts.video.displayWidth,
                     height = parts.video.displayHeight,
                     durationMs = parts.video.durationMs,
-                    videoBytes = found.videoBytes.size,
+                    videoBytes = made.videoSize.toLong(),
                     keyframeOffsetMs = check.plan.keyframeOffsetMs,
                     score = check.report.score,
                     verdict = check.report.verdict,
@@ -181,6 +183,19 @@ internal class PhotoTools(
                 ),
                 repository, historyStore,
             )
+        }
+    }
+
+    private fun holdSameBytes(one: File, other: File): Boolean {
+        if (one.length() != other.length()) return false
+        one.inputStream().buffered().use { first ->
+            other.inputStream().buffered().use { second ->
+                while (true) {
+                    val byte = first.read()
+                    if (byte != second.read()) return false
+                    if (byte < 0) return true
+                }
+            }
         }
     }
 
@@ -240,8 +255,8 @@ internal class PhotoTools(
     }
 
     /** The place and camera in the EXIF data of a photo. */
-    private fun sourceInfo(jpeg: ByteArray): SourceInfo = runCatching {
-        val exif = ExifInterface(ByteArrayInputStream(jpeg))
+    private fun sourceInfo(photo: File): SourceInfo = runCatching {
+        val exif = ExifInterface(photo.path)
         val latitude = exifDegrees(exif.getAttribute(ExifInterface.TAG_GPS_LATITUDE), exif.getAttribute(ExifInterface.TAG_GPS_LATITUDE_REF))
         val longitude = exifDegrees(exif.getAttribute(ExifInterface.TAG_GPS_LONGITUDE), exif.getAttribute(ExifInterface.TAG_GPS_LONGITUDE_REF))
         SourceInfo(

@@ -6,37 +6,45 @@ import SwiftUI
 @MainActor
 final class StudioPlayer: ObservableObject {
     struct Scene {
-        /// The main video first.
-        let urls: [URL]
+        let url: URL
+        /// Where the clip begins in the file.
         let startSec: Double
-        let curve: SettleCurve
-        var timeScale: Double = 1.0
-        var wakeStartSec: Double = 0.0
-        var lockWindowSec: Double = 0.5
+        let pace: PreviewPace
         let wakes: Bool
+        /// The file shows the whole phone screen, not only the main video.
+        var isWholeScreen = false
     }
 
     @Published private(set) var isPlaying = false
-    /// The videos cover the still picture.
+    /// The video covers the still picture.
     @Published private(set) var showsVideo = false
     @Published private(set) var shade = 0.0
     /// The moment of the clip that is on screen, for the dot on the curve.
     @Published private(set) var clipTime: Double?
+    @Published private(set) var isWholeScreen = false
     @Published var loops = false
-    private(set) var players: [AVPlayer] = []
+    let player: AVPlayer = {
+        let player = AVPlayer()
+        player.isMuted = true
+        player.automaticallyWaitsToMinimizeStalling = false
+        return player
+    }()
 
-    private var urls: [URL] = []
     private var task: Task<Void, Never>?
 
     /// Starts from the beginning. An older playback ends first, so two never overlap.
     func play(_ scene: Scene) {
         stop()
         isPlaying = true
+        isWholeScreen = scene.isWholeScreen
         task = Task { [weak self] in
-            repeat {
-                await self?.playOnce(scene)
-                if self?.loops == true { try? await Task.sleep(nanoseconds: 700_000_000) }
-            } while !Task.isCancelled && self?.loops == true
+            if let item = try? await Self.item(for: scene), !Task.isCancelled {
+                self?.player.replaceCurrentItem(with: item)
+                repeat {
+                    await self?.playOnce(scene)
+                    if self?.loops == true { try? await Task.sleep(nanoseconds: 700_000_000) }
+                } while !Task.isCancelled && self?.loops == true
+            }
             if !Task.isCancelled { self?.isPlaying = false }
         }
     }
@@ -44,45 +52,49 @@ final class StudioPlayer: ObservableObject {
     func stop() {
         task?.cancel()
         task = nil
-        players.forEach { $0.pause() }
+        player.pause()
         if isPlaying { isPlaying = false }
         if showsVideo { showsVideo = false }
         if shade != 0 { shade = 0 }
         if clipTime != nil { clipTime = nil }
     }
 
-    /// Lets go of the files, before they are removed.
+    /// Lets go of the file, before it is removed.
     func unload() {
         stop()
-        players = []
-        urls = []
+        player.replaceCurrentItem(with: nil)
+    }
+
+    /// The movie, stretched so that it has the right speed everywhere when it is played at the normal one.
+    private static func item(for scene: Scene) async throws -> AVPlayerItem {
+        let asset = AVURLAsset(url: scene.url)
+        let movie = AVMutableComposition()
+        guard let source = try await asset.loadTracks(withMediaType: .video).first,
+              let track = movie.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid) else {
+            throw CompanionError.invalidMedia(L10n.tr("error.noVideoTrack"))
+        }
+        track.preferredTransform = try await source.load(.preferredTransform)
+        let end = try await source.load(.timeRange).end
+        func time(_ seconds: Double) -> CMTime { CMTime(seconds: seconds, preferredTimescale: 60000) }
+        for (step, next) in zip(scene.pace.steps, scene.pace.steps.dropFirst()) {
+            let from = time(scene.startSec + step.source), to = min(time(scene.startSec + next.source), end)
+            guard to > from else { continue }
+            let part = CMTimeRange(start: from, end: to), at = track.timeRange.end.isNumeric ? track.timeRange.end : .zero
+            try track.insertTimeRange(part, of: source, at: at)
+            track.scaleTimeRange(CMTimeRange(start: at, duration: part.duration), toDuration: time(next.shown - step.shown))
+        }
+        return AVPlayerItem(asset: movie)
     }
 
     private func playOnce(_ scene: Scene) async {
-        if urls != scene.urls {
-            urls = scene.urls
-            players = scene.urls.map { url in
-                let player = AVPlayer(url: url)
-                player.isMuted = true
-                player.actionAtItemEnd = .pause
-                player.automaticallyWaitsToMinimizeStalling = false
-                return player
-            }
-        }
-        guard let main = players.first else { return }
-        for _ in 0..<150 where players.contains(where: { $0.currentItem?.status == .unknown }) {
+        for _ in 0..<150 where player.currentItem?.status == .unknown && !Task.isCancelled {
             try? await Task.sleep(nanoseconds: 20_000_000)
         }
-        guard !Task.isCancelled, players.allSatisfy({ $0.currentItem?.status == .readyToPlay }) else { return }
-        let wakeOffset = scene.wakes ? scene.wakeStartSec : 0
-        for (index, player) in players.enumerated() {
-            let start = (index == 0 ? scene.startSec : 0) + wakeOffset
-            await player.seek(to: CMTime(seconds: start, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
-            guard !Task.isCancelled else { return }
-        }
+        guard !Task.isCancelled, let item = player.currentItem, item.status == .readyToPlay else { return }
+        await player.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero)
+        guard !Task.isCancelled else { return }
 
-        let end = scene.wakes ? scene.curve.cover : scene.curve.duration
-        clipTime = wakeOffset
+        clipTime = scene.pace.clipTime(at: 0)
         if scene.wakes { shade = 1 }
         showsVideo = true
         if scene.wakes {
@@ -93,34 +105,17 @@ final class StudioPlayer: ObservableObject {
             guard !Task.isCancelled else { return }
         }
 
-        let deadline = Date().addingTimeInterval(scene.curve.duration * 3 + 2)
+        let length = item.duration.isNumeric ? item.duration.seconds : scene.pace.length
+        let deadline = Date().addingTimeInterval(length * 3 + 2)
+        player.play()
         while !Task.isCancelled, Date() < deadline {
-            let shown = main.currentTime().seconds - scene.startSec
-            // The last frame of a video ends a little before its length.
-            if shown >= end - 0.008 || main.timeControlStatus == .paused && shown > end - 0.15 { break }
-            let speed: Float
-            if scene.wakes {
-                let win = max(0.05, scene.lockWindowSec)
-                let u = min(1, max(0, (shown - wakeOffset) / win))
-                let baseRate = win / 1.15
-                let iosEase = 1.3 - 0.85 * u
-                let curveFactor = scene.curve.strength > 0.001 ? scene.curve.speed(at: shown) : 1.0
-                speed = Float(min(4.0, max(0.12, baseRate * iosEase * curveFactor)))
-            } else {
-                speed = Float(min(4.0, max(0.1, scene.curve.speed(at: shown) * scene.timeScale)))
-            }
-            for (index, player) in players.enumerated() {
-                if index > 0, let length = player.currentItem?.duration, length.isNumeric, player.currentTime() >= length {
-                    await player.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero)
-                }
-                if abs(player.rate - speed) > 0.01 { player.rate = speed }
-            }
-            clipTime = scene.curve.outputTime(of: shown)
-            try? await Task.sleep(nanoseconds: 16_000_000)
+            let shown = player.currentTime().seconds
+            clipTime = scene.pace.clipTime(at: shown)
+            if shown >= length - 0.008 { break }
+            try? await Task.sleep(nanoseconds: 33_000_000)
         }
         guard !Task.isCancelled else { return }
-        players.forEach { $0.pause() }
-        clipTime = end
+        player.pause()
         guard scene.wakes else { return }
         withAnimation(.easeInOut(duration: 0.2)) { showsVideo = false }
         try? await Task.sleep(nanoseconds: 220_000_000)

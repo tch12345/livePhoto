@@ -173,6 +173,7 @@
     <string name="result_video">内嵌视频</string>
     <string name="studio_error_probe">无法打开视频：%1$s</string>
     <string name="studio_error_create">无法生成动态照片：%1$s</string>
+    <string name="studio_error_interrupted">上次的动态照片还没完成，App 就关闭了。请重新创建。（%1$d%%，%2$d MB）</string>
     <string name="studio_error_preview">无法播放预览。</string>
 
     <!-- 工作台：最佳片段 -->

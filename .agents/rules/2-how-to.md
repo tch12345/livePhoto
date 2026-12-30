@@ -23,11 +23,17 @@ To add a language, follow `docs/i18n.md`.
 2. Register it in `src-tauri/src/lib.rs`.
 3. Call it with `invokeCommand` in `app.js`, and add a mock case with the same shape in `mock.js`.
 
+## Change a rule the phones take from Rust
+1. Change it in `crates/livephoto-core` with its example in `spec/`. Export new functions in `crates/livephoto-ffi/src/lib.rs`.
+2. The phone builds make the Swift and Kotlin code again. After a new name run `bash packaging/build-mobile-core.sh kotlin` once for the editor.
+3. The builds need Rust from rustup and, for Android, an NDK. The script takes the newest one that is complete.
+
 ## Add an error
 Return a new `code` from Swift (`BridgeFailure`, `jsonError`) or Rust (`CommandError`), then add `problem.<code>` to every language.
 
 ## Add a wallpaper check
-1. Add it in `wallpaper.rs` with a test, and an example clip in `spec/wallpaper-rules.json`. All apps are tested against that file
+1. Add it in `wallpaper.rs` with a test, and an example clip in `spec/wallpaper-rules.json`. The phones get it from Rust and only need words:
+   `Words` in `WallpaperReadiness.swift`, `checkText` in `Inspector.kt`. All apps are tested against that file
    (iPhone: `bash ios-companion/Tests/run.sh`). Warn lowers the score; Fail also blocks "ready".
 2. Add `check.<id>.<status>.label` and `.detail` to every language.
 3. Copy the rule into `mockEvaluateWallpaper` in `mock.js`.

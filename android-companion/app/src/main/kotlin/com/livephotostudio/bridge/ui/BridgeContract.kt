@@ -5,18 +5,18 @@ import com.livephotostudio.bridge.domain.BatchItem
 import com.livephotostudio.bridge.domain.BatchOptions
 import com.livephotostudio.bridge.domain.BridgeTab
 import com.livephotostudio.bridge.domain.ClipEdit
-import com.livephotostudio.bridge.domain.FrameMotion
+import com.livephotostudio.core.FrameMotion
 import com.livephotostudio.bridge.domain.HostSessionInfo
 import com.livephotostudio.bridge.domain.PhotoCheck
 import com.livephotostudio.bridge.domain.PickedMedia
-import com.livephotostudio.bridge.domain.Playback
+import com.livephotostudio.core.Playback
 import com.livephotostudio.bridge.domain.RecentHistoryItem
 import com.livephotostudio.bridge.domain.SavedMedia
 import com.livephotostudio.bridge.domain.ScanPurpose
 import com.livephotostudio.bridge.domain.ClipTrim
 import com.livephotostudio.bridge.domain.StudioCreatedResult
 import com.livephotostudio.bridge.domain.StudioPreviewMode
-import com.livephotostudio.bridge.domain.StudioReadinessReport
+import com.livephotostudio.bridge.domain.StudioReadiness
 import com.livephotostudio.bridge.domain.StudioTool
 import com.livephotostudio.bridge.domain.StudioTrimPlan
 import com.livephotostudio.bridge.domain.StudioVideoInfo
@@ -24,7 +24,6 @@ import com.livephotostudio.bridge.domain.evaluateStudioReadiness
 import com.livephotostudio.bridge.domain.TransferPeer
 import com.livephotostudio.bridge.domain.isSmallVideo
 import com.livephotostudio.bridge.domain.needsEncoding
-import com.livephotostudio.bridge.domain.writtenVideo
 import com.livephotostudio.bridge.media.MadePhoto
 import com.livephotostudio.bridge.media.PreviewClip
 
@@ -146,28 +145,11 @@ data class BridgeUiState(
     val isTooSmall: Boolean
         get() = studioVideo?.let { !activeEdit.changesSpeed && isSmallVideo(it, activeEdit) } ?: false
 
-    val studioReadiness: StudioReadinessReport?
+    val studioReadiness: StudioReadiness?
         get() {
             val video = studioVideo ?: return null
             val plan = studioPlan ?: return null
-            val sourceDurSec = plan.clipDurationMs / 1000.0
-            val effectivePlan = if (activeEdit.wakeFit != com.livephotostudio.bridge.domain.WakeFit.OFF && (activeEdit.wakeFit == com.livephotostudio.bridge.domain.WakeFit.WAKE || activeEdit.timeScale(sourceDurSec) > 1.005)) {
-                val outDurMs = (activeEdit.outputDuration(sourceDurSec) * 1000.0).toLong()
-                val outCoverMs = (activeEdit.outputCover(sourceDurSec, plan.keyframeOffsetSec) * 1000.0).toLong()
-                plan.copy(clipDurationMs = outDurMs, keyframeMs = plan.startMs + outCoverMs)
-            } else {
-                plan
-            }
-            var report = evaluateStudioReadiness(writtenVideo(video, activeEdit, studioKeepOriginal), effectivePlan)
-            if (activeEdit.wakeFit != com.livephotostudio.bridge.domain.WakeFit.OFF) {
-                val speed = if (activeEdit.wakeFit == com.livephotostudio.bridge.domain.WakeFit.WAKE) {
-                    maxOf(1.0, plan.keyframeOffsetSec / ClipEdit.WAKE_WINDOW_SEC)
-                } else {
-                    activeEdit.timeScale(sourceDurSec)
-                }
-                report = report.addingCondense(speed)
-            }
-            return studioMotion?.let { report.adding(it, repaired = !studioKeepOriginal) } ?: report
+            return evaluateStudioReadiness(video, plan, activeEdit, studioKeepOriginal, studioMotion)
         }
 }
 

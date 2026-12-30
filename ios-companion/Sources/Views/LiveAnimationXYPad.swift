@@ -42,8 +42,8 @@ struct LiveAnimationXYPad: View {
     }
 
     private var isInPassZone: Bool {
-        durationSec >= WallpaperReadiness.idealMinDuration
-            && durationSec <= WallpaperReadiness.idealMaxDuration
+        durationSec >= WallpaperReadiness.limits.idealMinSec
+            && durationSec <= WallpaperReadiness.limits.idealMaxSec
             && keyframeOffsetSec >= minSafeLeadinSec - 0.02
     }
 
@@ -161,8 +161,8 @@ struct LiveAnimationXYPad: View {
                             let nextOffset = nx * nextDur
                             onDragChanged(nextDur, nextOffset)
 
-                            let nowPass = nextDur >= WallpaperReadiness.idealMinDuration
-                                && nextDur <= WallpaperReadiness.idealMaxDuration
+                            let nowPass = nextDur >= WallpaperReadiness.limits.idealMinSec
+                                && nextDur <= WallpaperReadiness.limits.idealMaxSec
                                 && nextOffset >= minSafeLeadinSec - 0.02
                             if nowPass && !wasInPassZone {
                                 let haptics = UIImpactFeedbackGenerator(style: .light)

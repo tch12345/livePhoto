@@ -5,12 +5,18 @@ use std::path::Path;
 use std::thread;
 use std::time::Duration;
 
-use livephoto_core::{build_android_motion_photo, verify_android_motion_photo};
+use livephoto_core::{inspect_motion_photo, inspect_motion_photo_file, write_motion_photo};
 use uuid::Uuid;
 
 use super::receive::{start_upload_on_host, UPLOAD_CHUNK_BYTES};
 use super::send::{build_store_zip, crc32, start_android_file_transfer_on_host, start_transfer_on_host};
 use super::*;
+
+fn motion_photo(jpeg: &[u8], mp4: &[u8], keyframe_sec: f64) -> Vec<u8> {
+    let mut made = Vec::new();
+    write_motion_photo(std::io::Cursor::new(jpeg), std::io::Cursor::new(mp4), keyframe_sec, None, &mut made).unwrap();
+    made
+}
 
 fn http_get(port: u16, path: &str) -> (String, Vec<u8>) {
     let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
@@ -118,7 +124,7 @@ fn lan_server_serves_manifest_files_and_rejects_wrong_token() {
 
     let (head, body) = http_get(info.port, &format!("/{token}/android.jpg"));
     assert!(head.starts_with("HTTP/1.1 200 OK"), "{head}");
-    let verified = livephoto_core::verify_android_motion_photo(&body).unwrap();
+    let verified = inspect_motion_photo(&mut std::io::Cursor::new(&body)).unwrap();
     assert_eq!(verified.presentation_timestamp_us, 1_500_000);
     assert_eq!(session.status().downloads, 3);
 
@@ -153,8 +159,8 @@ fn resolves_and_exports_ios_live_photo_pair_to_android_motion_photo() {
     let first = export_android_motion_photo(&img, &mov, 1.2, &export_dir, &staging).unwrap();
     let second = export_android_motion_photo(&img, &mov, 1.2, &export_dir, &staging).unwrap();
     assert_ne!(first.output_path, second.output_path, "must never overwrite earlier export");
-    let saved = fs::read(&first.output_path).unwrap();
-    assert_eq!(verify_android_motion_photo(&saved).unwrap().presentation_timestamp_us, 1_200_000);
+    let saved = inspect_motion_photo_file(Path::new(&first.output_path)).unwrap();
+    assert_eq!(saved.presentation_timestamp_us, 1_200_000);
 
     let _ = fs::remove_dir_all(&dir);
 }
@@ -306,7 +312,7 @@ fn android_file_transfer_serves_prebuilt_motion_photo() {
     fs::create_dir_all(&dir).unwrap();
     let jpg_bytes = b"\xFF\xD8\xFF\xE0\x00\x06JFIF\xFF\xD9";
     let mp4_bytes = b"\x00\x00\x00\x14ftypisom\x00\x00\x02\x00isom";
-    let motion = build_android_motion_photo(jpg_bytes, mp4_bytes, 1.25).unwrap();
+    let motion = motion_photo(jpg_bytes, mp4_bytes, 1.25);
     let motion_path = dir.join("MVIMG_test.jpg");
     fs::write(&motion_path, &motion).unwrap();
 
@@ -423,7 +429,7 @@ fn upload_distinguishes_plain_ipad_jpeg_from_android_motion_photo() {
 
     let plain_jpg = b"\xFF\xD8\xFF\xE0\x00\x06JFIF\xFF\xD9";
     let mp4_bytes = b"\x00\x00\x00\x14ftypisom\x00\x00\x02\x00isom";
-    let android_motion = build_android_motion_photo(plain_jpg, mp4_bytes, 1.0).unwrap();
+    let android_motion = motion_photo(plain_jpg, mp4_bytes, 1.0);
 
     let (h1, _) = http_post(info.port, &format!("/{token}/upload"), "IMG_IPAD.JPG", plain_jpg);
     assert!(h1.starts_with("HTTP/1.1 200 OK"), "{h1}");

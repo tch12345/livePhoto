@@ -14,6 +14,9 @@ echo "==> [1/4] Preparing iOS/iPadOS app bundle staging..."
 rm -rf "$STAGING_DIR" "$IPA_PATH"
 mkdir -p "$APP_BUNDLE"
 
+echo "==> Building the Rust core..."
+source packaging/build-mobile-core.sh swift aarch64-apple-ios
+
 SDK_PATH="$(xcrun --sdk iphoneos --show-sdk-path)"
 SWIFT_SOURCES=()
 while IFS= read -r f; do
@@ -43,7 +46,10 @@ xcrun --sdk iphoneos swiftc \
   -framework Network \
   -framework Photos \
   -framework PhotosUI \
+  -I "$CORE_DIR" \
   "${SWIFT_SOURCES[@]}" \
+  "$CORE_DIR/LivePhotoCore.swift" \
+  "$CORE_DIR/liblivephoto_ffi.a" \
   -o "$APP_BUNDLE/LivePhotoReceiver"
 chmod +x "$APP_BUNDLE/LivePhotoReceiver"
 

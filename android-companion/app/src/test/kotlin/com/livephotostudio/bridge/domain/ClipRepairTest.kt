@@ -1,5 +1,13 @@
 package com.livephotostudio.bridge.domain
 
+import com.livephotostudio.core.FrameMotion
+import com.livephotostudio.core.RuleCheck
+import com.livephotostudio.core.FrameChange
+import com.livephotostudio.core.analyzeMotion
+import com.livephotostudio.core.CheckStatus
+import com.livephotostudio.core.PanelFraming
+import com.livephotostudio.core.Verdict
+import com.livephotostudio.core.enlargedSize
 import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -28,7 +36,7 @@ class ClipRepairTest {
     private val moved = change("moved")
     private val copied = change("copied")
 
-    private fun status(name: String) = StudioCheckStatus.valueOf(name.uppercase())
+    private fun status(name: String) = CheckStatus.valueOf(name.uppercase())
 
     @Test
     fun motion_findsTheSharedRepeats() {
@@ -36,11 +44,12 @@ class ClipRepairTest {
         assertEquals(6, cases.size)
         for (case in cases) {
             val changes = text(case, "changes").map { if (it == '1') moved else copied }
-            val motion = FrameMotion(changes, text(case, "fps").toDouble())
+            val motion = analyzeMotion(changes, text(case, "fps").toDouble())
             assertEquals(case, list(case, "repeated"), motion.repeated)
             assertEquals(case, status(text(case, "status")), motion.status)
             assertEquals(changes.size + 1, motion.totalFrames)
-            assertEquals(case, text(spec, text(case, "status")).toInt(), FrameMotion.penalty(motion.status))
+            val report = evaluateStudioReadiness(video(1080, 1920, 30.0), recommendedTrimWindow(4000L), keepOriginal = true, motion = motion)
+            assertEquals(case, 100 - text(spec, text(case, "status")).toInt(), report.score)
             if ("\"smoothed\":null" in case) {
                 assertNull(case, motion.smoothed)
             } else {
@@ -55,10 +64,10 @@ class ClipRepairTest {
     fun motion_countsHardCuts() {
         val changes = List(60) { moved }.toMutableList()
         changes[20] = FrameChange(40.0, 200.0)
-        assertEquals(StudioCheckStatus.WARN, FrameMotion(changes, 30.0).status)
+        assertEquals(CheckStatus.WARN, analyzeMotion(changes, 30.0).status)
         changes[40] = FrameChange(40.0, 200.0)
-        assertEquals(StudioCheckStatus.FAIL, FrameMotion(changes, 30.0).status)
-        assertEquals(2, FrameMotion(changes, 30.0).jumps)
+        assertEquals(CheckStatus.FAIL, analyzeMotion(changes, 30.0).status)
+        assertEquals(2, analyzeMotion(changes, 30.0).jumps)
     }
 
     @Test
@@ -68,17 +77,17 @@ class ClipRepairTest {
         for (case in cases) {
             val (width, height) = text(case, "width").toInt() to text(case, "height").toInt()
             val wanted = list(case, "enlarged")?.let { PixelSize(it[0], it[1]) }
-            assertEquals(case, wanted, LockScreen.enlargedSize(width, height))
+            assertEquals(case, wanted, enlargedSize(width, height)?.let(::PixelSize))
             val video = video(width, height, 30.0)
             assertEquals(wanted != null, isSmallVideo(video, ClipEdit()))
             // Only a smoothed clip is enlarged. One on the canvas already has the size of the Lock Screen.
-            val curve = writtenVideo(video, ClipEdit(strength = LockScreen.SMALL_VIDEO_STRENGTH), keepOriginal = false)
+            val curve = writtenVideo(video, 2500L, ClipEdit(strength = ClipEdit.LIMITS.smoothStrength), keepOriginal = false)
             assertEquals(wanted ?: PixelSize(width, height), PixelSize(curve.width, curve.height))
             assertEquals(60.0, curve.fps, 0.0)
-            assertEquals(width, writtenVideo(video, ClipEdit(), keepOriginal = false).width)
+            assertEquals(width, writtenVideo(video, 2500L, ClipEdit(), keepOriginal = false).width)
             assertFalse(isSmallVideo(video, ClipEdit(framing = PanelFraming(0.8))))
         }
-        assertEquals(text(spec, "small_strength").toDouble(), LockScreen.SMALL_VIDEO_STRENGTH, 0.0)
+        assertEquals(text(spec, "small_strength").toDouble(), ClipEdit.LIMITS.smoothStrength, 0.0)
     }
 
     private fun video(width: Int, height: Int, fps: Double) =
@@ -127,20 +136,19 @@ class ClipRepairTest {
         assertFalse(needsEncoding(video(1080, 1920, 0.0), ClipEdit(), keepOriginal = false, hasRepeats = false, startMs = 0))
         val large = video(2160, 3840, 120.0)
         assertFalse(needsEncoding(large, ClipEdit(strength = 0.5), keepOriginal = true, hasRepeats = true, startMs = 0))
-        assertEquals(large, writtenVideo(large, ClipEdit(strength = 0.5), keepOriginal = true))
+        assertEquals(large, writtenVideo(large, 2500L, ClipEdit(strength = 0.5), keepOriginal = true))
     }
 
     @Test
     fun report_countsRepeatsOnlyWhenTheyStay() {
         val plan = clampTrimWindow(4000L, 0L, 2500L, 1900L)
-        val report = evaluateStudioReadiness(video(1080, 1920, 60.0), plan)
-        val motion = FrameMotion(List(149) { if (it % 10 == 9) copied else moved }, 60.0)
-        val repaired = report.adding(motion, repaired = true)
-        assertEquals(MotionPassVerdict.PASS, repaired.verdict)
-        assertEquals(StudioReadinessCheck(StudioCheckId.MOTION, StudioCheckStatus.PASS), repaired.checks.last())
-        assertEquals(MotionPassVerdict.CAUTION, report.adding(motion, repaired = false).verdict)
-        val still = FrameMotion(List(149) { copied }, 60.0)
-        assertEquals(MotionPassVerdict.FAIL, report.adding(still, repaired = true).verdict)
+        fun report(motion: FrameMotion, keep: Boolean) = evaluateStudioReadiness(video(1080, 1920, 60.0), plan, ClipEdit(), keep, motion)
+        val motion = analyzeMotion(List(149) { if (it % 10 == 9) copied else moved }, 60.0)
+        val repaired = report(motion, keep = false)
+        assertEquals(Verdict.PASS, repaired.verdict)
+        assertEquals(RuleCheck("motion", CheckStatus.PASS), repaired.checks.last())
+        assertEquals(Verdict.RISK, report(motion, keep = true).verdict)
+        assertEquals(Verdict.FAIL, report(analyzeMotion(List(149) { copied }, 60.0), keep = false).verdict)
     }
 
     @Test
@@ -169,12 +177,12 @@ class ClipRepairTest {
     @Test
     fun `a finished photo is judged with its whole video`() {
         val video = StudioVideoInfo("", "p.jpg", 2500L, 1080, 1920, 0, 0L, fps = 30.0)
-        assertEquals(MotionPassVerdict.PASS, checkFinishedPhoto(video, 1_900_000L, null).report.verdict)
+        assertEquals(Verdict.PASS, checkFinishedPhoto(video, 1_900_000L, null).report.verdict)
         // The main frame comes too early for the iPhone.
-        assertEquals(MotionPassVerdict.FAIL, checkFinishedPhoto(video, 100_000L, null).report.verdict)
+        assertEquals(Verdict.FAIL, checkFinishedPhoto(video, 100_000L, null).report.verdict)
         // A photo that does not name its main frame shows the middle one.
         assertEquals(1250L, checkFinishedPhoto(video, -1L, null).plan.keyframeMs)
         // A Samsung photo is often longer than the Lock Screen plays.
-        assertEquals(MotionPassVerdict.CAUTION, checkFinishedPhoto(video.copy(durationMs = 3400L), 1_900_000L, null).report.verdict)
+        assertEquals(Verdict.RISK, checkFinishedPhoto(video.copy(durationMs = 3400L), 1_900_000L, null).report.verdict)
     }
 }
