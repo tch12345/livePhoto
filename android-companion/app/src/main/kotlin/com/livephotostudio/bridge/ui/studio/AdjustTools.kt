@@ -30,6 +30,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -455,6 +457,11 @@ private fun MotionGraph(
     val cover = plan.keyframeOffsetSec.coerceIn(0.0, length)
     val inSafe = cover / length >= needed - 0.001
     val strength = edit.strength.coerceIn(0.0, ClipEdit.LIMITS.maxStrength)
+    // Dragging changes these values. As keys of `pointerInput` they would end the drag after its first step.
+    val latestPlan by rememberUpdatedState(plan)
+    val latestShare by rememberUpdatedState(Offset((cover / length).toFloat(), (1.0 - strength / ClipEdit.LIMITS.maxStrength).toFloat()))
+    val drag by rememberUpdatedState(onDrag)
+    val hold by rememberUpdatedState(onHold)
 
     Box {
         Canvas(
@@ -463,7 +470,7 @@ private fun MotionGraph(
                 .height(112.dp)
                 .clip(RoundedCornerShape(12.dp))
                 .background(colors.well)
-                .pointerInput(enabled, plan.startMs, plan.clipDurationMs, cover, strength) {
+                .pointerInput(enabled) {
                     if (!enabled) return@pointerInput
                     val insetPx = 12.dp.toPx()
                     val hitRadiusPx = 36.dp.toPx()
@@ -474,20 +481,20 @@ private fun MotionGraph(
                         val ny = (1f - (pos.y - insetPx) / innerH).coerceIn(0f, 1f).toDouble()
                         val rawStrength = (ny * ClipEdit.LIMITS.maxStrength * 20).roundToInt() / 20.0
                         val nextStrength = if (rawStrength < 0.04) 0.0 else rawStrength.coerceIn(0.0, ClipEdit.LIMITS.maxStrength)
-                        val nextKeyMs = plan.startMs + (nx * plan.clipDurationMs).toLong()
-                        onDrag(nextStrength, nextKeyMs)
+                        val nextKeyMs = latestPlan.startMs + (nx * latestPlan.clipDurationMs).toLong()
+                        drag(nextStrength, nextKeyMs)
                     }
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
                         val innerW = (size.width - insetPx * 2f).coerceAtLeast(1f)
                         val innerH = (size.height - insetPx * 2f).coerceAtLeast(1f)
-                        val curX = insetPx + innerW * (cover / length).toFloat()
-                        val curY = insetPx + innerH * (1.0 - strength / ClipEdit.LIMITS.maxStrength).toFloat()
+                        val curX = insetPx + innerW * latestShare.x
+                        val curY = insetPx + innerH * latestShare.y
                         val dx = down.position.x - curX
                         val dy = down.position.y - curY
                         if (dx * dx + dy * dy > hitRadiusPx * hitRadiusPx) return@awaitEachGesture
                         down.consume()
-                        onHold(true)
+                        hold(true)
                         applyOffset(down.position)
                         try {
                             while (true) {
@@ -498,7 +505,7 @@ private fun MotionGraph(
                                 applyOffset(change.position)
                             }
                         } finally {
-                            onHold(false)
+                            hold(false)
                         }
                     }
                 },
